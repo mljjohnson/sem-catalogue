@@ -10,7 +10,8 @@ Base = declarative_base()
 class PageSEMInventory(Base):
     __tablename__ = "pages_sem_inventory"
 
-    page_id = Column(String(64), primary_key=True)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    page_id = Column(String(64), nullable=False, index=True)
     url = Column(Text, nullable=False)
     canonical_url = Column(Text, nullable=False)
     status_code = Column(Integer, nullable=False)
@@ -25,15 +26,15 @@ class PageSEMInventory(Base):
     product_positions = Column(Text)
     first_seen = Column(Date, nullable=False, default=date.today)
     last_seen = Column(Date, nullable=False, default=date.today)
-    ga_sessions_14d = Column(Integer)
+    sessions = Column(Integer)  # Sessions from BigQuery (NULL = not in BQ)
     ga_key_events_14d = Column(Integer)
     # Airtable sync fields
     airtable_id = Column(String(255), nullable=True)  # Airtable record ID
     channel = Column(String(255), nullable=True)      # DE Channel
     team = Column(String(255), nullable=True)         # DE Team
     brand = Column(String(255), nullable=True)        # DE Brand
-    page_status = Column(String(50), nullable=True)   # Page Status (Active/Inactive)
     catalogued = Column(Integer, nullable=False, default=0)  # 0=not catalogued, 1=successfully catalogued
+    page_status = Column(String(50), nullable=True)   # Page Status (Active/Inactive)
 
 
 class PageBrand(Base):
