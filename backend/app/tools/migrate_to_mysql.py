@@ -55,7 +55,7 @@ def create_mysql_tables(mysql_conn):
                 product_positions TEXT,
                 first_seen DATE NOT NULL,
                 last_seen DATE NOT NULL,
-                ga_sessions_14d INT,
+                sessions INT,
                 ga_key_events_14d INT,
                 airtable_id VARCHAR(255),
                 channel VARCHAR(255),
