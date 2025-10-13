@@ -268,7 +268,6 @@ def query_pages(
                 "first_seen": r.first_seen.isoformat() if r.first_seen else None,
                 "last_seen": r.last_seen.isoformat() if r.last_seen else None,
                 "sessions": getattr(r, "sessions", None),
-                "ga_key_events_14d": r.ga_key_events_14d,
                 "page_type": page_type,
                 # Airtable fields
                 "airtable_id": getattr(r, "airtable_id", None),
