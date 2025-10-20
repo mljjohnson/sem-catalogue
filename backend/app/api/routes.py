@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 import io
 import csv
+import sqlalchemy as sa
 
 from app.models.db import get_session
 from app.models.tables import PageSEMInventory
@@ -38,6 +39,8 @@ def list_pages(
     status: Optional[int] = 200,
     publisher: Optional[str] = None,
     search: Optional[str] = None,
+    page_status: Optional[str] = None,
+    page_groups: Optional[List[str]] = Query(default=None),
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -55,6 +58,8 @@ def list_pages(
             status=status,
             publisher=publisher,
             search=search,
+            page_status=page_status,
+            page_groups=page_groups,
             limit=limit,
             offset=offset,
             sort=sort,
@@ -131,6 +136,21 @@ def export_pages_csv(
 def list_brands():
     # Placeholder: will read normalized brands from DB
     return {"brands": []}
+
+
+@router.get("/page-groups")
+def list_page_groups():
+    """Get list of all page groups with page counts."""
+    with get_session() as session:
+        result = session.execute(sa.text("""
+            SELECT group_name, COUNT(DISTINCT page_id) as page_count
+            FROM page_group_links
+            GROUP BY group_name
+            ORDER BY group_name ASC
+        """))
+        
+        groups = [{"name": row[0], "count": row[1]} for row in result]
+        return {"page_groups": groups}
 
 
 @router.get("/facets")
