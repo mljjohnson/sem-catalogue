@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     airtable_base_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_BASE_ID")
     airtable_table_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_TABLE_ID")
     airtable_view_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_VIEW_ID")
+    airtable_view_id_2: Optional[str] = Field(default=None, validation_alias="AIRTABLE_VIEW_ID_2")  # For page status updates
+    airtable_pg_table_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_PG_TABLE_ID")  # Page Groups table
     
     # Crawler API integration
     crawler_api_token: Optional[str] = Field(default=None, validation_alias="CRAWLER_API_TOKEN")
