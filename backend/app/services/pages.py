@@ -284,8 +284,8 @@ def query_pages(
                 "brand_positions": r.brand_positions,
                 "product_list": getattr(r, "product_list", []) or [],
                 "product_positions": getattr(r, "product_positions", None),
-                "first_seen": r.first_seen.isoformat() if r.first_seen else None,
-                "last_seen": r.last_seen.isoformat() if r.last_seen else None,
+            "first_seen": r.first_seen.isoformat() if r.first_seen and hasattr(r.first_seen, 'isoformat') else (str(r.first_seen) if r.first_seen else None),
+            "last_seen": r.last_seen.isoformat() if r.last_seen and hasattr(r.last_seen, 'isoformat') else (str(r.last_seen) if r.last_seen else None),
                 "sessions": getattr(r, "sessions", None),
                 "page_type": page_type,
                 # Airtable fields
