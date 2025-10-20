@@ -92,6 +92,8 @@ type Filters = {
   template_type?: string;
   publisher?: string;
   status?: number | null;
+  page_status?: string;
+  page_groups?: string[];
   limit?: number;
   offset?: number;
   sort?: string;
@@ -103,7 +105,7 @@ export default function HomePage() {
   const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null });
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
-  const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[] }>({ brands: [], primary_categories: [], verticals: [] });
+  const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], page_groups: [] });
   const [listModal, setListModal] = React.useState<{ open: boolean; title: string; items: string[]; note?: string }>( { open: false, title: "", items: [] } );
 
   const fetchPages = React.useCallback(async () => {
@@ -119,6 +121,8 @@ export default function HomePage() {
         vertical: filters.vertical || undefined,
         template_type: filters.template_type || undefined,
         status: filters.status,
+        page_status: filters.page_status || undefined,
+        page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         limit: filters.limit ?? 50,
         offset: filters.offset ?? 0,
         sort: filters.sort || "last_seen:desc",
@@ -137,11 +141,15 @@ export default function HomePage() {
   React.useEffect(() => {
     (async () => {
       try {
-        const res = await axios.get(`${API_BASE}/facets`);
+        const [facetsRes, groupsRes] = await Promise.all([
+          axios.get(`${API_BASE}/facets`),
+          axios.get(`${API_BASE}/page-groups`)
+        ]);
         setFacets({
-          brands: res.data?.brands || [],
-          primary_categories: res.data?.primary_categories || [],
-          verticals: res.data?.verticals || [],
+          brands: facetsRes.data?.brands || [],
+          primary_categories: facetsRes.data?.primary_categories || [],
+          verticals: facetsRes.data?.verticals || [],
+          page_groups: groupsRes.data?.page_groups || [],
         });
       } catch {
         // ignore facet load errors
@@ -155,6 +163,7 @@ export default function HomePage() {
   const productOptions = Array.from(new Set(items.flatMap((i) => (i as any).product_list || []))).map((p) => ({ label: p, value: p }));
   const categoryOptions = (facets.primary_categories || []).map((c) => ({ label: c as string, value: c as string }));
   const verticalOptions = (facets.verticals || []).map((v) => ({ label: v as string, value: v as string }));
+  const pageGroupOptions = (facets.page_groups || []).map((g) => ({ label: `${g.name} (${g.count})`, value: g.name }));
   
   // Publisher options derived from URLs
   const publisherOptions = [
@@ -374,6 +383,17 @@ export default function HomePage() {
             </Col>
             <Col>
               <Space align="center">
+                <Typography.Text type="secondary">Status:</Typography.Text>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
+                  value={filters.page_status || "Active"}
+                  onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
+                />
+              </Space>
+            </Col>
+            <Col>
+              <Space align="center">
                 <Typography.Text type="secondary">Coupons:</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
@@ -441,6 +461,20 @@ export default function HomePage() {
                 value={filters.vertical as any}
                 onChange={(v) => setFilters((f) => ({ ...f, vertical: (v as string | undefined) || undefined, offset: 0 }))}
                 options={verticalOptions}
+                style={{ width: "100%" }}
+              />
+            </Col>
+            <Col flex="240px">
+              <Select
+                className={filters.page_groups && filters.page_groups.length ? "gradient-border" : undefined}
+                mode="multiple"
+                showSearch
+                allowClear
+                placeholder="Search page groups…"
+                optionFilterProp="label"
+                value={filters.page_groups as any}
+                onChange={(v) => setFilters((f) => ({ ...f, page_groups: v as string[], offset: 0 }))}
+                options={pageGroupOptions}
                 style={{ width: "100%" }}
               />
             </Col>
