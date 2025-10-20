@@ -150,6 +150,8 @@ def query_pages(
     status: Optional[int] = None,
     publisher: Optional[str] = None,
     search: Optional[str] = None,
+    page_status: Optional[str] = None,
+    page_groups: Optional[List[str]] = None,  # New: filter by page groups
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -178,8 +180,16 @@ def query_pages(
     
     dialect = session.bind.dialect.name  # type: ignore[attr-defined]
     
-    # Filter out Inactive pages - only show Active pages or pages without status
-    q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status != "Inactive"))
+    # Filter by page_status if specified, otherwise default to Active only
+    if page_status is not None:
+        if page_status == "Active":
+            q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
+        elif page_status == "Paused":
+            q = q.where(PageSEMInventory.page_status == "Paused")
+        # If page_status is "all" or any other value, don't filter
+    else:
+        # Default: only show Active pages or pages without status
+        q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
     
     # Filter out excluded domains
     excluded_domains = ['usatoday.com', 'gorenewalbyandersen.com', 'carshieldplans.com']
@@ -217,6 +227,15 @@ def query_pages(
     if search:
         like = f"%{search}%"
         q = q.where(or_(PageSEMInventory.url.like(like), PageSEMInventory.canonical_url.like(like)))  # type: ignore
+    
+    # Filter by page groups (if specified)
+    if page_groups:
+        # Need to join with page_group_links to filter by group names
+        from app.models.page_groups import PageGroupLink
+        q = q.join(
+            PageGroupLink,
+            PageSEMInventory.page_id == PageGroupLink.page_id
+        ).where(PageGroupLink.group_name.in_(page_groups))
 
     total = session.execute(select(func.count()).select_from(q.subquery())).scalar() or 0
 
@@ -265,8 +284,8 @@ def query_pages(
                 "brand_positions": r.brand_positions,
                 "product_list": getattr(r, "product_list", []) or [],
                 "product_positions": getattr(r, "product_positions", None),
-                "first_seen": r.first_seen.isoformat() if r.first_seen else None,
-                "last_seen": r.last_seen.isoformat() if r.last_seen else None,
+            "first_seen": r.first_seen.isoformat() if r.first_seen and hasattr(r.first_seen, 'isoformat') else (str(r.first_seen) if r.first_seen else None),
+            "last_seen": r.last_seen.isoformat() if r.last_seen and hasattr(r.last_seen, 'isoformat') else (str(r.last_seen) if r.last_seen else None),
                 "sessions": getattr(r, "sessions", None),
                 "page_type": page_type,
                 # Airtable fields
