@@ -4,11 +4,14 @@ from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 import io
 import csv
+import sqlalchemy as sa
 
 from app.models.db import get_session
 from app.models.tables import PageSEMInventory
 from sqlalchemy import select
 from app.api.routes_ai import router as ai_router
+from app.api.data_gaps import router as data_gaps_router
+from app.api.task_logs import router as task_logs_router
 from app.services.pages import query_pages
 
 router = APIRouter()
@@ -20,6 +23,8 @@ def health() -> dict:
 
 # Mount AI routes
 router.include_router(ai_router)
+router.include_router(data_gaps_router)
+router.include_router(task_logs_router)
 
 
 @router.get("/pages")
@@ -32,10 +37,13 @@ def list_pages(
     vertical: Optional[str] = None,
     template_type: Optional[str] = None,
     status: Optional[int] = 200,
+    publisher: Optional[str] = None,
     search: Optional[str] = None,
+    page_status: Optional[str] = None,
+    page_groups: Optional[List[str]] = Query(default=None),
     limit: int = 50,
     offset: int = 0,
-    sort: Optional[str] = "last_seen:desc",
+    sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
         items, total = query_pages(
@@ -48,7 +56,10 @@ def list_pages(
             vertical=vertical,
             template_type=template_type,
             status=status,
+            publisher=publisher,
             search=search,
+            page_status=page_status,
+            page_groups=page_groups,
             limit=limit,
             offset=offset,
             sort=sort,
@@ -66,7 +77,7 @@ def export_pages_csv(
     template_type: Optional[str] = None,
     status: Optional[int] = 200,
     search: Optional[str] = None,
-    sort: Optional[str] = "last_seen:desc",
+    sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
         items, _ = query_pages(
@@ -97,7 +108,7 @@ def export_pages_csv(
             "product_list",
             "product_positions",
             "status_code",
-            "last_seen",
+            "sessions",
         ],
     )
     writer.writeheader()
@@ -114,7 +125,7 @@ def export_pages_csv(
                 "product_list": ",".join(it.get("product_list", [])),
                 "product_positions": it.get("product_positions"),
                 "status_code": it.get("status_code"),
-                "last_seen": it.get("last_seen"),
+                "sessions": it.get("sessions"),
             }
         )
     buf.seek(0)
@@ -125,6 +136,21 @@ def export_pages_csv(
 def list_brands():
     # Placeholder: will read normalized brands from DB
     return {"brands": []}
+
+
+@router.get("/page-groups")
+def list_page_groups():
+    """Get list of all page groups with page counts."""
+    with get_session() as session:
+        result = session.execute(sa.text("""
+            SELECT group_name, COUNT(DISTINCT page_id) as page_count
+            FROM page_group_links
+            GROUP BY group_name
+            ORDER BY group_name ASC
+        """))
+        
+        groups = [{"name": row[0], "count": row[1]} for row in result]
+        return {"page_groups": groups}
 
 
 @router.get("/facets")
