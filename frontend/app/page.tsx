@@ -5,9 +5,39 @@ import "@ant-design/v5-patch-for-react-19";
 import { Table, Tag, Input, Select, Button, Space, Typography, Segmented, Pagination, Flex, Divider, Tooltip, Card, Row, Col, ConfigProvider, Modal, List } from "antd";
 import Link from "next/link";
 import { Resizable } from "react-resizable";
-import { CopyOutlined, ExportOutlined, LinkOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { CopyOutlined, ExportOutlined, LinkOutlined, SearchOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
+import Image from "next/image";
+
+// Logo mapping for different domains
+const DOMAIN_LOGOS: Record<string, string> = {
+  "carshieldplans.com": "/sem-catalogue/logos/carshield-logo.png",
+  "dollargeek.com": "/sem-catalogue/logos/dollargeek-logo.png", 
+  "expertise.com": "/sem-catalogue/logos/expertise-logo.png",
+  "forbes.com": "/sem-catalogue/logos/forbes-icon.png",
+  "forbeshealth.com": "/sem-catalogue/logos/health-logo.png",
+  "gorenewalbyandersen.com": "/sem-catalogue/logos/rewewal-by-andersen-logo.png",
+  "usatoday.com": "/sem-catalogue/logos/usat-logo.png",
+};
+
+function getLogoForUrl(url: string): string | null {
+  try {
+    const parsedUrl = new URL(url);
+    const hostname = parsedUrl.hostname.replace(/^www\./, ""); // Remove www prefix
+    const pathname = parsedUrl.pathname;
+    
+    // Special case: Forbes Health - check for forbeshealth.com domain OR /health/ path
+    if (hostname === "forbeshealth.com" || pathname.startsWith("/health/")) {
+      return DOMAIN_LOGOS["forbeshealth.com"];
+    }
+    
+    return DOMAIN_LOGOS[hostname] || null;
+  } catch {
+    return null;
+  }
+}
+
 // build query string without qs dependency
 function buildQuery(params: Record<string, any>): string {
   const usp = new URLSearchParams();
@@ -25,6 +55,7 @@ function buildQuery(params: Record<string, any>): string {
 }
 
 type PageItem = {
+  id: number;
   page_id: string;
   url: string;
   canonical_url: string;
@@ -40,6 +71,7 @@ type PageItem = {
   product_positions?: string | null;
   last_seen?: string | null;
   page_type?: "listing" | "single_product" | null;
+  airtable_id?: string | null;
 };
 
 type PagesResponse = {
@@ -58,7 +90,10 @@ type Filters = {
   primary_category?: string;
   vertical?: string;
   template_type?: string;
+  publisher?: string;
   status?: number | null;
+  page_status?: string;
+  page_groups?: string[];
   limit?: number;
   offset?: number;
   sort?: string;
@@ -70,7 +105,7 @@ export default function HomePage() {
   const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null });
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
-  const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[] }>({ brands: [], primary_categories: [], verticals: [] });
+  const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], page_groups: [] });
   const [listModal, setListModal] = React.useState<{ open: boolean; title: string; items: string[]; note?: string }>( { open: false, title: "", items: [] } );
 
   const fetchPages = React.useCallback(async () => {
@@ -85,7 +120,9 @@ export default function HomePage() {
         primary_category: filters.primary_category || undefined,
         vertical: filters.vertical || undefined,
         template_type: filters.template_type || undefined,
-        status: typeof filters.status === "number" ? filters.status : undefined,
+        status: filters.status,
+        page_status: filters.page_status || undefined,
+        page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         limit: filters.limit ?? 50,
         offset: filters.offset ?? 0,
         sort: filters.sort || "last_seen:desc",
@@ -104,11 +141,15 @@ export default function HomePage() {
   React.useEffect(() => {
     (async () => {
       try {
-        const res = await axios.get(`${API_BASE}/facets`);
+        const [facetsRes, groupsRes] = await Promise.all([
+          axios.get(`${API_BASE}/facets`),
+          axios.get(`${API_BASE}/page-groups`)
+        ]);
         setFacets({
-          brands: res.data?.brands || [],
-          primary_categories: res.data?.primary_categories || [],
-          verticals: res.data?.verticals || [],
+          brands: facetsRes.data?.brands || [],
+          primary_categories: facetsRes.data?.primary_categories || [],
+          verticals: facetsRes.data?.verticals || [],
+          page_groups: groupsRes.data?.page_groups || [],
         });
       } catch {
         // ignore facet load errors
@@ -118,11 +159,19 @@ export default function HomePage() {
 
   const items = data.items || [];
   const total = data.total || 0;
-  const pagePromotions = items.filter((i) => i.has_promotions).length;
   const brandOptions = (facets.brands || []).map((b) => ({ label: b, value: b }));
   const productOptions = Array.from(new Set(items.flatMap((i) => (i as any).product_list || []))).map((p) => ({ label: p, value: p }));
   const categoryOptions = (facets.primary_categories || []).map((c) => ({ label: c as string, value: c as string }));
   const verticalOptions = (facets.verticals || []).map((v) => ({ label: v as string, value: v as string }));
+  const pageGroupOptions = (facets.page_groups || []).map((g) => ({ label: `${g.name} (${g.count})`, value: g.name }));
+  
+  // Publisher options derived from URLs
+  const publisherOptions = [
+    { label: "Forbes", value: "forbes.com" },
+    { label: "Forbes Health", value: "forbeshealth.com" },
+    { label: "Expertise.com", value: "expertise.com" },
+    { label: "DollarGeek", value: "dollargeek.com" },
+  ];
 
   const baseColumns: ColumnsType<PageItem> = [
     {
@@ -130,17 +179,50 @@ export default function HomePage() {
       dataIndex: "url",
       key: "url",
       sorter: true,
-      width: 260,
+      width: 320,
       render: (v: string, r: PageItem) => {
         let display = v;
         try {
           const u = new URL(v);
           display = u.pathname || "/";
         } catch {}
+        
+        const logoSrc = getLogoForUrl(v);
+        
         return (
-          <Typography.Paragraph ellipsis={{ rows: 1 }} style={{ marginBottom: 0 }} title={v}>
-            <a href={v} target="_blank" rel="noreferrer">{display}</a>
-          </Typography.Paragraph>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {logoSrc && (
+              <div style={{
+                width: 16,
+                height: 16,
+                borderRadius: 3,
+                overflow: "hidden",
+                flexShrink: 0
+              }}>
+                <Image
+                  src={logoSrc}
+                  alt="Site logo"
+                  width={16}
+                  height={16}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+              </div>
+            )}
+            <Typography.Paragraph ellipsis={{ rows: 1 }} style={{ marginBottom: 0, flex: 1 }} title={v}>
+              <a href={v} target="_blank" rel="noreferrer">{display}</a>
+            </Typography.Paragraph>
+            {r.airtable_id && (
+              <Tooltip title="In Airtable">
+                <div style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  backgroundColor: "#22c55e",
+                  flexShrink: 0
+                }} />
+              </Tooltip>
+            )}
+          </div>
         );
       },
     },
@@ -162,7 +244,7 @@ export default function HomePage() {
       title: "Brands",
       dataIndex: "brand_list",
       key: "brand_list",
-      width: 120,
+      width: 90,
       align: "center",
       render: (_: any, r: PageItem) => {
         const count = r.page_type === "single_product" ? 1 : (r.brand_list?.length || 0);
@@ -176,7 +258,7 @@ export default function HomePage() {
       title: "Products",
       dataIndex: "product_list",
       key: "product_list",
-      width: 120,
+      width: 90,
       align: "center",
       render: (_: any, r: PageItem) => {
         const count = r.page_type === "single_product" ? 1 : ((r.product_list || []).length);
@@ -275,7 +357,7 @@ export default function HomePage() {
       <div style={{ padding: "60px 24px 24px", maxWidth: 1280, margin: "0 auto" }}>
         <div className="hero">
           <div className="icon-container">
-            <img src="/landing-icon.svg" alt="Landing icon" />
+            <img src="/sem-catalogue/landing-icon.svg" alt="Landing icon" />
           </div>
           <Typography.Title level={2} style={{ margin: 0 }}>SEM Landing Page Catalogue</Typography.Title>
           <Typography.Text type="secondary">Explore, filter and export SEM landing pages with promotions</Typography.Text>
@@ -298,6 +380,17 @@ export default function HomePage() {
             </Col>
             <Col>
               <Segmented className="segmented-gradient" options={[{ label: "200 only", value: 200 }, { label: "All", value: null }]} value={filters.status as any} onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))} />
+            </Col>
+            <Col>
+              <Space align="center">
+                <Typography.Text type="secondary">Status:</Typography.Text>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
+                  value={filters.page_status || "Active"}
+                  onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
+                />
+              </Space>
             </Col>
             <Col>
               <Space align="center">
@@ -331,7 +424,7 @@ export default function HomePage() {
 
           {/* Row 2: Brands + Categories + Verticals + Actions */}
           <Row gutter={[12, 12]} align="middle">
-            <Col flex="260px">
+            <Col flex="240px">
               <Select
                 className={filters.brands && filters.brands.length ? "gradient-border" : undefined}
                 mode="multiple"
@@ -345,7 +438,7 @@ export default function HomePage() {
                 style={{ width: "100%" }}
               />
             </Col>
-            <Col flex="260px">
+            <Col flex="240px">
               <Select
                 className={filters.primary_category ? "gradient-border" : undefined}
                 showSearch
@@ -358,7 +451,7 @@ export default function HomePage() {
                 style={{ width: "100%" }}
               />
             </Col>
-            <Col flex="260px">
+            <Col flex="240px">
               <Select
                 className={filters.vertical ? "gradient-border" : undefined}
                 showSearch
@@ -371,9 +464,35 @@ export default function HomePage() {
                 style={{ width: "100%" }}
               />
             </Col>
+            <Col flex="240px">
+              <Select
+                className={filters.page_groups && filters.page_groups.length ? "gradient-border" : undefined}
+                mode="multiple"
+                showSearch
+                allowClear
+                placeholder="Search page groups…"
+                optionFilterProp="label"
+                value={filters.page_groups as any}
+                onChange={(v) => setFilters((f) => ({ ...f, page_groups: v as string[], offset: 0 }))}
+                options={pageGroupOptions}
+                style={{ width: "100%" }}
+              />
+            </Col>
+            <Col flex="200px">
+              <Select
+                className={filters.publisher ? "gradient-border" : undefined}
+                showSearch
+                allowClear
+                placeholder="Publisher…"
+                optionFilterProp="label"
+                value={filters.publisher as any}
+                onChange={(v) => setFilters((f) => ({ ...f, publisher: (v as string | undefined) || undefined, offset: 0 }))}
+                options={publisherOptions}
+                style={{ width: "100%" }}
+              />
+            </Col>
             <Col flex="auto" style={{ textAlign: "right" }}>
               <Space>
-                <Button icon={<ReloadOutlined />} onClick={fetchPages} loading={loading}>Refresh</Button>
                 <Button onClick={onCopyUrls} icon={<CopyOutlined />}>Copy All URLs</Button>
                 <a href={exportUrl} target="_blank" rel="noreferrer">
                   <Button type="primary" className="gradient-btn" icon={<ExportOutlined />}>Export as CSV</Button>
@@ -382,13 +501,13 @@ export default function HomePage() {
             </Col>
           </Row>
         <div style={{ marginTop: 8, color: "#888" }}>
-          Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages · {pagePromotions} with promotions
+          Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
         </div>
         </Card>
 
         <Card size="small" className="elevate fade-in">
           <Table
-            rowKey={(r) => r.page_id}
+            rowKey={(r) => r.id}
             columns={resizableColumns as any}
             dataSource={items}
             loading={loading}

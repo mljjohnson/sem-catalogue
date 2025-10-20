@@ -12,7 +12,7 @@ export type PageItem = {
   brand_positions: string | null;
   first_seen?: string | null;
   last_seen?: string | null;
-  ga_sessions_14d?: number | null;
+  sessions?: number | null;
   ga_key_events_14d?: number | null;
 };
 
@@ -32,6 +32,7 @@ export type Filters = {
   vertical?: string;
   template_type?: string;
   status?: number | null;
+  publisher?: string;
   limit?: number;
   offset?: number;
   sort?: string;
