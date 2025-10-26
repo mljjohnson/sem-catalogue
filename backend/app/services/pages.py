@@ -158,11 +158,11 @@ def query_pages(
 ) -> Tuple[List[Dict[str, Any]], int]:
     # IMPORTANT: Only get the latest catalogued version of each URL
     # AND only show URLs that exist in Airtable (airtable_id IS NOT NULL)
-    # Using a subquery to get the max last_seen for each page_id
+    # Using a subquery to get the max ID (most recent record) for each page_id
     latest_subq = (
         select(
             PageSEMInventory.page_id,
-            func.max(PageSEMInventory.last_seen).label('max_last_seen')
+            func.max(PageSEMInventory.id).label('max_id')
         )
         .where(PageSEMInventory.catalogued == 1)
         .where(PageSEMInventory.airtable_id.isnot(None))
@@ -174,20 +174,24 @@ def query_pages(
         latest_subq,
         and_(
             PageSEMInventory.page_id == latest_subq.c.page_id,
-            PageSEMInventory.last_seen == latest_subq.c.max_last_seen
+            PageSEMInventory.id == latest_subq.c.max_id
         )
     )
     
     dialect = session.bind.dialect.name  # type: ignore[attr-defined]
     
-    # Filter by page_status if specified, otherwise default to Active only
-    if page_status is not None:
-        if page_status == "Active":
-            q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
-        elif page_status == "Paused":
-            q = q.where(PageSEMInventory.page_status == "Paused")
-        # If page_status is "all" or any other value, don't filter
-    else:
+    # Filter by page_status
+    # If "all", don't filter by status at all
+    # If None (not provided), default to Active only
+    # Otherwise filter by the specified status
+    if page_status == "all":
+        # Show all pages regardless of status
+        pass
+    elif page_status == "Active":
+        q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
+    elif page_status == "Paused":
+        q = q.where(PageSEMInventory.page_status == "Paused")
+    elif page_status is None:
         # Default: only show Active pages or pages without status
         q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
     
@@ -236,8 +240,16 @@ def query_pages(
             PageGroupLink,
             PageSEMInventory.page_id == PageGroupLink.page_id
         ).where(PageGroupLink.group_name.in_(page_groups))
-
-    total = session.execute(select(func.count()).select_from(q.subquery())).scalar() or 0
+    
+    # Get total count - should be one row per page_id due to max(id) join
+    # BUT if we joined with page_groups, there could be duplicates (one per group match)
+    if page_groups:
+        # Need distinct count when filtering by page groups
+        total = session.execute(select(func.count(func.distinct(PageSEMInventory.page_id))).select_from(q.subquery())).scalar() or 0
+        # Apply distinct to the main query too
+        q = q.distinct()
+    else:
+        total = session.execute(select(func.count()).select_from(q.subquery())).scalar() or 0
 
     if sort:
         col, _, direction = sort.partition(":")
@@ -251,23 +263,59 @@ def query_pages(
     q = q.limit(limit).offset(offset)
     rows = session.execute(q).scalars().all()
 
-    # Attach latest page_type from AI extracts (simple per-row lookup; acceptable for current sizes)
+    # Batch load page groups AND AI extracts for all pages at once to avoid N+1 queries
+    page_ids = [r.page_id for r in rows]
+    page_groups_map: dict = {}
+    page_types_map: dict = {}
+    
+    if page_ids:
+        # Load page groups
+        try:
+            from app.models.page_groups import PageGroupLink
+            group_links = session.execute(
+                select(PageGroupLink.page_id, PageGroupLink.group_name)
+                .where(PageGroupLink.page_id.in_(page_ids))
+            ).all()
+            for page_id, group_name in group_links:
+                if page_id not in page_groups_map:
+                    page_groups_map[page_id] = []
+                page_groups_map[page_id].append(group_name)
+        except Exception:
+            pass
+        
+        # Batch load latest AI extracts for page_type
+        try:
+            # Get the latest extract for each page_id using a subquery
+            latest_ids_subquery = (
+                select(PageAIExtract.page_id, func.max(PageAIExtract.id).label('max_id'))
+                .where(PageAIExtract.page_id.in_(page_ids))
+                .group_by(PageAIExtract.page_id)
+                .subquery()
+            )
+            
+            extracts = session.execute(
+                select(PageAIExtract)
+                .join(latest_ids_subquery, 
+                      (PageAIExtract.page_id == latest_ids_subquery.c.page_id) &
+                      (PageAIExtract.id == latest_ids_subquery.c.max_id))
+            ).scalars().all()
+            
+            for extract in extracts:
+                if isinstance(extract.data, dict):
+                    pt = extract.data.get("page_type")
+                    if isinstance(pt, str):
+                        page_types_map[extract.page_id] = pt
+        except Exception:
+            pass
+
     items = []
     for r in rows:
-        page_type = None
-        try:
-            latest = session.execute(
-                select(PageAIExtract)
-                .where(PageAIExtract.page_id == r.page_id)
-                .order_by(PageAIExtract.id.desc())
-                .limit(1)
-            ).scalars().first()
-            if latest and isinstance(latest.data, dict):
-                pt = latest.data.get("page_type")
-                if isinstance(pt, str):
-                    page_type = pt
-        except Exception:
-            page_type = None
+        # Get page_type from batch-loaded map
+        page_type = page_types_map.get(r.page_id)
+        
+        # Get page groups from batch-loaded map
+        page_group_names = page_groups_map.get(r.page_id, [])
+        
         items.append(
             {
                 "id": r.id,
@@ -288,6 +336,7 @@ def query_pages(
             "last_seen": r.last_seen.isoformat() if r.last_seen and hasattr(r.last_seen, 'isoformat') else (str(r.last_seen) if r.last_seen else None),
                 "sessions": getattr(r, "sessions", None),
                 "page_type": page_type,
+                "page_groups": page_group_names,
                 # Airtable fields
                 "airtable_id": getattr(r, "airtable_id", None),
                 "channel": getattr(r, "channel", None),

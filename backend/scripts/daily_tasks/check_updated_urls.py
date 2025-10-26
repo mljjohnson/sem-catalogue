@@ -52,13 +52,15 @@ def check_updated_urls(days: int = 1):
         if url.lower() in db_urls:
             urls_to_recatalogue.append(url)
     
-    logger.info(f"Found {len(urls_to_recatalogue)} updated URLs that need recataloguing")
+    logger.info(f"Found {len(urls_to_recatalogue)} updated URLs that exist in database (checking if they need recataloguing...)")
     
     if not urls_to_recatalogue:
         return {"checked": len(updated_pages), "marked_for_recatalogue": 0}
     
     # Create new uncatalogued records for these URLs
     marked_count = 0
+    skipped_recently_catalogued = 0
+    skipped_already_pending = 0
     with get_session() as session:
         for url in urls_to_recatalogue:
             try:
@@ -77,8 +79,36 @@ def check_updated_urls(days: int = 1):
                 
                 page_id, canonical_url, category, vertical, airtable_id, page_status = latest
                 
-                # Create new uncatalogued record
+                # Check if this URL has been SUCCESSFULLY catalogued TODAY
+                # The crawler check window can be 2+ days, but we should NOT recatalogue
+                # pages that were successfully catalogued today, even if we re-run the script
                 today = datetime.now().date()
+                catalogued_today = session.execute(sa.text("""
+                    SELECT id FROM pages_sem_inventory
+                    WHERE url = :url 
+                    AND catalogued = 1 
+                    AND DATE(last_seen) = :today
+                """), {"url": url, "today": today}).fetchone()
+                
+                if catalogued_today:
+                    # Already successfully catalogued today, skip (don't recatalogue on re-runs)
+                    skipped_recently_catalogued += 1
+                    continue
+                
+                # Also check if already marked as uncatalogued today
+                already_pending = session.execute(sa.text("""
+                    SELECT id FROM pages_sem_inventory
+                    WHERE url = :url 
+                    AND catalogued = 0 
+                    AND DATE(first_seen) = :today
+                """), {"url": url, "today": today}).fetchone()
+                
+                if already_pending:
+                    # Already marked for recataloguing today, skip
+                    skipped_already_pending += 1
+                    continue
+                
+                # Create new uncatalogued record
                 session.execute(sa.text("""
                     INSERT INTO pages_sem_inventory 
                     (page_id, url, canonical_url, status_code, catalogued, 
@@ -104,11 +134,17 @@ def check_updated_urls(days: int = 1):
         
         session.commit()
     
-    logger.info(f"Marked {marked_count} URLs for recataloguing")
+    logger.info(f"✅ Marked {marked_count} URLs for recataloguing")
+    logger.info(f"⏭️  Skipped {skipped_recently_catalogued} URLs (already catalogued today)")
+    logger.info(f"⏭️  Skipped {skipped_already_pending} URLs (already pending recatalogue)")
+    logger.info(f"📊 Total: {len(urls_to_recatalogue)} checked, {marked_count} new, {skipped_recently_catalogued + skipped_already_pending} skipped")
     
     return {
         "checked": len(updated_pages),
+        "found_in_db": len(urls_to_recatalogue),
         "marked_for_recatalogue": marked_count,
+        "skipped_recently_catalogued": skipped_recently_catalogued,
+        "skipped_already_pending": skipped_already_pending,
         "updated_urls": urls_to_recatalogue[:10]  # Sample for logging
     }
 
