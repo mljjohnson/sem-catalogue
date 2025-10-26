@@ -59,13 +59,35 @@ async def ai_process(urls: list[str] = Body(default=[])):
 @router.get("/extracts/{page_id}")
 async def get_latest_extract(page_id: str):
     with get_session() as session:
+        # First check if page exists in inventory
+        from app.models.tables import PageSEMInventory
+        inventory = (
+            session.execute(
+                select(PageSEMInventory).where(PageSEMInventory.page_id == page_id).order_by(PageSEMInventory.last_seen.desc()).limit(1)
+            ).scalars().first()
+        )
+        
+        if not inventory:
+            return {"error": "Page not found"}
+        
+        # Check if it has been catalogued
         latest = (
             session.execute(
                 select(PageAIExtract).where(PageAIExtract.page_id == page_id).order_by(PageAIExtract.id.desc()).limit(1)
             ).scalars().first()
         )
+        
         if not latest:
-            return {"error": "No extract found"}
+            return {
+                "error": "not_catalogued",
+                "message": "This page exists but has not been catalogued yet",
+                "page_id": page_id,
+                "url": inventory.url,
+                "catalogued": inventory.catalogued,
+                "page_status": inventory.page_status,
+                "last_seen": inventory.last_seen.isoformat() if inventory.last_seen else None,
+            }
+        
         return {
             "page_id": latest.page_id,
             "url": latest.url,
@@ -73,6 +95,7 @@ async def get_latest_extract(page_id: str):
             "html_bytes": latest.html_bytes,
             "screenshot_bytes": latest.screenshot_bytes,
             "data": latest.data,
+            "last_seen": inventory.last_seen.isoformat() if inventory and inventory.last_seen else None,
         }
 
 

@@ -18,7 +18,7 @@ async def _wrap_process(u: str, *, force: bool) -> dict:
         return {
             "url": res.get("url") or u,
             "page_id": res.get("page_id"),
-            "html_status": None,
+            "html_status": res.get("status"),
             "html_bytes": None,
             "screenshot_bytes": None,
             "has_coupons": None,
@@ -26,6 +26,8 @@ async def _wrap_process(u: str, *, force: bool) -> dict:
             "listings_count": None,
             "brands_count": len(res.get("brands", [])),
             "skipped": res.get("skipped", False),
+            "status": res.get("status"),
+            "redirect": res.get("redirect"),
             "error": None,
         }
     except Exception as e:
@@ -128,7 +130,38 @@ async def main(seed: Path, count: int, concurrency: int, out_csv: Path, quiet: b
                 pct = (completed / total * 100.0) if total else 100.0
                 success = (status == "ok")
                 # Always show progress, quiet only suppresses logger
-                print(f"[{completed}/{total} {pct:5.1f}%] success={str(success).lower()} :: {u}", flush=True)
+                status_msg = ""
+                if r.get('error'):
+                    error = r.get('error')
+                    # Categorize error type for clarity
+                    if 'SCRAPINGBEE CONNECTION TIMEOUT' in error or 'ConnectTimeout' in error:
+                        error_type = "🔴 FETCH FAIL: ScrapingBee connection timeout"
+                    elif 'SCRAPINGBEE READ TIMEOUT' in error or 'ReadTimeout' in error:
+                        error_type = "🔴 FETCH FAIL: ScrapingBee read timeout (page too slow)"
+                    elif 'OpenAI' in error or 'API' in error:
+                        error_type = "🔴 OPENAI FAIL"
+                    elif '404' in error:
+                        error_type = "🔴 FETCH FAIL: Page not found (404)"
+                    elif '403' in error:
+                        error_type = "🔴 FETCH FAIL: Access forbidden (403)"
+                    elif '500' in error or '503' in error:
+                        error_type = "🔴 FETCH FAIL: Server error"
+                    else:
+                        error_type = "🔴 ERROR"
+                    status_msg = f" | {error_type}: {error[:100]}"
+                elif r.get('skipped'):
+                    skip_status = r.get('status')
+                    if skip_status == 404:
+                        status_msg = f" | ⚪ SKIPPED: 404 Not Found"
+                    elif skip_status in [301, 302, 303, 307, 308]:
+                        redirect = r.get('redirect', 'unknown')
+                        status_msg = f" | ⚪ SKIPPED: {skip_status} Redirect → {redirect[:60]}"
+                    else:
+                        skip_reason = f"status={skip_status or 'unknown'}"
+                        if r.get('redirect'):
+                            skip_reason += f", redirect={r.get('redirect')[:40]}"
+                        status_msg = f" | ⚪ SKIPPED: {skip_reason}"
+                print(f"[{completed}/{total} {pct:5.1f}%] success={str(success).lower()}{status_msg} :: {u}", flush=True)
             # Simple adaptive pause: if >50% of last 20 attempts failed and at least 5 failures, pause 5 minutes
             if len(recent) >= 10 and sum(recent) / len(recent) >= 0.5 and sum(recent) >= 5:
                 if not quiet:
