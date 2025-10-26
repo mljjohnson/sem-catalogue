@@ -206,20 +206,29 @@ async def extract_with_openai(url: str, html: str, screenshot_bytes: bytes | Non
             "detail": "high",
         })
 
-    resp = await client.responses.create(
-        model=settings.openai_model,
-        input=[
-            {"role": "system", "content": [{"type": "input_text", "text": system_msg}]},
-            {"role": "user", "content": content_parts},
-        ],
-        text={
-            "format": {
-                "type": "json_schema",
-                "name": "ace_sem_extract",
-                "schema": schema,
-            }
-        },
-    )
+    resp = None
+    try:
+        resp = await client.responses.create(
+            model=settings.openai_model,
+            input=[
+                {"role": "system", "content": [{"type": "input_text", "text": system_msg}]},
+                {"role": "user", "content": content_parts},
+            ],
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": "ace_sem_extract",
+                    "schema": schema,
+                }
+            },
+        )
+    except Exception as e:
+        # Re-raise with original error details from OpenAI
+        raise
+    
+    if resp is None:
+        raise RuntimeError("OpenAI API call failed: no response received")
+    
     # recent SDKs expose output_text
     text = getattr(resp, "output_text", None) or (resp.output[0].content[0].text if getattr(resp, "output", None) else "{}")
     try:

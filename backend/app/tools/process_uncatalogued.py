@@ -70,6 +70,7 @@ async def _process_uncatalogued_inner(count: int, concurrency: int, task_log=Non
         return stats
         
     print(f"Found {len(records)} uncatalogued URLs to process")
+    print(f"  (This includes new URLs from Airtable + updated URLs from crawler + previous backlog)")
     if task_log:
         task_log.update_stats({"total_urls": len(records)})
     
