@@ -75,33 +75,55 @@ def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv
     
     print(f"✅ Built session lookup for {len(bq_sessions)} URLs")
     
-    # Get database URLs with Airtable IDs
+    # Get database URLs with Airtable IDs (both Active and Paused)
     print("🗄️  Fetching URLs from database...")
     with get_session() as session:
-        result = session.execute(sa.text(
+        db_results = session.execute(sa.text(
             """SELECT DISTINCT url, airtable_id, page_status 
                FROM pages_sem_inventory 
                WHERE airtable_id IS NOT NULL 
-               AND page_status = 'Active'"""
+               AND (page_status = 'Active' OR page_status = 'Paused')"""
         )).fetchall()
     
-    print(f"✅ Found {len(result)} Active URLs with Airtable IDs")
+    total_checked = len(db_results)
+    print(f"✅ Found {total_checked} Active/Paused URLs with Airtable IDs")
     
-    # Check which ones have < threshold sessions
-    low_session_urls = []
-    for row in result:
+    # Check which ones need status changes
+    urls_to_pause = []  # Active pages with < threshold sessions
+    urls_to_activate = []  # Paused pages with >= threshold sessions
+    
+    for row in db_results:
         url, airtable_id, page_status = row
         normalized = normalize_url(url)
         sessions = bq_sessions.get(normalized, 0)
         
-        if sessions < session_threshold:
-            low_session_urls.append({
+        if page_status == 'Active' and sessions < session_threshold:
+            urls_to_pause.append({
                 "url": url,
                 "airtable_id": airtable_id,
-                "sessions": sessions
+                "sessions": sessions,
+                "current_status": page_status
+            })
+        elif page_status == 'Paused' and sessions >= session_threshold:
+            urls_to_activate.append({
+                "url": url,
+                "airtable_id": airtable_id,
+                "sessions": sessions,
+                "current_status": page_status
             })
     
-    print(f"\n📊 Found {len(low_session_urls)} Active URLs with < {session_threshold} sessions")
+    print(f"\n📊 Found {len(urls_to_pause)} Active URLs with < {session_threshold} sessions (to pause)")
+    print(f"📊 Found {len(urls_to_activate)} Paused URLs with >= {session_threshold} sessions (to activate)")
+    
+    # Verify status transitions
+    active_count = sum(1 for item in urls_to_pause if item.get('current_status') == 'Active')
+    paused_count = sum(1 for item in urls_to_activate if item.get('current_status') == 'Paused')
+    print(f"\n✅ Status verification:")
+    print(f"   - {active_count}/{len(urls_to_pause)} URLs to pause are currently Active ✓")
+    print(f"   - {paused_count}/{len(urls_to_activate)} URLs to activate are currently Paused ✓")
+    
+    # Combine for legacy variable name
+    low_session_urls = urls_to_pause
     
     # Export to CSV if requested
     if export_csv and low_session_urls:
@@ -112,64 +134,158 @@ def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv
             writer.writerows(low_session_urls)
         print(f"📄 Exported {len(low_session_urls)} URLs to {export_csv}")
     
-    if not low_session_urls:
+    if not low_session_urls and not urls_to_activate:
         print("✅ No updates needed!")
         return {
-            "total_checked": len(result),
-            "low_sessions_found": 0,
+            "total_checked": total_checked,
+            "urls_to_pause": 0,
+            "urls_to_activate": 0,
             "updated": 0,
             "failed": 0
         }
     
     # Show first few examples with session counts
-    print(f"\nFirst 10 examples:")
-    for item in sorted(low_session_urls, key=lambda x: x['sessions'])[:10]:
-        print(f"  - {item['sessions']:3d} sessions: {item['url'][:70]}")
+    if low_session_urls:
+        print(f"\nFirst 10 examples to PAUSE (currently Active → will be Paused):")
+        for item in sorted(low_session_urls, key=lambda x: x['sessions'])[:10]:
+            print(f"  - {item['sessions']:3d} sessions (Active→Paused): {item['url'][:70]}")
+    
+    if urls_to_activate:
+        print(f"\nFirst 10 examples to ACTIVATE (currently Paused → will be Active):")
+        for item in sorted(urls_to_activate, key=lambda x: x['sessions'], reverse=True)[:10]:
+            print(f"  - {item['sessions']:3d} sessions (Paused→Active): {item['url'][:70]}")
     
     # If export_only mode, skip update
     if export_only:
-        print(f"\n✅ Export-only mode: {len(low_session_urls)} URLs exported, no Airtable updates")
+        print(f"\n✅ Export-only mode - No Airtable updates performed")
+        print(f"   Summary:")
+        print(f"   - Would PAUSE {len(low_session_urls)} Active URLs (< {session_threshold} sessions)")
+        print(f"   - Would ACTIVATE {len(urls_to_activate)} Paused URLs (>= {session_threshold} sessions)")
+        print(f"   - Total status changes: {len(low_session_urls) + len(urls_to_activate)}")
         return {
-            "total_checked": len(result),
-            "low_sessions_found": len(low_session_urls),
+            "total_checked": total_checked,
+            "urls_to_pause": len(low_session_urls),
+            "urls_to_activate": len(urls_to_activate),
             "updated": 0,
             "failed": 0
         }
     
     # Ask for confirmation (unless auto_update is True)
     if not auto_update:
-        response = input(f"\n❓ Update {len(low_session_urls)} URLs to 'Paused' in Airtable? (y/n): ")
+        total_changes = len(low_session_urls) + len(urls_to_activate)
+        response = input(f"\n❓ Update {len(low_session_urls)} URLs to 'Paused' and {len(urls_to_activate)} URLs to 'Active' in Airtable? (y/n): ")
         if response.lower() != 'y':
             print("❌ Aborted")
             return {
-                "total_checked": len(result),
-                "low_sessions_found": len(low_session_urls),
+                "total_checked": total_checked,
+                "urls_to_pause": len(low_session_urls),
+                "urls_to_activate": len(urls_to_activate),
                 "updated": 0,
                 "failed": 0
             }
     else:
-        print(f"\n✅ Auto-update enabled, proceeding with {len(low_session_urls)} updates...")
+        total_changes = len(low_session_urls) + len(urls_to_activate)
+        print(f"\n✅ Auto-update enabled, proceeding with {total_changes} updates ({len(low_session_urls)} to pause, {len(urls_to_activate)} to activate)...")
     
-    # Update in Airtable
-    print(f"\n🔄 Updating {len(low_session_urls)} URLs in Airtable...")
+    # Update in Airtable - PAUSE low session URLs
     updated_count = 0
     failed_count = 0
+    successfully_paused_urls = []
+    successfully_activated_urls = []
     
-    for idx, item in enumerate(low_session_urls):
-        success = airtable_service.update_page_status(item["airtable_id"], "Paused")
-        if success:
-            updated_count += 1
-        else:
-            failed_count += 1
+    if low_session_urls:
+        print(f"\n🔄 Pausing {len(low_session_urls)} URLs in Airtable...")
+        for idx, item in enumerate(low_session_urls):
+            success = airtable_service.update_page_status(item["airtable_id"], "Paused")
+            if success:
+                updated_count += 1
+                successfully_paused_urls.append(normalize_url(item["url"]))
+            else:
+                failed_count += 1
+            
+            if (idx + 1) % 10 == 0:
+                print(f"   Progress: {idx + 1}/{len(low_session_urls)}")
         
-        if (idx + 1) % 10 == 0:
-            print(f"   Progress: {idx + 1}/{len(low_session_urls)}")
+        print(f"✅ Paused {updated_count} URLs, {failed_count} failed")
     
-    print(f"\n✅ Complete: {updated_count} updated, {failed_count} failed")
+    # Update in Airtable - ACTIVATE high session URLs
+    if urls_to_activate:
+        print(f"\n🔄 Activating {len(urls_to_activate)} URLs in Airtable...")
+        activated_count = 0
+        activate_failed = 0
+        
+        for idx, item in enumerate(urls_to_activate):
+            success = airtable_service.update_page_status(item["airtable_id"], "Active")
+            if success:
+                activated_count += 1
+                updated_count += 1
+                successfully_activated_urls.append(normalize_url(item["url"]))
+            else:
+                activate_failed += 1
+                failed_count += 1
+            
+            if (idx + 1) % 10 == 0:
+                print(f"   Progress: {idx + 1}/{len(urls_to_activate)}")
+        
+        print(f"✅ Activated {activated_count} URLs, {activate_failed} failed")
+    
+    print(f"\n✅ Airtable update complete: {updated_count} total updated, {failed_count} total failed")
+    
+    # Update page_status in database for successfully updated URLs
+    db_updated_total = 0
+    
+    # Update paused URLs in database
+    if successfully_paused_urls:
+        print(f"\n🗄️  Updating page_status to 'Paused' in database for {len(successfully_paused_urls)} URLs...")
+        with get_session() as session:
+            # Update in batches for efficiency
+            batch_size = 100
+            for i in range(0, len(successfully_paused_urls), batch_size):
+                batch = successfully_paused_urls[i:i + batch_size]
+                result = session.execute(
+                    sa.text("""
+                        UPDATE pages_sem_inventory 
+                        SET page_status = 'Paused'
+                        WHERE LOWER(REPLACE(REPLACE(TRIM(TRAILING '/' FROM REPLACE(url, 'https://', 'http://')), 'http://forbes.com', 'http://www.forbes.com'), 'https://', 'http://')) IN :urls
+                    """),
+                    {"urls": tuple(batch)}
+                )
+                db_updated_total += result.rowcount
+            session.commit()
+            print(f"✅ Database update complete: {db_updated_total} rows set to 'Paused'")
+    
+    # Update activated URLs in database
+    if successfully_activated_urls:
+        print(f"\n🗄️  Updating page_status to 'Active' in database for {len(successfully_activated_urls)} URLs...")
+        with get_session() as session:
+            # Update in batches for efficiency
+            batch_size = 100
+            db_activated = 0
+            for i in range(0, len(successfully_activated_urls), batch_size):
+                batch = successfully_activated_urls[i:i + batch_size]
+                result = session.execute(
+                    sa.text("""
+                        UPDATE pages_sem_inventory 
+                        SET page_status = 'Active'
+                        WHERE LOWER(REPLACE(REPLACE(TRIM(TRAILING '/' FROM REPLACE(url, 'https://', 'http://')), 'http://forbes.com', 'http://www.forbes.com'), 'https://', 'http://')) IN :urls
+                    """),
+                    {"urls": tuple(batch)}
+                )
+                db_activated += result.rowcount
+                db_updated_total += db_activated
+            session.commit()
+            print(f"✅ Database update complete: {db_activated} rows set to 'Active'")
+    
+    print(f"\n✅ All updates complete: {updated_count} URLs updated in Airtable and database")
+    print(f"   - Paused: {len(successfully_paused_urls)} URLs")
+    print(f"   - Activated: {len(successfully_activated_urls)} URLs")
     
     return {
-        "total_checked": len(result),
-        "low_sessions_found": len(low_session_urls),
+        "total_checked": total_checked,
+        "urls_to_pause": len(low_session_urls),
+        "urls_to_activate": len(urls_to_activate),
+        "paused": len(successfully_paused_urls),
+        "activated": len(successfully_activated_urls),
         "updated": updated_count,
         "failed": failed_count
     }
