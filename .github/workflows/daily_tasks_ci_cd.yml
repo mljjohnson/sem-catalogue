@@ -35,7 +35,7 @@ jobs:
             echo "env=prod" >> "$GITHUB_OUTPUT"
             echo "✅ Manual deployment triggered for: prod (from main branch)"
           else
-            echo "env=stage" >> "$GITHUB_OUTPUT"
+            echo "env=staging" >> "$GITHUB_OUTPUT"
             echo "✅ Auto deployment triggered for: stage (PR merged to staging)"
           fi
 
@@ -54,7 +54,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets[format('{0}_ASSUME_ROLE', steps.determine-env.outputs.env)] }}
+          role-to-assume: ${{ vars[format('{0}_ASSUME_ROLE', steps.determine-env.outputs.env)] }}
           aws-region: ${{ env.AWS_REGION }}
           role-skip-session-tagging: true
 
