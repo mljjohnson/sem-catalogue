@@ -1,0 +1,114 @@
+name: daily-tasks-ecs-deployment
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [staging]
+    paths:
+      - 'backend/scripts/daily_tasks/**'
+      - '.github/workflows/daily-tasks-ecs-deployment.yml'
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: daily-tasks-ecs-deployment-${{ github.event_name == 'workflow_dispatch' && 'prod' || 'stage' }}-deploy
+  cancel-in-progress: false
+
+jobs:
+  Check-dependabot:
+    uses: forbesadvisor/devops-workflows/.github/workflows/dependabot-scan.yml@main
+    secrets: inherit
+
+  Deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.ref_name == 'staging') || (github.event_name == 'workflow_dispatch' && github.ref_name == 'main') }}
+
+    steps:
+      - name: Determine Environment
+        id: determine-env
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "env=prod" >> "$GITHUB_OUTPUT"
+            echo "✅ Manual deployment triggered for: prod (from main branch)"
+          else
+            echo "env=stage" >> "$GITHUB_OUTPUT"
+            echo "✅ Auto deployment triggered for: stage (PR merged to staging)"
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set Environment Variables
+        id: set-env
+        run: |
+          ENV="${{ steps.determine-env.outputs.env }}"
+          echo "ENV=$ENV" >> "$GITHUB_ENV"
+          echo "INFRA_DIR=backend/scripts/daily_tasks/infra" >> "$GITHUB_ENV"
+          echo "AWS_REGION=eu-west-2" >> "$GITHUB_ENV"
+          echo "TASKDEF_PATH=backend/scripts/daily_tasks/infra/task-definition-${ENV}.json" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets[format('{0}_ASSUME_ROLE', steps.determine-env.outputs.env)] }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-skip-session-tagging: true
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+        with:
+          mask-password: true
+
+      - name: Generate image tag
+        id: tag
+        run: |
+          sha=${GITHUB_SHA::7}
+          run_id=${{ github.run_id }}
+          run_num=${{ github.run_number }}
+          echo "image_tag=${sha}-${run_id}-${run_num}" >> "$GITHUB_OUTPUT"
+
+      - name: Build, tag, and push Docker image
+        id: build-image
+        env:
+          IMAGE_TAG:  ${{ steps.tag.outputs.image_tag }}
+          REGISTRY:   ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars[format('{0}_daily_tasks_ecr_repo', steps.determine-env.outputs.env)] }}
+          DOCKER_BUILDKIT: "1"
+        run: |
+          docker build -f "${{ env.INFRA_DIR }}/Dockerfile" \
+            -t "$REGISTRY/$REPOSITORY:$IMAGE_TAG" \
+            -t "$REGISTRY/$REPOSITORY:latest" \
+            .
+          docker push "$REGISTRY/$REPOSITORY:$IMAGE_TAG"
+          docker push "$REGISTRY/$REPOSITORY:latest"
+          echo "image=$REGISTRY/$REPOSITORY:$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Render task definition with new image
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: ${{ env.TASKDEF_PATH }}
+          container-name:  ${{ vars[format('{0}_daily_tasks_container_name', steps.determine-env.outputs.env)] }}
+          image:           ${{ steps.build-image.outputs.image }}
+
+      - name: Register task definition
+        id: register-task
+        env:
+          TASK_FAMILY: ${{ vars[format('{0}_daily_tasks_task_family', steps.determine-env.outputs.env)] }}
+        run: |
+          # Register task definition
+          TASK_DEF=$(aws ecs register-task-definition \
+            --family "$TASK_FAMILY" \
+            --cli-input-json file://${{ steps.task-def.outputs.task-definition }})
+          
+          TASK_DEF_ARN=$(echo "$TASK_DEF" | jq -r '.taskDefinition.taskDefinitionArn')
+          REVISION=$(echo "$TASK_DEF" | jq -r '.taskDefinition.revision')
+          echo "task_def_arn=$TASK_DEF_ARN" >> "$GITHUB_OUTPUT"
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+          echo "✅ Registered task definition: $TASK_DEF_ARN (Revision: $REVISION)"
+          echo "EventBridge will use this revision on next scheduled run"
