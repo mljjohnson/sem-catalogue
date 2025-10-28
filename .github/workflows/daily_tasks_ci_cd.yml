@@ -51,6 +51,7 @@ jobs:
           echo "AWS_REGION=eu-west-2" >> "$GITHUB_ENV"
           echo "TASKDEF_PATH=backend/scripts/daily_tasks/infra/taskdef-${ENV}.json" >> "$GITHUB_ENV"
 
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
