@@ -6,6 +6,7 @@ Runs in sequence:
 2. Crawler check - Check for updated URLs via crawler API
 3. Cataloguing - Process all uncatalogued URLs through LLM
 
+
 Note: Sessions sync and Low sessions check are disabled (require BigQuery credentials)
 """
 import logging
