@@ -141,8 +141,10 @@ def sync_airtable_data(use_cache=False):
                 try:
                     session.execute(sa.text("""
                         INSERT INTO pages_sem_inventory 
-                        (page_id, url, canonical_url, status_code, catalogued, primary_category, vertical, page_status, airtable_id)
-                        VALUES (:page_id, :url, :canonical_url, 0, 0, :category, :vertical, :page_status, :airtable_id)
+                        (page_id, url, canonical_url, status_code, catalogued, primary_category, vertical, page_status, airtable_id, 
+                         has_coupons, has_promotions, brand_list, product_list, first_seen, last_seen)
+                        VALUES (:page_id, :url, :canonical_url, 0, 0, :category, :vertical, :page_status, :airtable_id,
+                                0, 0, '[]', '[]', CURDATE(), CURDATE())
                     """), {
                         "page_id": page_id,
                         "url": at_data["original_url"],

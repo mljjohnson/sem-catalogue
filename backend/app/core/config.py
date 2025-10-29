@@ -8,24 +8,16 @@ from app.core.environment import env
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-    # Component DB envs (optional). If present, used to build DATABASE_URL
-    db_driver: Optional[str] = Field(default=None, validation_alias="DB_DRIVER")
-    db_user: Optional[str] = Field(default=None, validation_alias="DB_USER")
-    db_password: Optional[str] = Field(default=None, validation_alias="DB_PASSWORD")
-    db_host: Optional[str] = Field(default=None, validation_alias="DB_HOST")
-    db_port: Optional[str] = Field(default=None, validation_alias="DB_PORT")
-    db_name: Optional[str] = Field(default=None, validation_alias="DB_NAME")
-    
-    # MySQL specific envs (alternative to DB_* vars)
+    # MySQL specific envs
     mysql_host: Optional[str] = Field(default=None, validation_alias="MYSQL_HOST")
     mysql_port: Optional[int] = Field(default=None, validation_alias="MYSQL_PORT")
     mysql_user: Optional[str] = Field(default=None, validation_alias="MYSQL_USER")
     mysql_password: Optional[str] = Field(default=None, validation_alias="MYSQL_PASSWORD")
     mysql_database: Optional[str] = Field(default=None, validation_alias="MYSQL_DATABASE")
 
-    # Direct URL fallback
-    database_url: str = Field(
-        default="mysql+pymysql://ace:ace_pw@localhost:3307/ace_sem",
+    # Direct URL fallback (removed - use MYSQL_* or DB_* vars instead)
+    database_url: Optional[str] = Field(
+        default=None,
         validation_alias="DATABASE_URL",
     )
     scrapingbee_api_key: Optional[str] = Field(
@@ -35,6 +27,7 @@ class Settings(BaseSettings):
         default=[
             "http://localhost:3000",
             "http://127.0.0.1:3000",
+            "https://staging.marketplaceinnovate.co"
         ],
         validation_alias="CORS_ALLOW_ORIGINS",
     )
@@ -57,32 +50,6 @@ class Settings(BaseSettings):
     google_cloud_project: Optional[str] = Field(default=None, validation_alias="GOOGLE_CLOUD_PROJECT")
 
 
-def _build_database_url_from_parts() -> Optional[str]:
-    driver = env.get("DB_DRIVER")
-    user = env.get("DB_USER")
-    password = env.get("DB_PASSWORD")
-    host = env.get("DB_HOST")
-    port = env.get("DB_PORT")
-    name = env.get("DB_NAME")
-
-    if not driver or not host or not name:
-        return None
-
-    if driver.startswith("sqlite"):
-        # Allow file path style for sqlite (e.g., DB_NAME=./data/dev.db)
-        return f"sqlite:///{name}"
-
-    auth = ""
-    if user:
-        auth = user
-        if password:
-            auth += f":{password}"
-        auth += "@"
-
-    port_part = f":{port}" if port else ""
-    return f"{driver}://{auth}{host}{port_part}/{name}"
-
-
 settings = Settings()
 
 if isinstance(settings.cors_allow_origins, str):
@@ -90,8 +57,7 @@ if isinstance(settings.cors_allow_origins, str):
         o.strip() for o in settings.cors_allow_origins.split(",") if o.strip()
     ]
 
-# Build database URL from available parts
-# Priority: MYSQL_* vars > DB_* vars > DATABASE_URL
+# Build database URL from MySQL environment variables
 def _build_mysql_url() -> Optional[str]:
     if all([settings.mysql_host, settings.mysql_user, settings.mysql_password, settings.mysql_database]):
         port_part = f":{settings.mysql_port}" if settings.mysql_port else ""
@@ -99,12 +65,15 @@ def _build_mysql_url() -> Optional[str]:
     return None
 
 _mysql_url = _build_mysql_url()
-_db_url_from_parts = _build_database_url_from_parts()
 
 if _mysql_url:
     settings.database_url = _mysql_url
-elif _db_url_from_parts:
-    settings.database_url = _db_url_from_parts
+elif settings.database_url:
+    # Use DATABASE_URL if provided
+    pass
+else:
+    # No database configuration found - this will cause an error when trying to connect
+    raise ValueError("No database configuration found. Please set MYSQL_* environment variables or provide DATABASE_URL")
 
 # Normalize CORS origins: drop trailing slashes and whitespace
 settings.cors_allow_origins = [o.rstrip("/") for o in settings.cors_allow_origins]
