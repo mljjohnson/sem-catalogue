@@ -113,10 +113,10 @@ def check_updated_urls(days: int = 1):
                     INSERT INTO pages_sem_inventory 
                     (page_id, url, canonical_url, status_code, catalogued, 
                      primary_category, vertical, airtable_id, page_status,
-                     first_seen, last_seen)
+                     first_seen, last_seen, has_coupons, has_promotions, brand_list, product_list)
                     VALUES (:page_id, :url, :canonical_url, 0, 0,
                             :category, :vertical, :airtable_id, :page_status,
-                            :today, :today)
+                            :today, :today, 0, 0, '[]', '[]')
                 """), {
                     "page_id": page_id,
                     "url": url,
