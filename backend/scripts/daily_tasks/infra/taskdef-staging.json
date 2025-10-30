@@ -79,7 +79,28 @@
         {
           "name": "SCRAPINGBEE_API_KEY",
           "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:SCRAPINGBEE_API_KEY::"
+        },
+        {
+          "name": "AIRTABLE_PG_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_PG_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_VIEW_ID_2",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_VIEW_ID_2::"
+        },
+        {
+          "name": "GOOGLE_APPLICATION_CREDENTIALS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:GOOGLE_APPLICATION_CREDENTIALS::"
+        },
+        {
+          "name": "GOOGLE_CLOUD_PROJECT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:GOOGLE_CLOUD_PROJECT::"
+        },
+        {
+          "name": "CORS_ALLOW_ORIGINS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:CORS_ALLOW_ORIGINS::"
         }
+        
       ],
       "logConfiguration": {
         "logDriver": "awslogs",
