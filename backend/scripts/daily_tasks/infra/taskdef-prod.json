@@ -1,0 +1,130 @@
+{
+  "family": "sem-catalogue-daily-tasks-prod",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "1024",
+  "memory": "2048",
+  "executionRoleArn": "arn:aws:iam::570772633570:role/MarketplaceInnovate-Prod-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
+  "taskRoleArn": "arn:aws:iam::570772633570:role/MarketplaceInnovate-Prod-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
+  "runtimePlatform": {
+    "cpuArchitecture": "X86_64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "containerDefinitions": [
+    {
+      "name": "sem-catalogue-daily-tasks",
+      "image": "570772633570.dkr.ecr.eu-west-2.amazonaws.com/sem-catalogue-daily-tasks-prod:IMAGE_TAG",
+      "essential": true,
+      "command": [
+        "python",
+        "backend/scripts/daily_tasks/run_daily_tasks.py"
+      ],
+      "environment": [
+        {
+          "name": "MYSQL_DATABASE",
+          "value": "sem_catalogue"
+        },
+        {
+          "name": "MYSQL_PORT",
+          "value": "3306"
+        },
+        {
+          "name": "CATALOGUER_CONCURRENCY",
+          "value": "1"
+        },
+        {
+          "name": "ENVIRONMENT",
+          "value": "prod"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "MYSQL_HOST",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:MYSQL_HOST::"
+        },
+        {
+          "name": "MYSQL_USER",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:MYSQL_USER::"
+        },
+        {
+          "name": "MYSQL_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:MYSQL_PASSWORD::"
+        },
+        {
+          "name": "AIRTABLE_PAT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_PAT::"
+        },
+        {
+          "name": "AIRTABLE_BASE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_BASE_ID::"
+        },
+        {
+          "name": "AIRTABLE_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_VIEW_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_VIEW_ID::"
+        },
+        {
+          "name": "AIRTABLE_PG_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_PG_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_VIEW_ID_2",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_VIEW_ID_2::"
+        },
+        {
+          "name": "CRAWLER_API_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:CRAWLER_API_TOKEN::"
+        },
+        {
+          "name": "OPENAI_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:OPENAI_API_KEY::"
+        },
+        {
+          "name": "SCRAPINGBEE_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:SCRAPINGBEE_API_KEY::"
+        },
+        {
+          "name": "GOOGLE_APPLICATION_CREDENTIALS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:GOOGLE_APPLICATION_CREDENTIALS::"
+        },
+        {
+          "name": "GOOGLE_CLOUD_PROJECT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:GOOGLE_CLOUD_PROJECT::"
+        },
+        {
+          "name": "CORS_ALLOW_ORIGINS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:CORS_ALLOW_ORIGINS::"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/sem-catalogue-daily-tasks-prod",
+          "awslogs-region": "eu-west-2",
+          "awslogs-stream-prefix": "daily-tasks"
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "key": "Environment",
+      "value": "prod"
+    },
+    {
+      "key": "Purpose",
+      "value": "daily-tasks"
+    },
+    {
+      "key": "Application",
+      "value": "Marketplace_Innovate"
+    },
+    {
+      "key": "Name",
+      "value": "sem-catalogue-daily-tasks-prod"
+    }
+  ]
+}
