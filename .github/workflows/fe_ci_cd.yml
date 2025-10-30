@@ -61,7 +61,7 @@ jobs:
       work_dir: frontend
       taskdefinition: frontend/infra/ecs/taskdef-prod.json
       container_name: sem-catalogue-fe
-      service_name: sem-catalogue-fe-svc
+      service_name: sem-catalogue-fe
       cluster_name: MarketplaceInnovate-Prod
       dockerfile: infra/Dockerfile
       gh_secrets_parse: yes
