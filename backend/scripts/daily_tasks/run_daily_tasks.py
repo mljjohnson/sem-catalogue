@@ -44,10 +44,7 @@ async def main():
     print("🚀 STARTING DAILY TASKS")
     print("=" * 80)
     
-    # Print only environment variable KEYS (no values) for diagnostics
-    print("Available environment keys (no values):")
-    for key in sorted(os.environ.keys()):
-        print(f"- {key}")
+    # Diagnostics suppressed to avoid exposing environment details in logs
     
     with log_task_execution("daily_tasks_orchestrator") as task_log:
         all_stats = {}
@@ -70,7 +67,7 @@ async def main():
         print("🔄 TASK 2/3: CRAWLER UPDATE CHECK")
         print("=" * 80)
         try:
-            crawler_stats = check_updated_urls(days=2)
+            crawler_stats = check_updated_urls(days=1)
             print(f"✅ Crawler check completed: {crawler_stats}")
             all_stats["crawler"] = crawler_stats
             task_log.update_stats({"crawler": crawler_stats})
@@ -110,7 +107,7 @@ async def main():
         print("=" * 80)
         try:
             # Get concurrency from environment variable, default to 50
-            concurrency = int(os.environ.get('CATALOGUER_CONCURRENCY', '50'))
+            concurrency = int(os.environ.get('CATALOGUER_CONCURRENCY', '10'))
             print(f"Using concurrency: {concurrency}")
             cataloguer_stats = await process_uncatalogued(count=None, concurrency=concurrency, enable_logging=True)
             print(f"✅ Cataloguing completed: {cataloguer_stats}")
