@@ -119,6 +119,12 @@ def sync_airtable_data(use_cache=False):
             urls_to_update.append(norm_url)
     
     print(f"📝 Need to add {len(urls_to_add)} new URLs")
+    if urls_to_add:
+        print("New URLs from Airtable:")
+        for norm_url in sorted(urls_to_add):
+            at_data = airtable_by_url.get(norm_url)
+            if at_data and at_data.get("original_url"):
+                print(f" - {at_data['original_url']}")
     print(f"🔄 Need to update {len(urls_to_update)} URLs with changed page_status")
     
     # Add new URLs in batches

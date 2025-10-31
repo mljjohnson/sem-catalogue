@@ -25,8 +25,33 @@ def check_updated_urls(days: int = 1):
     """
     logger.info(f"Checking for URLs updated in last {days} day(s)...")
     
-    # Get updated pages from crawler
-    updated_pages = crawler_graphql_service.get_updated_pages_last_n_days(days=days)
+    # Get updated pages from crawler across multiple hardcoded sites
+    site_names = [
+        "health",
+        "advisor",
+        "home",
+        "usat",
+        "ca",
+        "au",
+        "it",
+        "india",
+        "de",
+        "uk",
+        "betting",
+        "expertise",
+        "casino",
+        "rba",
+        "dream-advisor",
+    ]
+    updated_pages = []
+    for i in range(days):
+        date = (datetime.now() - timedelta(days=i+1)).strftime("%Y-%m-%d")
+        for site in site_names:
+            try:
+                pages = crawler_graphql_service.get_updated_pages(date=date, site_name=site)
+                updated_pages.extend(pages)
+            except Exception as e:
+                logger.error(f"Failed fetching updates for site={site} date={date}: {e}")
     logger.info(f"Found {len(updated_pages)} updated pages from crawler")
     
     if not updated_pages:
@@ -53,6 +78,10 @@ def check_updated_urls(days: int = 1):
             urls_to_recatalogue.append(url)
     
     logger.info(f"Found {len(urls_to_recatalogue)} updated URLs that exist in database (checking if they need recataloguing...)")
+    if urls_to_recatalogue:
+        print("Updated URLs from crawler to recatalogue:")
+        for u in urls_to_recatalogue:
+            print(f" - {u}")
     
     if not urls_to_recatalogue:
         return {"checked": len(updated_pages), "marked_for_recatalogue": 0}
