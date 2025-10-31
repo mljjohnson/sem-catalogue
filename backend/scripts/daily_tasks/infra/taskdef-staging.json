@@ -32,7 +32,7 @@
         },
         {
           "name": "CATALOGUER_CONCURRENCY",
-          "value": "1"
+          "value": "10"
         },
         {
           "name": "ENVIRONMENT",
