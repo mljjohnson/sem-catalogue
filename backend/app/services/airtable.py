@@ -36,7 +36,8 @@ class AirtableService:
             List of records with mapped field names
         """
         try:
-            logger.info(f"Fetching records from Airtable base {settings.airtable_base_id}, table {settings.airtable_table_id}")
+            # Avoid logging sensitive identifiers (base_id, table_id)
+            logger.info("Fetching records from Airtable API")
             
             # Fetch all records from the specific view
             records = self.table.all(view=self.view_id)

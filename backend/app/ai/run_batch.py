@@ -161,7 +161,8 @@ async def main(seed: Path, count: int, concurrency: int, out_csv: Path, quiet: b
                         if r.get('redirect'):
                             skip_reason += f", redirect={r.get('redirect')[:40]}"
                         status_msg = f" | ⚪ SKIPPED: {skip_reason}"
-                print(f"[{completed}/{total} {pct:5.1f}%] success={str(success).lower()}{status_msg} :: {u}", flush=True)
+                display_url = r.get('url') if isinstance(r, dict) and r.get('url') else u
+                print(f"[{completed}/{total} {pct:5.1f}%] success={str(success).lower()}{status_msg} :: {display_url}", flush=True)
             # Simple adaptive pause: if >50% of last 20 attempts failed and at least 5 failures, pause 5 minutes
             if len(recent) >= 10 and sum(recent) / len(recent) >= 0.5 and sum(recent) >= 5:
                 if not quiet:
