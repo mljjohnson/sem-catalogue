@@ -229,8 +229,28 @@ def query_pages(
     if publisher:
         q = q.where(PageSEMInventory.url.like(f'%{publisher}%'))
     if search:
-        like = f"%{search}%"
-        q = q.where(or_(PageSEMInventory.url.like(like), PageSEMInventory.canonical_url.like(like)))  # type: ignore
+        # Build tolerant search variants to handle trailing slashes and protocol/host normalization
+        s = (search or "").strip()
+        variants = {s}
+        if s.endswith("/"):
+            variants.add(s.rstrip("/"))
+        # Protocol-insensitive
+        if s.startswith("https://"):
+            variants.add("http://" + s[len("https://"):])
+        if s.startswith("http://"):
+            variants.add("https://" + s[len("http://"):])
+        # Ensure www.
+        if s.startswith("http://forbes.com"):
+            variants.add(s.replace("http://forbes.com", "http://www.forbes.com", 1))
+        if s.startswith("https://forbes.com"):
+            variants.add(s.replace("https://forbes.com", "https://www.forbes.com", 1))
+
+        like_clauses = []
+        for v in variants:
+            like = f"%{v}%"
+            like_clauses.append(PageSEMInventory.url.like(like))  # type: ignore
+            like_clauses.append(PageSEMInventory.canonical_url.like(like))  # type: ignore
+        q = q.where(or_(*like_clauses))  # type: ignore
     
     # Filter by page groups (if specified)
     if page_groups:
