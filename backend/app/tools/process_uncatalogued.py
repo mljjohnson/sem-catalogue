@@ -88,7 +88,7 @@ async def _process_uncatalogued_inner(count: int, concurrency: int, task_log=Non
             count=len(records), 
             concurrency=concurrency,
             out_csv=out_file,
-            quiet=True,  # Suppress verbose logger output
+            quiet=False,  # Show INFO logs (AI timing, etc.) when running via daily task
             force=True  # Reprocess even if exists
         )
         # Don't show CSV save message - internal detail
