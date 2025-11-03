@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Master orchestrator for daily tasks
+Master orchestrator for daily tasks v 1.2.0
 Runs in sequence:
 1. Airtable sync - Check for new URLs in Airtable
 2. Crawler check - Check for updated URLs via crawler API
