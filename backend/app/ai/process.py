@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from typing import List, Dict, Any
+import time
+from urllib.parse import urlparse
 
 from loguru import logger
 from app.crawler.scrape import fetch_html, fetch_screenshot
@@ -26,6 +28,15 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
     url = url.strip().strip('"').strip("'")
     if not url.startswith("http://") and not url.startswith("https://"):
         url = "https://" + url
+    
+    # Normalize URL EARLY to strip tracking params and standardize format
+    url = normalize_url(url)
+
+    # Validate absolute URL (must have host)
+    parsed = urlparse(url)
+    if not parsed.netloc:
+        logger.warning("Skipping relative/malformed URL without host: {}", url)
+        return {"url": url, "skipped": True, "status": 0, "error": "Relative or malformed URL (no host)"}
 
     logger.info("Working on {} (record_id={})", url, record_id)
     # Skip if already present by url match (only if no specific record_id)
@@ -39,43 +50,80 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
             return {"url": url, "skipped": True}
     logger.info("Getting HTML for {}", url)
     html_status, html, resolved_url = await fetch_html(url, render_js=True)
+    
+    logger.info(f"🔍 DEBUG: First fetch returned html_status={html_status} (type={type(html_status).__name__}), html_len={len(html or '')}")
+    
+    # 599 = Network/ScrapingBee error (see scrape.py)
+    if html_status == 599:
+        logger.error("❌ FETCH FAILED for {} - Network/ScrapingBee error, cannot proceed with cataloguing", url)
+        raise RuntimeError(f"Failed to fetch HTML for {url}: Network/ScrapingBee error (status 599)")
+    
     if html_status >= 400 or len(html or "") < 1000:
         html_status2, html2, resolved_url2 = await fetch_html(url, render_js=False)
+        logger.info(f"🔍 DEBUG: Second fetch returned html_status2={html_status2} (type={type(html_status2).__name__}), html2_len={len(html2 or '')}")
+        if html_status2 == 599:
+            logger.error("❌ FETCH FAILED for {} - Network/ScrapingBee error on retry, cannot proceed", url)
+            raise RuntimeError(f"Failed to fetch HTML for {url}: Network/ScrapingBee error on retry (status 599)")
         if html_status2 < 400 and len(html2 or "") > len(html or ""):
+            logger.info(f"🔍 DEBUG: Using second fetch results (html_status2={html_status2} < 400 and len > first fetch)")
             html_status, html, resolved_url = html_status2, html2, resolved_url2
+        else:
+            logger.info(f"🔍 DEBUG: Keeping first fetch results (html_status2={html_status2}, condition not met)")
+    
+    # CRITICAL: Final check - if we still have 599 after both attempts, STOP
+    if html_status == 599:
+        logger.error("❌ BOTH FETCH ATTEMPTS FAILED for {} - Network/ScrapingBee error (status 599), cannot proceed", url)
+        raise RuntimeError(f"Failed to fetch HTML for {url}: All fetch attempts returned 599 (network error)")
+    
     logger.info("HTML fetched for {} status={} resolved={} bytes={}", url, html_status, resolved_url or url, len(html or ""))
 
-    # If 301/302 redirect, upsert status and exit early (no screenshot/LLM)
+    # If 301/302 redirect, check if resolved URL normalizes to the same as requested
     if int(html_status or 0) in [301, 302, 303, 307, 308]:
-        canonical = resolved_url or normalize_url(url)
-        page_id = page_id_from_canonical(canonical)
-        _, template = extract_page_meta(html or "")
-        with get_session() as session:
-            upsert_page(
-                session,
-                page_id=page_id,
-                url=normalize_url(url),
-                canonical_url=canonical,
-                status_code=html_status,
-                # Don't set category/vertical - Airtable owns that data
-                template_type=template,
-                has_coupons=False,
-                has_promotions=False,
-                brand_list=[],
-                brand_positions=None,
-                product_list=[],
-                product_positions=None,
-                record_id=record_id,
-            )
-            session.commit()
-        logger.info("Upserted {} redirect for {} -> {}", html_status, url, canonical)
-        return {"url": url, "status": html_status, "skipped": True, "redirect": canonical}
+        norm_req = normalize_url(url)
+        norm_res = normalize_url(resolved_url) if resolved_url else None
+        if norm_res and norm_res == norm_req:
+            logger.info("Redirect resolves to same canonical ({}). Continuing processing as 200.", norm_req)
+            html_status = 200
+        else:
+            canonical = resolved_url or norm_req
+            # Look up existing page_id by URL first to avoid creating duplicates
+            with get_session() as session:
+                existing = session.execute(
+                    sa.select(PageSEMInventory).where(PageSEMInventory.url == norm_req)
+                ).scalars().first()
+                page_id = existing.page_id if existing else page_id_from_canonical(canonical)
+            _, template = extract_page_meta(html or "")
+            with get_session() as session:
+                upsert_page(
+                    session,
+                    page_id=page_id,
+                    url=norm_req,
+                    canonical_url=canonical,
+                    status_code=html_status,
+                    template_type=template,
+                    has_coupons=False,
+                    has_promotions=False,
+                    brand_list=[],
+                    brand_positions=None,
+                    product_list=[],
+                    product_positions=None,
+                    record_id=record_id,
+                )
+                session.commit()
+            logger.info("Upserted {} redirect for {} -> {}", html_status, url, canonical)
+            return {"url": url, "status": html_status, "skipped": True, "redirect": canonical}
 
     # If 404, upsert status and exit early (no screenshot/LLM)
     if int(html_status or 0) == 404:
         # Use resolved URL from ScrapingBee, or extract canonical from HTML, or fall back to original URL
         canonical = resolved_url or extract_canonical(html or "", url) or normalize_url(url)
-        page_id = page_id_from_canonical(canonical)
+        # Look up existing page_id by URL first to avoid creating duplicates
+        with get_session() as session:
+            existing = session.execute(
+                sa.select(PageSEMInventory).where(PageSEMInventory.url == normalize_url(url))
+            ).scalars().first()
+            page_id = existing.page_id if existing else page_id_from_canonical(canonical)
+            
         _, template = extract_page_meta(html or "")
         with get_session() as session:
             upsert_page(
@@ -107,13 +155,16 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
     logger.info("Screenshot {} for {} bytes={}", "succeeded" if screenshot else "failed", url, len(screenshot or b""))
 
     logger.info("Sending {} to OpenAI", url)
+    t_ai_start = time.perf_counter()
     try:
         data = await extract_with_openai(url, html or "", screenshot or None)
     except Exception as e:
-        logger.error("OpenAI extraction failed for {}: {}", url, e)
+        t_ai_end = time.perf_counter()
+        logger.error("OpenAI extraction failed for {} after {:.2f}s: {}", url, (t_ai_end - t_ai_start), e)
         # Do NOT write anything to the database if extraction fails
         raise
-    logger.info("Response received for {}", url)
+    t_ai_end = time.perf_counter()
+    logger.info("OpenAI response received for {} in {:.2f}s", url, (t_ai_end - t_ai_start))
     merged = reconcile_one(data if isinstance(data, dict) else {})
     logger.info("Merged signals for {} has_promotions={} brands={} products={}", url, merged.get("has_promotions"), len(merged.get("brand_list", [])), len(merged.get("product_list", [])))
 
@@ -133,7 +184,13 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
         if not canonical:
             canonical = normalize_url(url)
     
-    page_id = page_id_from_canonical(canonical)
+    # CRITICAL: Look up existing page_id by URL first to avoid creating duplicates
+    with get_session() as session:
+        existing = session.execute(
+            sa.select(PageSEMInventory).where(PageSEMInventory.url == normalize_url(url))
+        ).scalars().first()
+        page_id = existing.page_id if existing else page_id_from_canonical(canonical)
+        
     primary_category, template = extract_page_meta(html or "")
 
     with get_session() as session:

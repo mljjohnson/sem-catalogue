@@ -25,8 +25,33 @@ def check_updated_urls(days: int = 1):
     """
     logger.info(f"Checking for URLs updated in last {days} day(s)...")
     
-    # Get updated pages from crawler
-    updated_pages = crawler_graphql_service.get_updated_pages_last_n_days(days=days)
+    # Get updated pages from crawler across multiple hardcoded sites
+    site_names = [
+        "health",
+        "advisor",
+        "home",
+        "usat",
+        "ca",
+        "au",
+        "it",
+        "india",
+        "de",
+        "uk",
+        "betting",
+        "expertise",
+        "casino",
+        "rba",
+        "dream-advisor",
+    ]
+    updated_pages = []
+    for i in range(days):
+        date = (datetime.now() - timedelta(days=i+1)).strftime("%Y-%m-%d")
+        for site in site_names:
+            try:
+                pages = crawler_graphql_service.get_updated_pages(date=date, site_name=site)
+                updated_pages.extend(pages)
+            except Exception as e:
+                logger.error(f"Failed fetching updates for site={site} date={date}: {e}")
     logger.info(f"Found {len(updated_pages)} updated pages from crawler")
     
     if not updated_pages:
@@ -52,13 +77,19 @@ def check_updated_urls(days: int = 1):
         if url.lower() in db_urls:
             urls_to_recatalogue.append(url)
     
-    logger.info(f"Found {len(urls_to_recatalogue)} updated URLs that need recataloguing")
+    logger.info(f"Found {len(urls_to_recatalogue)} updated URLs that exist in database (checking if they need recataloguing...)")
+    if urls_to_recatalogue:
+        print("Updated URLs from crawler to recatalogue:")
+        for u in urls_to_recatalogue:
+            print(f" - {u}")
     
     if not urls_to_recatalogue:
         return {"checked": len(updated_pages), "marked_for_recatalogue": 0}
     
     # Create new uncatalogued records for these URLs
     marked_count = 0
+    skipped_recently_catalogued = 0
+    skipped_already_pending = 0
     with get_session() as session:
         for url in urls_to_recatalogue:
             try:
@@ -77,16 +108,44 @@ def check_updated_urls(days: int = 1):
                 
                 page_id, canonical_url, category, vertical, airtable_id, page_status = latest
                 
-                # Create new uncatalogued record
+                # Check if this URL has been SUCCESSFULLY catalogued TODAY
+                # The crawler check window can be 2+ days, but we should NOT recatalogue
+                # pages that were successfully catalogued today, even if we re-run the script
                 today = datetime.now().date()
+                catalogued_today = session.execute(sa.text("""
+                    SELECT id FROM pages_sem_inventory
+                    WHERE url = :url 
+                    AND catalogued = 1 
+                    AND DATE(last_seen) = :today
+                """), {"url": url, "today": today}).fetchone()
+                
+                if catalogued_today:
+                    # Already successfully catalogued today, skip (don't recatalogue on re-runs)
+                    skipped_recently_catalogued += 1
+                    continue
+                
+                # Also check if already marked as uncatalogued today
+                already_pending = session.execute(sa.text("""
+                    SELECT id FROM pages_sem_inventory
+                    WHERE url = :url 
+                    AND catalogued = 0 
+                    AND DATE(first_seen) = :today
+                """), {"url": url, "today": today}).fetchone()
+                
+                if already_pending:
+                    # Already marked for recataloguing today, skip
+                    skipped_already_pending += 1
+                    continue
+                
+                # Create new uncatalogued record
                 session.execute(sa.text("""
                     INSERT INTO pages_sem_inventory 
                     (page_id, url, canonical_url, status_code, catalogued, 
                      primary_category, vertical, airtable_id, page_status,
-                     first_seen, last_seen)
+                     first_seen, last_seen, has_coupons, has_promotions, brand_list, product_list)
                     VALUES (:page_id, :url, :canonical_url, 0, 0,
                             :category, :vertical, :airtable_id, :page_status,
-                            :today, :today)
+                            :today, :today, 0, 0, '[]', '[]')
                 """), {
                     "page_id": page_id,
                     "url": url,
@@ -104,11 +163,17 @@ def check_updated_urls(days: int = 1):
         
         session.commit()
     
-    logger.info(f"Marked {marked_count} URLs for recataloguing")
+    logger.info(f"✅ Marked {marked_count} URLs for recataloguing")
+    logger.info(f"⏭️  Skipped {skipped_recently_catalogued} URLs (already catalogued today)")
+    logger.info(f"⏭️  Skipped {skipped_already_pending} URLs (already pending recatalogue)")
+    logger.info(f"📊 Total: {len(urls_to_recatalogue)} checked, {marked_count} new, {skipped_recently_catalogued + skipped_already_pending} skipped")
     
     return {
         "checked": len(updated_pages),
+        "found_in_db": len(urls_to_recatalogue),
         "marked_for_recatalogue": marked_count,
+        "skipped_recently_catalogued": skipped_recently_catalogued,
+        "skipped_already_pending": skipped_already_pending,
         "updated_urls": urls_to_recatalogue[:10]  # Sample for logging
     }
 

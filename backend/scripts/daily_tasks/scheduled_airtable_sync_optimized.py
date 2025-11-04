@@ -119,6 +119,12 @@ def sync_airtable_data(use_cache=False):
             urls_to_update.append(norm_url)
     
     print(f"📝 Need to add {len(urls_to_add)} new URLs")
+    if urls_to_add:
+        print("New URLs from Airtable:")
+        for norm_url in sorted(urls_to_add):
+            at_data = airtable_by_url.get(norm_url)
+            if at_data and at_data.get("original_url"):
+                print(f" - {at_data['original_url']}")
     print(f"🔄 Need to update {len(urls_to_update)} URLs with changed page_status")
     
     # Add new URLs in batches
@@ -141,8 +147,10 @@ def sync_airtable_data(use_cache=False):
                 try:
                     session.execute(sa.text("""
                         INSERT INTO pages_sem_inventory 
-                        (page_id, url, canonical_url, status_code, catalogued, primary_category, vertical, page_status, airtable_id)
-                        VALUES (:page_id, :url, :canonical_url, 0, 0, :category, :vertical, :page_status, :airtable_id)
+                        (page_id, url, canonical_url, status_code, catalogued, primary_category, vertical, page_status, airtable_id, 
+                         has_coupons, has_promotions, brand_list, product_list, first_seen, last_seen)
+                        VALUES (:page_id, :url, :canonical_url, 0, 0, :category, :vertical, :page_status, :airtable_id,
+                                0, 0, '[]', '[]', CURDATE(), CURDATE())
                     """), {
                         "page_id": page_id,
                         "url": at_data["original_url"],

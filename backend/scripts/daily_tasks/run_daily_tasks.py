@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-Master orchestrator for daily tasks
+Master orchestrator for daily tasks v 1.2.0
 Runs in sequence:
 1. Airtable sync - Check for new URLs in Airtable
 2. Crawler check - Check for updated URLs via crawler API
 3. Cataloguing - Process all uncatalogued URLs through LLM
+
+
+Note: Sessions sync and Low sessions check are disabled (require BigQuery credentials)
 """
 import logging
 import sys
@@ -20,7 +23,8 @@ from app.services.task_logger import log_task_execution
 # Import the individual task scripts
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
 from scripts.daily_tasks.check_updated_urls import check_updated_urls
-from scripts.daily_tasks.check_zero_sessions import check_and_update_zero_sessions
+# from scripts.database.sync_sessions_from_bigquery import sync_sessions  # DISABLED - requires BigQuery
+# from scripts.daily_tasks.check_zero_sessions import check_and_update_low_sessions  # DISABLED - requires BigQuery
 from app.tools.process_uncatalogued import process_uncatalogued
 
 # Configure logging
@@ -39,6 +43,8 @@ async def main():
     print("=" * 80)
     print("🚀 STARTING DAILY TASKS")
     print("=" * 80)
+    
+    # Diagnostics suppressed to avoid exposing environment details in logs
     
     with log_task_execution("daily_tasks_orchestrator") as task_log:
         all_stats = {}
@@ -69,27 +75,39 @@ async def main():
             logger.error(f"❌ Crawler check failed: {e}", exc_info=True)
             all_stats["crawler"] = {"error": str(e)}
         
-        # TASK 3: Check for zero sessions and update Airtable
-        # TEMPORARILY DISABLED - uncomment when ready to enable
+        # TASK 3: Sync sessions from BigQuery (DISABLED - requires BigQuery credentials)
         # print("\n" + "=" * 80)
-        # print("📊 TASK 3/4: ZERO SESSIONS CHECK")
+        # print("📊 TASK 3/5: SESSIONS SYNC FROM BIGQUERY")
         # print("=" * 80)
         # try:
-        #     zero_sessions_stats = check_and_update_zero_sessions(use_cache=False, auto_update=True)
-        #     print(f"✅ Zero sessions check completed: {zero_sessions_stats}")
-        #     all_stats["zero_sessions"] = zero_sessions_stats
-        #     task_log.update_stats({"zero_sessions": zero_sessions_stats})
+        #     sessions_stats = sync_sessions(use_cache=False)
+        #     print(f"✅ Sessions sync completed: {sessions_stats}")
+        #     all_stats["sessions_sync"] = sessions_stats
+        #     task_log.update_stats({"sessions_sync": sessions_stats})
         # except Exception as e:
-        #     logger.error(f"❌ Zero sessions check failed: {e}", exc_info=True)
-        #     all_stats["zero_sessions"] = {"error": str(e)}
+        #     logger.error(f"❌ Sessions sync failed: {e}", exc_info=True)
+        #     all_stats["sessions_sync"] = {"error": str(e)}
         
-        # TASK 3: Catalogue uncatalogued URLs (was TASK 4 when zero sessions was enabled)
+        # TASK 4: Check for low sessions and update Airtable (DISABLED - requires BigQuery credentials)
+        # print("\n" + "=" * 80)
+        # print("📊 TASK 4/5: LOW SESSIONS CHECK")
+        # print("=" * 80)
+        # try:
+        #     low_sessions_stats = check_and_update_low_sessions(use_cache=False, auto_update=True, session_threshold=20)
+        #     print(f"✅ Low sessions check completed: {low_sessions_stats}")
+        #     all_stats["low_sessions"] = low_sessions_stats
+        #     task_log.update_stats({"low_sessions": low_sessions_stats})
+        # except Exception as e:
+        #     logger.error(f"❌ Low sessions check failed: {e}", exc_info=True)
+        #     all_stats["low_sessions"] = {"error": str(e)}
+        
+        # TASK 3: Catalogue uncatalogued URLs
         print("\n" + "=" * 80)
         print("🤖 TASK 3/3: LLM CATALOGUING")
         print("=" * 80)
         try:
-            # Get concurrency from environment variable, default to 5
-            concurrency = int(os.environ.get('CATALOGUER_CONCURRENCY', '5'))
+            # Get concurrency from environment variable, default to 50
+            concurrency = int(os.environ.get('CATALOGUER_CONCURRENCY', '10'))
             print(f"Using concurrency: {concurrency}")
             cataloguer_stats = await process_uncatalogued(count=None, concurrency=concurrency, enable_logging=True)
             print(f"✅ Cataloguing completed: {cataloguer_stats}")
@@ -105,7 +123,8 @@ async def main():
         print("=" * 80)
         print(f"📊 Airtable: {all_stats.get('airtable', {})}")
         print(f"🔄 Crawler: {all_stats.get('crawler', {})}")
-        # print(f"📉 Zero Sessions: {all_stats.get('zero_sessions', {})}") # DISABLED
+        # print(f"📊 Sessions Sync: {all_stats.get('sessions_sync', {})}")  # DISABLED
+        # print(f"📉 Low Sessions: {all_stats.get('low_sessions', {})}")  # DISABLED
         print(f"🤖 Cataloguer: {all_stats.get('cataloguer', {})}")
         print("=" * 80)
         
