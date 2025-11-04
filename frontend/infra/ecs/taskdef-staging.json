@@ -20,7 +20,7 @@
             "logConfiguration": {
                 "logDriver": "awslogs",
                 "options": {
-                    "awslogs-group": "/ecs/MarketplaceInnovate/Staging/sem-catalogue-fe",
+                    "awslogs-group": "/ecs/MarketplaceInnovate/Prod/sem-catalogue-fe",
                     "awslogs-region": "eu-west-2",
                     "awslogs-stream-prefix": "ecs"
                 }
