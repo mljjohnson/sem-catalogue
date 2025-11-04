@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.api.routes_ai import router as ai_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
+from app.api.metrics import router as metrics_router
 from app.services.pages import query_pages
 
 router = APIRouter()
@@ -25,6 +26,7 @@ def health() -> dict:
 router.include_router(ai_router)
 router.include_router(data_gaps_router)
 router.include_router(task_logs_router)
+router.include_router(metrics_router)
 
 
 @router.get("/pages")
