@@ -1,0 +1,133 @@
+{
+  "family": "sem-catalogue-daily-tasks-staging",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "1024",
+  "memory": "2048",
+  "executionRoleArn": "arn:aws:iam::345594589105:role/MarketplaceInnovate-Staging-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
+  "taskRoleArn": "arn:aws:iam::345594589105:role/MarketplaceInnovate-Staging-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
+  "runtimePlatform": {
+    "cpuArchitecture": "X86_64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "containerDefinitions": [
+    {
+      "name": "sem-catalogue-daily-tasks",
+      "image": "345594589105.dkr.ecr.eu-west-2.amazonaws.com/sem-catalogue-daily-tasks-staging:latest",
+      "essential": true,
+      "command": [
+        "python",
+        "backend/scripts/daily_tasks/run_daily_tasks.py"
+      ],
+      "environment": [
+        {
+          "name": "MYSQL_DATABASE",
+          "value": "sem_catalogue"
+        },
+        {
+          "name": "MYSQL_PORT",
+          "value": "3306"
+        },
+        {
+          "name": "CATALOGUER_CONCURRENCY",
+          "value": "10"
+        },
+        {
+          "name": "ENVIRONMENT",
+          "value": "staging"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "MYSQL_HOST",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:MYSQL_HOST::"
+        },
+        {
+          "name": "MYSQL_USER",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:MYSQL_USER::"
+        },
+        {
+          "name": "MYSQL_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:MYSQL_PASSWORD::"
+        },
+        {
+          "name": "AIRTABLE_PAT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_PAT::"
+        },
+        {
+          "name": "AIRTABLE_BASE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_BASE_ID::"
+        },
+        {
+          "name": "AIRTABLE_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_VIEW_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_VIEW_ID::"
+        },
+        {
+          "name": "CRAWLER_API_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:CRAWLER_API_TOKEN::"
+        },
+        {
+          "name": "OPENAI_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:OPENAI_API_KEY::"
+        },
+        {
+          "name": "SCRAPINGBEE_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:SCRAPINGBEE_API_KEY::"
+        },
+        {
+          "name": "AIRTABLE_PG_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_PG_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_VIEW_ID_2",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_VIEW_ID_2::"
+        },
+        {
+          "name": "GOOGLE_APPLICATION_CREDENTIALS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:GOOGLE_APPLICATION_CREDENTIALS::"
+        },
+        {
+          "name": "GOOGLE_CLOUD_PROJECT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:GOOGLE_CLOUD_PROJECT::"
+        },
+        {
+          "name": "CORS_ALLOW_ORIGINS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:CORS_ALLOW_ORIGINS::"
+        }
+        
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/sem-catalogue-daily-tasks-staging",
+          "awslogs-region": "eu-west-2",
+          "awslogs-stream-prefix": "daily-tasks"
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "key": "Environment",
+      "value": "staging"
+    },
+    {
+      "key": "Purpose",
+      "value": "daily-tasks"
+    },
+    {
+      "key": "Application",
+      "value": "Marketplace_Innovate"
+    },
+    {
+      "key": "Name",
+      "value": "sem-catalogue-daily-tasks-staging"
+    }
+  ]
+}

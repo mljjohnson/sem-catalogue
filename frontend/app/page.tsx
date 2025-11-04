@@ -70,8 +70,11 @@ type PageItem = {
   product_list?: string[];
   product_positions?: string | null;
   last_seen?: string | null;
+  page_status?: string | null;
   page_type?: "listing" | "single_product" | null;
   airtable_id?: string | null;
+  sessions?: number | null;
+  page_groups?: string[];
 };
 
 type PagesResponse = {
@@ -102,7 +105,7 @@ type Filters = {
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
 
 export default function HomePage() {
-  const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null });
+  const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null, page_status: "Active" });
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
   const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], page_groups: [] });
@@ -121,7 +124,7 @@ export default function HomePage() {
         vertical: filters.vertical || undefined,
         template_type: filters.template_type || undefined,
         status: filters.status,
-        page_status: filters.page_status || undefined,
+        page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         limit: filters.limit ?? 50,
         offset: filters.offset ?? 0,
@@ -161,7 +164,24 @@ export default function HomePage() {
   const total = data.total || 0;
   const brandOptions = (facets.brands || []).map((b) => ({ label: b, value: b }));
   const productOptions = Array.from(new Set(items.flatMap((i) => (i as any).product_list || []))).map((p) => ({ label: p, value: p }));
-  const categoryOptions = (facets.primary_categories || []).map((c) => ({ label: c as string, value: c as string }));
+  
+  // Build category-to-vertical mapping from actual data
+  const categoryToVertical = React.useMemo(() => {
+    const mapping: Record<string, string> = {};
+    items.forEach((item) => {
+      if (item.primary_category && item.vertical) {
+        mapping[item.primary_category] = item.vertical;
+      }
+    });
+    return mapping;
+  }, [items]);
+  
+  // Filter categories by selected vertical
+  const allCategoryOptions = (facets.primary_categories || []).map((c) => ({ label: c as string, value: c as string }));
+  const categoryOptions = filters.vertical 
+    ? allCategoryOptions.filter(opt => categoryToVertical[opt.value] === filters.vertical)
+    : allCategoryOptions;
+    
   const verticalOptions = (facets.verticals || []).map((v) => ({ label: v as string, value: v as string }));
   const pageGroupOptions = (facets.page_groups || []).map((g) => ({ label: `${g.name} (${g.count})`, value: g.name }));
   
@@ -226,19 +246,23 @@ export default function HomePage() {
         );
       },
     },
-    { title: "Category", dataIndex: "primary_category", key: "primary_category", sorter: true, width: 140, align: "center" },
-    { title: "Vertical", dataIndex: "vertical", key: "vertical", sorter: true, width: 120, align: "center" },
-    {
-      title: "Promotions",
-      dataIndex: "has_promotions",
-      key: "has_promotions",
-      width: 100,
+    { 
+      title: "Category", 
+      dataIndex: "primary_category", 
+      key: "primary_category", 
+      sorter: true, 
+      width: 140, 
       align: "center",
-      render: (_: any, r: PageItem) => (r.has_promotions ? (
-        <Tag style={{ borderColor: "#22c55e", color: "#22c55e", background: "transparent" }}>Yes</Tag>
-      ) : (
-        <Tag style={{ borderColor: "#9ca3af", color: "#6b7280", background: "transparent" }}>No</Tag>
-      )),
+      render: (text: string) => <span style={{ fontSize: 11 }}>{text}</span>
+    },
+    { 
+      title: "Vertical", 
+      dataIndex: "vertical", 
+      key: "vertical", 
+      sorter: true, 
+      width: 120, 
+      align: "center",
+      render: (text: string) => <span style={{ fontSize: 11 }}>{text}</span>
     },
     {
       title: "Brands",
@@ -268,8 +292,98 @@ export default function HomePage() {
         );
       },
     },
-    { title: "Status", dataIndex: "status_code", key: "status_code", sorter: true, width: 90, align: "center" },
-    { title: "Last seen", dataIndex: "last_seen", key: "last_seen", sorter: true, width: 110, align: "center" },
+    {
+      title: "Sessions",
+      dataIndex: "sessions",
+      key: "sessions",
+      sorter: true,
+      width: 90,
+      align: "center",
+      render: (_: any, r: PageItem) => {
+        const sessions = r.sessions ?? 0;
+        return <span>{sessions.toLocaleString()}</span>;
+      },
+    },
+    {
+      title: "Page Groups",
+      dataIndex: "page_groups",
+      key: "page_groups",
+      width: 140,
+      align: "left",
+      render: (_: any, r: PageItem) => {
+        const groups = r.page_groups || [];
+        if (groups.length === 0) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        
+        const truncate = (str: string, maxLen: number = 15) => {
+          return str.length > maxLen ? str.substring(0, maxLen) + "…" : str;
+        };
+        
+          if (groups.length === 1) {
+            return (
+              <Tooltip title={groups[0]}>
+                <span style={{ 
+                  fontSize: 11, 
+                  padding: "2px 5px", 
+                  background: "#f3f4f6", 
+                  borderRadius: 3, 
+                  color: "#374151",
+                  display: "inline-block"
+                }}>
+                  {truncate(groups[0])}
+                </span>
+              </Tooltip>
+            );
+          }
+
+          const remaining = groups.length - 1;
+          return (
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <Tooltip title={groups[0]}>
+                <span style={{ 
+                  fontSize: 11, 
+                  padding: "2px 5px", 
+                  background: "#f3f4f6", 
+                  borderRadius: 3, 
+                  color: "#374151",
+                  display: "inline-block"
+                }}>
+                  {truncate(groups[0], 12)}
+                </span>
+              </Tooltip>
+              <span
+                style={{ 
+                  padding: "2px 6px", 
+                  fontSize: 11, 
+                  background: "#e5e7eb",
+                  borderRadius: 3,
+                  color: "#374151",
+                  cursor: "pointer",
+                  display: "inline-block"
+                }}
+                onClick={() => setListModal({ open: true, title: "Page Groups", items: groups })}
+              >
+                +{remaining}
+              </span>
+            </div>
+          );
+      },
+    },
+    {
+      title: "Page Status",
+      dataIndex: "page_status",
+      key: "page_status",
+      sorter: true,
+      width: 110,
+      align: "center",
+      render: (_: any, r: PageItem) => {
+        const status = r.page_status || "Active";
+        return (
+          <Tag color={status === "Active" ? "green" : "orange"}>
+            {status}
+          </Tag>
+        );
+      },
+    },
     {
       title: "",
       key: "view",
@@ -387,7 +501,7 @@ export default function HomePage() {
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
-                  value={filters.page_status || "Active"}
+                  value={filters.page_status === undefined ? "all" : filters.page_status}
                   onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
                 />
               </Space>
