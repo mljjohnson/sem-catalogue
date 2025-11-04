@@ -1,0 +1,287 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import axios from "axios";
+import { Badge, Button, Card, Col, DatePicker, Descriptions, Modal, Row, Space, Statistic, Table, Tag, Typography } from "antd";
+import dayjs, { Dayjs } from "dayjs";
+
+const { Title, Text } = Typography;
+const LABEL_COL_WIDTH = 360; // keep all stats tables aligned
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+interface TaskRun {
+  id: number;
+  task_name: string;
+  started_at: string | null;
+  completed_at: string | null;
+  status: string;
+  stats: any;
+}
+
+interface DailyMetricsResponse {
+  date: string;
+  task_runs: TaskRun[];
+  inventory: {
+    new_pages: number;
+    catalogued_today: number;
+    status_breakdown: { "200": number; "3xx": number; "404": number };
+    airtable_has_null_sessions: number;
+  };
+  sessions_sync_status: { enabled_recently: boolean; last_run_at: string | null };
+}
+
+export default function DailyTasksDashboard() {
+  const [selectedDate, setSelectedDate] = useState<Dayjs>(dayjs());
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<DailyMetricsResponse | null>(null);
+  const [statsModal, setStatsModal] = useState<{ open: boolean; taskName: string; stats: any }>({
+    open: false,
+    taskName: "",
+    stats: null,
+  });
+
+  const fetchMetrics = async (d: Dayjs) => {
+    setLoading(true);
+    try {
+      const res = await axios.get<DailyMetricsResponse>(`${API_BASE}/metrics/daily`, {
+        params: { d: d.format("YYYY-MM-DD") },
+      });
+      setData(res.data);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchMetrics(selectedDate);
+  }, [selectedDate]);
+
+  const parseStats = (stats: any): any => {
+    if (!stats) return null;
+
+    // If stats is a JSON string, try to parse it first
+    if (typeof stats === "string") {
+      const trimmed = stats.trim();
+      if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+        try {
+          return JSON.parse(trimmed);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+
+    return stats;
+  };
+
+  const formatTaskName = (name: string) => name.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+
+  const renderStatsModalContent = () => {
+    const stats = parseStats(statsModal.stats);
+    if (!stats) return <Text type="secondary">No stats available</Text>;
+
+    const formatLabel = (str: string) => str.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+
+    const renderValue = (val: any): any => {
+      if (Array.isArray(val)) {
+        if (val.length === 0) return <Text type="secondary">None</Text>;
+        return (
+          <div style={{ maxHeight: "300px", overflow: "auto" }}>
+            {val.map((v, i) => (
+              <div
+                key={i}
+                style={{
+                  background: "#f3f4f6",
+                  borderRadius: 6,
+                  padding: "8px 10px",
+                  marginBottom: 8,
+                  fontSize: 12,
+                  color: "#374151",
+                  wordBreak: "break-all",
+                }}
+              >
+                <code style={{ background: "transparent" }}>{String(v)}</code>
+              </div>
+            ))}
+          </div>
+        );
+      }
+      if (typeof val === "object" && val !== null && !Array.isArray(val)) {
+        return <Text code>{JSON.stringify(val, null, 2)}</Text>;
+      }
+      if (typeof val === "boolean") {
+        return <Tag color={val ? "green" : "default"}>{val ? "Yes" : "No"}</Tag>;
+      }
+      return <Text>{String(val)}</Text>;
+    };
+
+    // Check if stats has nested objects (like crawler, airtable, cataloguer)
+    const hasNestedObjects = Object.values(stats).some((v) => v && typeof v === "object" && !Array.isArray(v));
+
+    if (hasNestedObjects) {
+      return (
+        <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+          {Object.entries(stats).map(([key, value]) => {
+            // Skip Cataloguer section here (shown as its own task row)
+            // Include cataloguer stats inside orchestrator popup as well
+            if (value && typeof value === "object" && !Array.isArray(value)) {
+              const items = Object.entries(value as Record<string, any>)
+                .filter(([k]) => k !== "output_file")
+                .map(([k, v]) => (
+                  <Descriptions.Item key={k} label={formatLabel(k)} span={1}>
+                    {renderValue(v)}
+                  </Descriptions.Item>
+                ));
+              return (
+                <div key={key}>
+                  <Title level={5} style={{ marginBottom: 12, color: "#1890ff" }}>
+                    {formatLabel(key)}
+                  </Title>
+                  <Descriptions
+                    column={1}
+                    size="small"
+                    bordered
+                    labelStyle={{ width: LABEL_COL_WIDTH, minWidth: LABEL_COL_WIDTH, flexBasis: LABEL_COL_WIDTH }}
+                    contentStyle={{ width: "100%" }}
+                  >
+                    {items}
+                  </Descriptions>
+                </div>
+              );
+            }
+            return null;
+          }).filter(Boolean)}
+        </Space>
+      );
+    }
+
+    // Flat structure
+    const items = Object.entries(stats)
+      .filter(([k]) => k !== "output_file")
+      .map(([key, value]) => (
+        <Descriptions.Item key={key} label={formatLabel(key)} span={1}>
+          {renderValue(value)}
+        </Descriptions.Item>
+      ));
+
+    return (
+      <Descriptions
+        column={1}
+        size="small"
+        bordered
+        labelStyle={{ width: LABEL_COL_WIDTH, minWidth: LABEL_COL_WIDTH, flexBasis: LABEL_COL_WIDTH }}
+        contentStyle={{ width: "100%" }}
+      >
+        {items}
+      </Descriptions>
+    );
+  };
+
+  const taskColumns = [
+    { title: "Task", dataIndex: "task_name", key: "task_name", width: 200, render: (n: string) => <span style={{ fontWeight: 600 }}>{formatTaskName(n)}</span> },
+    {
+      title: "Status",
+      dataIndex: "status",
+      key: "status",
+      render: (s: string) => {
+        const color: Record<string, string> = { running: "blue", completed: "green", failed: "red" };
+        return <Tag color={color[s] || "default"}>{s?.toUpperCase()}</Tag>;
+      },
+      width: 120,
+    },
+    { title: "Started", dataIndex: "started_at", key: "started_at", width: 220, render: (v: string) => (v ? new Date(v).toLocaleString() : "-") },
+    { title: "Completed", dataIndex: "completed_at", key: "completed_at", width: 220, render: (v: string) => (v ? new Date(v).toLocaleString() : "-") },
+    {
+      title: "Stats",
+      key: "stats",
+      width: 100,
+      align: "center",
+      render: (_: any, r: TaskRun) => {
+        const stats = parseStats(r.stats);
+        if (!stats) return <Text type="secondary">-</Text>;
+        return (
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            shape="round"
+            onClick={() => setStatsModal({ open: true, taskName: r.task_name, stats: r.stats })}
+          >
+            View
+          </Button>
+        );
+      },
+    },
+  ];
+
+  return (
+    <div style={{ padding: "40px 24px 24px", maxWidth: 1280, margin: "0 auto" }}>
+    <Space direction="vertical" size={24} style={{ width: "100%" }}>
+      <Title level={3} style={{ marginBottom: 0 }}>Daily Tasks</Title>
+      <Text type="secondary">View orchestration status and inventory by day</Text>
+
+      <Card size="small" bodyStyle={{ paddingBottom: 8 }}>
+        <Space>
+          <Text strong>Select date</Text>
+          <DatePicker value={selectedDate} onChange={(d) => d && setSelectedDate(d)} allowClear={false} />
+          {data?.sessions_sync_status?.enabled_recently ? (
+            <Badge status="success" text="Sessions Sync: Enabled" />
+          ) : (
+            <Badge status="default" text="Sessions Sync: Disabled" />
+          )}
+        </Space>
+      </Card>
+
+      <Card loading={loading} title={`Task Runs — ${selectedDate.format("YYYY-MM-DD")}`} bordered size="small" className="elevate">
+        <Table
+          rowKey={(r) => r.id}
+          columns={taskColumns as any}
+          dataSource={(data?.task_runs || []).filter((t) => t.task_name !== "llm_cataloguing")}
+          pagination={false}
+          size="small"
+          bordered
+          sticky
+          scroll={{ x: 1100 }}
+        />
+      </Card>
+
+      <Card loading={loading} title="Inventory" bordered>
+        <Row gutter={[16, 16]}>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="New Pages" value={data?.inventory.new_pages || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Catalogued Today" value={data?.inventory.catalogued_today || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 200" value={data?.inventory.status_breakdown["200"] || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 3xx" value={data?.inventory.status_breakdown["3xx"] || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 404" value={data?.inventory.status_breakdown["404"] || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Airtable (NULL sessions)" value={data?.inventory.airtable_has_null_sessions || 0} /></Col>
+        </Row>
+      </Card>
+
+      <Card loading={loading} title="Sessions Sync" bordered>
+        <Descriptions column={1} size="small" bordered>
+          <Descriptions.Item label="Enabled Recently">
+            {data?.sessions_sync_status.enabled_recently ? <Tag color="green">YES</Tag> : <Tag color="default">NO</Tag>}
+          </Descriptions.Item>
+          <Descriptions.Item label="Last Run">
+            {data?.sessions_sync_status.last_run_at ? new Date(data.sessions_sync_status.last_run_at).toLocaleString() : "Never"}
+          </Descriptions.Item>
+        </Descriptions>
+      </Card>
+
+      <Modal
+        open={statsModal.open}
+        title={`Stats - ${formatTaskName(statsModal.taskName)}`}
+        onCancel={() => setStatsModal({ open: false, taskName: "", stats: null })}
+        footer={<Button onClick={() => setStatsModal({ open: false, taskName: "", stats: null })}>Close</Button>}
+        width={1200}
+      >
+        <div style={{ maxHeight: "70vh", overflow: "auto", padding: "8px 0" }}>
+          {renderStatsModalContent()}
+        </div>
+      </Modal>
+    </Space>
+    </div>
+  );
+}
+
+
