@@ -1,3 +1,4 @@
+import json
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
@@ -66,12 +67,69 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 }
             )
 
+        # Aggregate "New Pages" from Airtable sync stats across all runs for the day
+        # If multiple runs happened, sum the new_urls from all runs
+        # Check both direct airtable_sync runs and daily_tasks_orchestrator runs (which have nested airtable stats)
+        # NOTE: "New Pages" only counts new URLs from Airtable, NOT crawler updates.
+        # Crawler updates are tracked separately in the crawler task stats as "updated_urls"
+        new_pages_from_airtable = 0
+        has_airtable_run = False
+        crawler_updated_count = 0
+        has_crawler_run = False
+        
+        def _parse_stats(stats_val):
+            """Parse stats from string or dict."""
+            if isinstance(stats_val, str):
+                try:
+                    return json.loads(stats_val)
+                except:
+                    return {}
+            return stats_val if isinstance(stats_val, dict) else {}
+        
+        for run in task_runs:
+            if not run.get("stats"):
+                continue
+                
+            stats = _parse_stats(run["stats"])
+            
+            # Direct airtable_sync task
+            if run["task_name"] == "airtable_sync":
+                has_airtable_run = True
+                new_urls = stats.get("new_urls", 0)
+                if isinstance(new_urls, (int, float)):
+                    new_pages_from_airtable += int(new_urls)
+            
+            # Or from orchestrator (nested stats)
+            elif run["task_name"] == "daily_tasks_orchestrator" and "airtable" in stats:
+                has_airtable_run = True
+                airtable_stats = stats["airtable"]
+                if isinstance(airtable_stats, dict):
+                    new_urls = airtable_stats.get("new_urls", 0)
+                    if isinstance(new_urls, (int, float)):
+                        new_pages_from_airtable += int(new_urls)
+            
+            # Crawler updates - check direct check_updated_urls task
+            if run["task_name"] == "check_updated_urls":
+                has_crawler_run = True
+                marked = stats.get("marked_for_recatalogue", 0)
+                if isinstance(marked, (int, float)):
+                    crawler_updated_count += int(marked)
+            
+            # Or from orchestrator (nested stats)
+            elif run["task_name"] == "daily_tasks_orchestrator" and "crawler" in stats:
+                has_crawler_run = True
+                crawler_stats = stats["crawler"]
+                if isinstance(crawler_stats, dict):
+                    marked = crawler_stats.get("marked_for_recatalogue", 0)
+                    if isinstance(marked, (int, float)):
+                        crawler_updated_count += int(marked)
+
         # Inventory deltas
         inv_counts = session.execute(
             sa.text(
                 """
                 SELECT
-                  SUM(CASE WHEN DATE(first_seen) = :day THEN 1 ELSE 0 END) AS new_pages,
+                  SUM(CASE WHEN DATE(first_seen) = :day THEN 1 ELSE 0 END) AS new_pages_db,
                   SUM(CASE WHEN DATE(last_seen) = :day AND catalogued = 1 THEN 1 ELSE 0 END) AS catalogued_today,
                   SUM(CASE WHEN DATE(last_seen) = :day AND status_code = 200 THEN 1 ELSE 0 END) AS sc_200,
                   SUM(CASE WHEN DATE(last_seen) = :day AND status_code BETWEEN 300 AND 399 THEN 1 ELSE 0 END) AS sc_3xx,
@@ -83,8 +141,12 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
             {"day": day},
         ).first()
 
+        # Use Airtable stats for "New Pages" if any Airtable sync run exists, otherwise fall back to DB count
+        new_pages = new_pages_from_airtable if has_airtable_run else (inv_counts[0] or 0)
+
         inventory = {
-            "new_pages": inv_counts[0] or 0,
+            "new_pages": new_pages,
+            "crawler_updated": crawler_updated_count,
             "catalogued_today": inv_counts[1] or 0,
             "status_breakdown": {
                 "200": inv_counts[2] or 0,

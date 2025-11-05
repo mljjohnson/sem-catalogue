@@ -174,7 +174,7 @@ def check_updated_urls(days: int = 1):
         "marked_for_recatalogue": marked_count,
         "skipped_recently_catalogued": skipped_recently_catalogued,
         "skipped_already_pending": skipped_already_pending,
-        "updated_urls": urls_to_recatalogue[:10]  # Sample for logging
+        "updated_urls": urls_to_recatalogue  # All URLs (not just first 10)
     }
 
 async def main():

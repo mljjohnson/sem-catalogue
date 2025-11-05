@@ -7,6 +7,7 @@ import logging
 import sys
 import os
 from datetime import datetime
+from typing import List
 
 # Add the backend directory to the Python path
 backend_dir = os.path.join(os.path.dirname(__file__), '..', '..')
@@ -102,10 +103,12 @@ def sync_airtable_data(use_cache=False):
     
     # Determine what needs to be added vs updated
     urls_to_add = set(airtable_by_url.keys()) - set(existing_db_urls.keys())
+    new_urls_list: List[str] = []
     
     # Only update if ALL versions of the URL have a different page_status than Airtable
     # (If ANY version already has the correct status, skip update)
     urls_to_update = []
+    updated_urls_list: List[str] = []
     for norm_url in set(airtable_by_url.keys()) & set(existing_db_urls.keys()):
         at_status = airtable_by_url[norm_url]["page_status"]
         db_statuses = existing_db_urls[norm_url]
@@ -141,6 +144,8 @@ def sync_airtable_data(use_cache=False):
             # Insert in batches
             for idx, norm_url in enumerate(urls_to_add):
                 at_data = airtable_by_url[norm_url]
+                if at_data and at_data.get("original_url"):
+                    new_urls_list.append(at_data["original_url"])  # capture for metrics
                 page_id = f"unified_{next_id:06d}"
                 next_id += 1
                 
@@ -181,6 +186,8 @@ def sync_airtable_data(use_cache=False):
         with get_session() as session:
             for idx, norm_url in enumerate(urls_to_update):
                 at_data = airtable_by_url[norm_url]
+                if at_data and at_data.get("original_url"):
+                    updated_urls_list.append(at_data["original_url"])  # capture for metrics
                 
                 # Strip trailing slash to match database format
                 url_for_match = at_data["original_url"].rstrip('/')
@@ -210,7 +217,13 @@ def sync_airtable_data(use_cache=False):
             print(f"✅ Updated {updated_count} URLs ({rows_affected} total rows affected)")
     
     print(f"✅ Airtable sync complete: {new_count} new, {updated_count} updated")
-    return {"new_urls": new_count, "updated_urls": updated_count, "total_airtable": len(airtable_records)}
+    return {
+        "new_urls": new_count,
+        "updated_urls": updated_count,
+        "total_airtable": len(airtable_records),
+        "new_urls_list": new_urls_list,
+        "updated_urls_list": updated_urls_list,
+    }
 
 def main(use_cache=False):
     """Main entry point for Airtable sync - ONLY syncs new URLs and page_status changes"""
