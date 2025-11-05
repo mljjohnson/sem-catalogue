@@ -166,10 +166,25 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 """
             )
         ).scalar()
+        enabled_recently = bool(sess_row)
+        last_run_at = sess_row.isoformat() if sess_row else None
+        # If no direct sessions_sync task log exists, infer from orchestrator stats
+        if not enabled_recently:
+            for run in task_runs:
+                try:
+                    stats = run.get("stats")
+                    if isinstance(stats, str):
+                        stats = json.loads(stats)
+                    if isinstance(stats, dict) and "sessions_sync" in stats:
+                        enabled_recently = True
+                        last_run_at = run.get("started_at")
+                        break
+                except Exception:
+                    continue
 
         sessions_status = {
-            "enabled_recently": bool(sess_row),
-            "last_run_at": sess_row.isoformat() if sess_row else None,
+            "enabled_recently": enabled_recently,
+            "last_run_at": last_run_at,
         }
 
     return {
