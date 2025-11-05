@@ -23,7 +23,7 @@ from app.services.task_logger import log_task_execution
 # Import the individual task scripts
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
 from scripts.daily_tasks.check_updated_urls import check_updated_urls
-# from scripts.database.sync_sessions_from_bigquery import sync_sessions  # DISABLED - requires BigQuery
+from scripts.database.sync_sessions_from_bigquery import sync_sessions  # ENABLED
 # from scripts.daily_tasks.check_zero_sessions import check_and_update_low_sessions  # DISABLED - requires BigQuery
 from app.tools.process_uncatalogued import process_uncatalogued
 
@@ -51,7 +51,7 @@ async def main():
         
         # TASK 1: Sync Airtable
         print("\n" + "=" * 80)
-        print("📊 TASK 1/3: AIRTABLE SYNC")
+        print("📊 TASK 1/4: AIRTABLE SYNC")
         print("=" * 80)
         try:
             airtable_stats = sync_airtable_data()
@@ -64,7 +64,7 @@ async def main():
         
         # TASK 2: Check for updated URLs
         print("\n" + "=" * 80)
-        print("🔄 TASK 2/3: CRAWLER UPDATE CHECK")
+        print("🔄 TASK 2/4: CRAWLER UPDATE CHECK")
         print("=" * 80)
         try:
             crawler_stats = check_updated_urls(days=1)
@@ -75,18 +75,18 @@ async def main():
             logger.error(f"❌ Crawler check failed: {e}", exc_info=True)
             all_stats["crawler"] = {"error": str(e)}
         
-        # TASK 3: Sync sessions from BigQuery (DISABLED - requires BigQuery credentials)
-        # print("\n" + "=" * 80)
-        # print("📊 TASK 3/5: SESSIONS SYNC FROM BIGQUERY")
-        # print("=" * 80)
-        # try:
-        #     sessions_stats = sync_sessions(use_cache=False)
-        #     print(f"✅ Sessions sync completed: {sessions_stats}")
-        #     all_stats["sessions_sync"] = sessions_stats
-        #     task_log.update_stats({"sessions_sync": sessions_stats})
-        # except Exception as e:
-        #     logger.error(f"❌ Sessions sync failed: {e}", exc_info=True)
-        #     all_stats["sessions_sync"] = {"error": str(e)}
+        # TASK 3: Sync sessions from BigQuery
+        print("\n" + "=" * 80)
+        print("📊 TASK 3/4: SESSIONS SYNC FROM BIGQUERY")
+        print("=" * 80)
+        try:
+            sessions_stats = sync_sessions(use_cache=False)
+            print(f"✅ Sessions sync completed: {sessions_stats}")
+            all_stats["sessions_sync"] = sessions_stats
+            task_log.update_stats({"sessions_sync": sessions_stats})
+        except Exception as e:
+            logger.error(f"❌ Sessions sync failed: {e}", exc_info=True)
+            all_stats["sessions_sync"] = {"error": str(e)}
         
         # TASK 4: Check for low sessions and update Airtable (DISABLED - requires BigQuery credentials)
         # print("\n" + "=" * 80)
@@ -101,9 +101,9 @@ async def main():
         #     logger.error(f"❌ Low sessions check failed: {e}", exc_info=True)
         #     all_stats["low_sessions"] = {"error": str(e)}
         
-        # TASK 3: Catalogue uncatalogued URLs
+        # TASK 4: Catalogue uncatalogued URLs
         print("\n" + "=" * 80)
-        print("🤖 TASK 3/3: LLM CATALOGUING")
+        print("🤖 TASK 4/4: LLM CATALOGUING")
         print("=" * 80)
         try:
             # Get concurrency from environment variable, default to 50
