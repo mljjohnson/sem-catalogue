@@ -24,7 +24,7 @@ from app.services.task_logger import log_task_execution
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
 from scripts.daily_tasks.check_updated_urls import check_updated_urls
 from scripts.database.sync_sessions_from_bigquery import sync_sessions  # ENABLED
-# from scripts.daily_tasks.check_zero_sessions import check_and_update_low_sessions  # DISABLED - requires BigQuery
+from scripts.daily_tasks.check_low_sessions_db import check_and_update_low_sessions_db  # DB-only
 from app.tools.process_uncatalogued import process_uncatalogued
 
 # Configure logging
@@ -88,22 +88,21 @@ async def main():
             logger.error(f"❌ Sessions sync failed: {e}", exc_info=True)
             all_stats["sessions_sync"] = {"error": str(e)}
         
-        # TASK 4: Check for low sessions and update Airtable (DISABLED - requires BigQuery credentials)
-        # print("\n" + "=" * 80)
-        # print("📊 TASK 4/5: LOW SESSIONS CHECK")
-        # print("=" * 80)
-        # try:
-        #     low_sessions_stats = check_and_update_low_sessions(use_cache=False, auto_update=True, session_threshold=20)
-        #     print(f"✅ Low sessions check completed: {low_sessions_stats}")
-        #     all_stats["low_sessions"] = low_sessions_stats
-        #     task_log.update_stats({"low_sessions": low_sessions_stats})
-        # except Exception as e:
-        #     logger.error(f"❌ Low sessions check failed: {e}", exc_info=True)
-        #     all_stats["low_sessions"] = {"error": str(e)}
-        
-        # TASK 4: Catalogue uncatalogued URLs
+        # TASK 4: Check for low sessions using DB (no BigQuery/Airtable writes)
         print("\n" + "=" * 80)
-        print("🤖 TASK 4/4: LLM CATALOGUING")
+        print("📊 TASK 4/5: LOW SESSIONS CHECK (DB)")
+        print("=" * 80)
+        try:
+            low_sessions_stats = check_and_update_low_sessions_db(threshold=20)
+            print(f"✅ Low sessions check completed: {low_sessions_stats}")
+            all_stats["low_sessions"] = low_sessions_stats
+            task_log.update_stats({"low_sessions": low_sessions_stats})
+        except Exception as e:
+            logger.error(f"❌ Low sessions check failed: {e}", exc_info=True)
+            all_stats["low_sessions"] = {"error": str(e)}
+        # TASK 5: Catalogue uncatalogued URLs
+        print("\n" + "=" * 80)
+        print("🤖 TASK 5/5: LLM CATALOGUING")
         print("=" * 80)
         try:
             # Get concurrency from environment variable, default to 50
