@@ -83,6 +83,12 @@ export default function DailyTasksDashboard() {
     if (!stats) return <Text type="secondary">No stats available</Text>;
 
     const formatLabel = (str: string) => str.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+    const prettifyLabel = (key: string): string => {
+      // Custom label overrides
+      if (key === "unique_urls") return "Unique Urls (BQ)";
+      if (key === "database_urls") return "Database Urls (airtable linked)";
+      return formatLabel(key);
+    };
 
     const renderValue = (val: any): any => {
       if (Array.isArray(val)) {
@@ -130,7 +136,7 @@ export default function DailyTasksDashboard() {
               const items = Object.entries(value as Record<string, any>)
                 .filter(([k]) => k !== "output_file")
                 .map(([k, v]) => (
-                  <Descriptions.Item key={k} label={formatLabel(k)} span={1}>
+                  <Descriptions.Item key={k} label={prettifyLabel(k)} span={1}>
                     {renderValue(v)}
                   </Descriptions.Item>
                 ));
@@ -161,7 +167,7 @@ export default function DailyTasksDashboard() {
     const items = Object.entries(stats)
       .filter(([k]) => k !== "output_file")
       .map(([key, value]) => (
-        <Descriptions.Item key={key} label={formatLabel(key)} span={1}>
+        <Descriptions.Item key={key} label={prettifyLabel(key)} span={1}>
           {renderValue(value)}
         </Descriptions.Item>
       ));
