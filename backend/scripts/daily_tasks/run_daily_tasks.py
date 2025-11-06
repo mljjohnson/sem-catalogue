@@ -44,7 +44,15 @@ async def main():
     print("🚀 STARTING DAILY TASKS")
     print("=" * 80)
     
-    # Diagnostics suppressed to avoid exposing environment details in logs
+    # Diagnostics: print all environment variable KEYS (not values)
+    try:
+        env_keys = sorted(list(os.environ.keys()))
+        print(f"🔧 Environment keys ({len(env_keys)}):")
+        # Print in columns for readability
+        for k in env_keys:
+            print(f" - {k}")
+    except Exception as _e:
+        print(f"(env keys print failed: {_e})")
     
     with log_task_execution("daily_tasks_orchestrator") as task_log:
         all_stats = {}
