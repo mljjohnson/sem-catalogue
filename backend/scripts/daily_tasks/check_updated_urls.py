@@ -70,14 +70,18 @@ def check_updated_urls(days: int = 1):
     
     logger.info(f"Found {len(db_urls)} URLs in database")
     
-    # Find which updated URLs are in our database
-    urls_to_recatalogue = []
+    # Find which updated URLs are in our database vs not in DB
+    urls_to_recatalogue = []  # in DB and will be considered for recatalogue
+    urls_not_in_db = []       # updated by crawler but not present in DB
     for page in updated_pages:
         url = page.get("url", "")
         if url.lower() in db_urls:
             urls_to_recatalogue.append(url)
+        else:
+            urls_not_in_db.append(url)
     
     logger.info(f"Found {len(urls_to_recatalogue)} updated URLs that exist in database (checking if they need recataloguing...)")
+    logger.info(f"Found {len(urls_not_in_db)} updated URLs NOT present in database")
     if urls_to_recatalogue:
         print("Updated URLs from crawler to recatalogue:")
         for u in urls_to_recatalogue:
@@ -171,10 +175,13 @@ def check_updated_urls(days: int = 1):
     return {
         "checked": len(updated_pages),
         "found_in_db": len(urls_to_recatalogue),
+        "not_found_in_db": len(urls_not_in_db),
         "marked_for_recatalogue": marked_count,
         "skipped_recently_catalogued": skipped_recently_catalogued,
         "skipped_already_pending": skipped_already_pending,
-        "updated_urls": urls_to_recatalogue[:10]  # Sample for logging
+        "updated_urls": urls_to_recatalogue,  # kept for backward-compatibility
+        "updated_urls_found_in_db": urls_to_recatalogue,
+        "updated_urls_not_in_db": urls_not_in_db,
     }
 
 async def main():
