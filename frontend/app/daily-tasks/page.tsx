@@ -23,6 +23,7 @@ interface DailyMetricsResponse {
   task_runs: TaskRun[];
   inventory: {
     new_pages: number;
+    crawler_updated: number;
     catalogued_today: number;
     status_breakdown: { "200": number; "3xx": number; "404": number };
     airtable_has_null_sessions: number;
@@ -82,6 +83,12 @@ export default function DailyTasksDashboard() {
     if (!stats) return <Text type="secondary">No stats available</Text>;
 
     const formatLabel = (str: string) => str.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+    const prettifyLabel = (key: string): string => {
+      // Custom label overrides
+      if (key === "unique_urls") return "Unique Urls (BQ)";
+      if (key === "database_urls") return "Database Urls (airtable linked)";
+      return formatLabel(key);
+    };
 
     const renderValue = (val: any): any => {
       if (Array.isArray(val)) {
@@ -129,7 +136,7 @@ export default function DailyTasksDashboard() {
               const items = Object.entries(value as Record<string, any>)
                 .filter(([k]) => k !== "output_file")
                 .map(([k, v]) => (
-                  <Descriptions.Item key={k} label={formatLabel(k)} span={1}>
+                  <Descriptions.Item key={k} label={prettifyLabel(k)} span={1}>
                     {renderValue(v)}
                   </Descriptions.Item>
                 ));
@@ -160,7 +167,7 @@ export default function DailyTasksDashboard() {
     const items = Object.entries(stats)
       .filter(([k]) => k !== "output_file")
       .map(([key, value]) => (
-        <Descriptions.Item key={key} label={formatLabel(key)} span={1}>
+        <Descriptions.Item key={key} label={prettifyLabel(key)} span={1}>
           {renderValue(value)}
         </Descriptions.Item>
       ));
@@ -178,8 +185,35 @@ export default function DailyTasksDashboard() {
     );
   };
 
+  // Group task runs by task_name to determine run numbers
+  const getTaskRunNumber = (taskName: string, currentRun: TaskRun, allRuns: TaskRun[]): number | null => {
+    const sameTaskRuns = allRuns.filter((r) => r.task_name === taskName).sort((a, b) => {
+      const timeA = a.started_at ? new Date(a.started_at).getTime() : 0;
+      const timeB = b.started_at ? new Date(b.started_at).getTime() : 0;
+      return timeA - timeB;
+    });
+    if (sameTaskRuns.length <= 1) return null; // No run number if only one run
+    const index = sameTaskRuns.findIndex((r) => r.id === currentRun.id);
+    return index >= 0 ? index + 1 : null;
+  };
+
   const taskColumns = [
-    { title: "Task", dataIndex: "task_name", key: "task_name", width: 200, render: (n: string) => <span style={{ fontWeight: 600 }}>{formatTaskName(n)}</span> },
+    {
+      title: "Task",
+      dataIndex: "task_name",
+      key: "task_name",
+      width: 200,
+      render: (n: string, record: TaskRun) => {
+        const runNumber = getTaskRunNumber(n, record, data?.task_runs || []);
+        const displayName = formatTaskName(n);
+        return (
+          <span style={{ fontWeight: 600 }}>
+            {displayName}
+            {runNumber !== null && <span style={{ color: "#8c8c8c", fontWeight: 400, marginLeft: 8 }}>(Run {runNumber})</span>}
+          </span>
+        );
+      },
+    },
     {
       title: "Status",
       dataIndex: "status",
@@ -248,7 +282,8 @@ export default function DailyTasksDashboard() {
 
       <Card loading={loading} title="Inventory" bordered>
         <Row gutter={[16, 16]}>
-          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="New Pages" value={data?.inventory.new_pages || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="New Pages (from Airtable)" value={data?.inventory.new_pages || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={5}><Statistic title="Updated Pages (from Crawler)" value={data?.inventory.crawler_updated || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Catalogued Today" value={data?.inventory.catalogued_today || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 200" value={data?.inventory.status_breakdown["200"] || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 3xx" value={data?.inventory.status_breakdown["3xx"] || 0} /></Col>

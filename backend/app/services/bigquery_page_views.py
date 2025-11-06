@@ -36,20 +36,45 @@ class BigQueryPageViews:
             credentials_path: Path to service account JSON file. If None, will use environment variable.
         """
         try:
-            # Get credentials path from parameter, environment, or default
-            creds_path = credentials_path or os.getenv('GOOGLE_APPLICATION_CREDENTIALS')
-            
-            if creds_path and os.path.exists(creds_path):
-                # Use service account credentials
-                credentials = service_account.Credentials.from_service_account_file(creds_path)
-                project_id = project_id or os.getenv('GOOGLE_CLOUD_PROJECT') or credentials.project_id
-                self.client = bigquery.Client(credentials=credentials, project=project_id)
+            # Get credentials from parameter, environment, or default
+            creds_val = credentials_path or os.getenv('GOOGLE_APPLICATION_CREDENTIALS')
+            gcp_project = project_id or os.getenv('GOOGLE_CLOUD_PROJECT')
+
+            credentials = None
+            if creds_val:
+                # Case 1: JSON string stored in env/.env
+                if isinstance(creds_val, str) and creds_val.strip().startswith('{'):
+                    try:
+                        import json as _json
+                        info = _json.loads(creds_val)
+                        credentials = service_account.Credentials.from_service_account_info(info)
+                        gcp_project = gcp_project or info.get('project_id')
+                        logger.info("BigQuery credentials loaded from JSON in environment")
+                    except Exception as e:
+                        logger.warning(f"Failed to parse GOOGLE_APPLICATION_CREDENTIALS as JSON: {e}")
+                        credentials = None
+                # Case 2: path to JSON file (relative or absolute)
+                if credentials is None:
+                    # Resolve relative path if needed
+                    path = creds_val
+                    if path and not os.path.isabs(path):
+                        # Resolve relative to backend directory (this file is under backend/app/services)
+                        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+                        path = os.path.join(base_dir, path)
+                    if path and os.path.exists(path):
+                        credentials = service_account.Credentials.from_service_account_file(path)
+                        if not gcp_project:
+                            gcp_project = credentials.project_id
+                        logger.info("BigQuery credentials loaded from file path")
+
+            if credentials is not None:
+                self.client = bigquery.Client(credentials=credentials, project=gcp_project)
                 logger.info(f"BigQuery client initialized with service account for project: {self.client.project}")
             else:
-                # Fall back to default credentials (for development)
-                self.client = bigquery.Client(project=project_id)
+                # Fall back to default ADC (useful in local dev with gcloud auth application-default login)
+                self.client = bigquery.Client(project=gcp_project)
                 logger.info(f"BigQuery client initialized with default credentials for project: {self.client.project}")
-                logger.warning("Using default credentials - consider using service account for production")
+                logger.warning("Using default credentials - set GOOGLE_APPLICATION_CREDENTIALS for service account auth")
             
         except Exception as e:
             logger.error(f"Failed to initialize BigQuery client: {e}")
@@ -64,10 +89,13 @@ class BigQueryPageViews:
         WITH _page_views AS (
         SELECT
           'advisor' AS property,
-          CASE 
-            WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
-            ELSE visit_page
-          END AS visit_page,
+          RTRIM(
+            CASE 
+              WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
+              ELSE visit_page
+            END,
+            '/'
+          ) AS visit_page,
           COUNT(DISTINCT session_id) AS sessions
         FROM
           `fm-gold-layer.fm_advisor_reporting.00_reports_fm_adv_page_views`
@@ -79,10 +107,13 @@ class BigQueryPageViews:
         UNION ALL
         SELECT
           'home' AS property,
-          CASE 
-            WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
-            ELSE visit_page
-          END AS visit_page,
+          RTRIM(
+            CASE 
+              WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
+              ELSE visit_page
+            END,
+            '/'
+          ) AS visit_page,
           COUNT(DISTINCT session_id) AS sessions
         FROM
           `fm-gold-layer.fm_home_reporting.00_reports_fm_hom_page_views`
@@ -94,10 +125,13 @@ class BigQueryPageViews:
         UNION ALL
         SELECT
           'health' AS property,
-          CASE 
-            WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
-            ELSE visit_page
-          END AS visit_page,
+          RTRIM(
+            CASE 
+              WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
+              ELSE visit_page
+            END,
+            '/'
+          ) AS visit_page,
           COUNT(DISTINCT session_id) AS sessions
         FROM
           `fm-gold-layer.fm_health_reporting.00_reports_fm_hea_page_views`
@@ -109,10 +143,13 @@ class BigQueryPageViews:
         UNION ALL
         SELECT
           'betting' AS property,
-          CASE 
-            WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
-            ELSE visit_page
-          END AS visit_page,
+          RTRIM(
+            CASE 
+              WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
+              ELSE visit_page
+            END,
+            '/'
+          ) AS visit_page,
           COUNT(DISTINCT session_id) AS sessions
         FROM
           `fm-gold-layer.fm_betting_reporting.00_reports_fm_bet_page_views`
@@ -124,10 +161,13 @@ class BigQueryPageViews:
         UNION ALL
         SELECT
           'dollargeek' AS property,
-          CASE 
-            WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
-            ELSE visit_page
-          END AS visit_page,
+          RTRIM(
+            CASE 
+              WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
+              ELSE visit_page
+            END,
+            '/'
+          ) AS visit_page,
           COUNT(DISTINCT session_id) AS sessions
         FROM
           `fm-gold-layer.fm_dollargeek_tracking.fm_dol_ga_page_views`
@@ -139,10 +179,13 @@ class BigQueryPageViews:
         UNION ALL
         SELECT
           'expertise' AS property,
-          CASE 
-            WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
-            ELSE visit_page
-          END AS visit_page,
+          RTRIM(
+            CASE 
+              WHEN STRPOS(visit_page, '?') > 0 THEN SUBSTR(visit_page, 1, STRPOS(visit_page, '?') - 1)
+              ELSE visit_page
+            END,
+            '/'
+          ) AS visit_page,
           COUNT(DISTINCT session_id) AS sessions
         FROM
           `fm-gold-layer.fm_expertise_tracking.fm_exp_ga_page_views`

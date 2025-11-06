@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+DB-only low sessions checker.
+
+Reads sessions from pages_sem_inventory and updates page_status in the DB:
+ - Active and sessions < threshold (or NULL treated as 0) -> set to Paused
+ - Paused and sessions >= threshold -> set to Active
+
+No BigQuery reads and no Airtable writes.
+"""
+import sys
+import os
+from datetime import datetime
+
+# Add backend to path
+backend_dir = os.path.join(os.path.dirname(__file__), '..', '..')
+sys.path.insert(0, os.path.abspath(backend_dir))
+
+from app.models.db import get_session
+from app.services.task_logger import log_task_execution
+import sqlalchemy as sa
+from loguru import logger
+
+
+def check_and_update_low_sessions_db(threshold: int = 20):
+    """Update page_status in DB based on sessions column only.
+
+    Args:
+        threshold: Session threshold over last 30 days (default 20)
+    Returns:
+        dict stats summarizing the updates
+    """
+    logger.info(f"🔍 Checking low sessions from DB (threshold={threshold})...")
+
+    to_pause = []
+    to_activate = []
+
+    with get_session() as session:
+        rows = session.execute(
+            sa.text(
+                """
+                SELECT url, page_status, sessions
+                FROM pages_sem_inventory
+                WHERE airtable_id IS NOT NULL
+                  AND (page_status = 'Active' OR page_status = 'Paused')
+                """
+            )
+        ).fetchall()
+
+        for url, page_status, sessions in rows:
+            s = sessions if sessions is not None else 0
+            if page_status == 'Active' and s < threshold:
+                to_pause.append(url)
+            elif page_status == 'Paused' and s >= threshold:
+                to_activate.append(url)
+
+        updated = 0
+        failed = 0
+
+        # Apply updates in batches
+        def _batch_update(urls, new_status: str) -> int:
+            if not urls:
+                return 0
+            batch_size = 100
+            total = 0
+            for i in range(0, len(urls), batch_size):
+                batch = urls[i:i + batch_size]
+                try:
+                    result = session.execute(
+                        sa.text(
+                            """
+                            UPDATE pages_sem_inventory
+                            SET page_status = :status
+                            WHERE url IN :urls
+                            """
+                        ),
+                        {"status": new_status, "urls": tuple(batch)},
+                    )
+                    total += result.rowcount
+                except Exception as e:
+                    logger.error(f"Failed updating {new_status} batch: {e}")
+            session.commit()
+            return total
+
+        paused = _batch_update(to_pause, 'Paused')
+        activated = _batch_update(to_activate, 'Active')
+        updated = paused + activated
+
+    stats = {
+        "total_checked": len(rows),
+        "urls_to_pause": len(to_pause),
+        "urls_to_activate": len(to_activate),
+        "paused": paused,
+        "activated": activated,
+        "updated": updated,
+        "threshold": threshold,
+    }
+    logger.info(f"✅ DB-only low sessions check complete: {stats}")
+    return stats
+
+
+def main(threshold: int = 20):
+    with log_task_execution("check_low_sessions") as task_log:
+        stats = check_and_update_low_sessions_db(threshold=threshold)
+        task_log.update_stats(stats)
+        return stats
+
+
+if __name__ == "__main__":
+    import argparse
+    p = argparse.ArgumentParser(description="DB-only low sessions checker")
+    p.add_argument("--threshold", type=int, default=20)
+    args = p.parse_args()
+    main(threshold=args.threshold)
+
+
