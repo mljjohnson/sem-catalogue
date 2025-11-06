@@ -41,6 +41,21 @@ class BigQueryPageViews:
             gcp_project = project_id or os.getenv('GOOGLE_CLOUD_PROJECT')
 
             credentials = None
+            # Masked logging of credential-related envs
+            def _mask(v: str) -> str:
+                if not v:
+                    return "<empty>"
+                if len(v) <= 10:
+                    return "<set>"
+                return f"{v[:4]}…{v[-4:]} (len={len(v)})"
+            try:
+                logger.info(
+                    "BQ env snapshot: GOOGLE_APPLICATION_CREDENTIALS=%s | GOOGLE_CLOUD_PROJECT=%s",
+                    _mask(str(creds_val) if isinstance(creds_val, str) else "<non-str>"),
+                    gcp_project or "<unset>",
+                )
+            except Exception:
+                pass
             if creds_val:
                 # Case 1: JSON string stored in env/.env
                 if isinstance(creds_val, str) and creds_val.strip().startswith('{'):
@@ -49,7 +64,7 @@ class BigQueryPageViews:
                         info = _json.loads(creds_val)
                         credentials = service_account.Credentials.from_service_account_info(info)
                         gcp_project = gcp_project or info.get('project_id')
-                        logger.info("BigQuery credentials loaded from JSON in environment")
+                        logger.info("BigQuery credentials loaded from JSON in environment (project=%s)", gcp_project or "<unset>")
                     except Exception as e:
                         logger.warning(f"Failed to parse GOOGLE_APPLICATION_CREDENTIALS as JSON: {e}")
                         credentials = None
@@ -65,7 +80,7 @@ class BigQueryPageViews:
                         credentials = service_account.Credentials.from_service_account_file(path)
                         if not gcp_project:
                             gcp_project = credentials.project_id
-                        logger.info("BigQuery credentials loaded from file path")
+                        logger.info("BigQuery credentials loaded from file path (project=%s)", gcp_project or "<unset>")
 
             if credentials is not None:
                 self.client = bigquery.Client(credentials=credentials, project=gcp_project)
