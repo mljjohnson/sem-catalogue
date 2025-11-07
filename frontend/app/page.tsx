@@ -123,6 +123,7 @@ export default function HomePage() {
         primary_category: filters.primary_category || undefined,
         vertical: filters.vertical || undefined,
         template_type: filters.template_type || undefined,
+        publisher: filters.publisher || undefined,
         status: filters.status,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,

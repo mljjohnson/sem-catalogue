@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, func, select, or_
+from sqlalchemy import and_, func, select, or_, not_
 import sqlalchemy as sa
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -227,7 +227,38 @@ def query_pages(
     if status is not None:
         q = q.where(PageSEMInventory.status_code == status)
     if publisher:
-        q = q.where(PageSEMInventory.url.like(f'%{publisher}%'))
+        # Publisher filter logic:
+        # - "forbes.com" -> all forbes.com URLs (www.forbes.com, forbes.com, but NOT expertise/dollargeek)
+        # - "forbeshealth.com" -> forbeshealth.com domain OR /health/ path
+        # - "expertise.com" -> expertise.com domain
+        # - "dollargeek.com" -> dollargeek.com domain
+        if publisher == "forbes.com":
+            # Match forbes.com but exclude expertise and dollargeek
+            q = q.where(
+                and_(
+                    or_(
+                        PageSEMInventory.url.like('%www.forbes.com%'),
+                        PageSEMInventory.url.like('%forbes.com%')
+                    ),
+                    not_(PageSEMInventory.url.like('%expertise.com%')),
+                    not_(PageSEMInventory.url.like('%dollargeek.com%'))
+                )
+            )
+        elif publisher == "forbeshealth.com":
+            # Match forbeshealth.com domain OR /health/ path
+            q = q.where(
+                or_(
+                    PageSEMInventory.url.like('%forbeshealth.com%'),
+                    PageSEMInventory.url.like('%/health/%')
+                )
+            )
+        elif publisher == "expertise.com":
+            q = q.where(PageSEMInventory.url.like('%expertise.com%'))
+        elif publisher == "dollargeek.com":
+            q = q.where(PageSEMInventory.url.like('%dollargeek.com%'))
+        else:
+            # Fallback for any other publisher value
+            q = q.where(PageSEMInventory.url.like(f'%{publisher}%'))
     if search:
         # Build tolerant search variants to handle trailing slashes and protocol/host normalization
         s = (search or "").strip()
