@@ -23,7 +23,7 @@ from app.services.task_logger import log_task_execution
 # Import the individual task scripts
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
 from scripts.daily_tasks.check_updated_urls import check_updated_urls
-from scripts.database.sync_sessions_from_bigquery import sync_sessions  # ENABLED
+ # defer import of sync_sessions to runtime after env diagnostics
 from scripts.daily_tasks.check_low_sessions_db import check_and_update_low_sessions_db  # DB-only
 from app.tools.process_uncatalogued import process_uncatalogued
 
@@ -44,7 +44,24 @@ async def main():
     print("🚀 STARTING DAILY TASKS")
     print("=" * 80)
     
-    # Diagnostics suppressed to avoid exposing environment details in logs
+    # Diagnostics: print all environment variable KEYS (not values)
+    try:
+        def _mask_val(k: str, v: str) -> str:
+            if v is None:
+                return "<unset>"
+            sensitive = any(s in k.upper() for s in ["SECRET", "KEY", "TOKEN", "PASS", "PWD", "CREDENTIAL"]) or k in ["GOOGLE_APPLICATION_CREDENTIALS"]
+            if not sensitive:
+                return v
+            if len(v) <= 8:
+                return "***"
+            return f"{v[:4]}…{v[-4:]} (len={len(v)})"
+
+        env_items = sorted(os.environ.items(), key=lambda x: x[0])
+        print(f"🔧 Environment dump ({len(env_items)} pairs):")
+        for k, v in env_items:
+            print(f" - {k}={_mask_val(k, v)}")
+    except Exception as _e:
+        print(f"(env dump failed: {_e})")
     
     with log_task_execution("daily_tasks_orchestrator") as task_log:
         all_stats = {}
@@ -80,6 +97,8 @@ async def main():
         print("📊 TASK 3/4: SESSIONS SYNC FROM BIGQUERY")
         print("=" * 80)
         try:
+            # Import here to ensure env diagnostics print even if this import fails
+            from scripts.database.sync_sessions_from_bigquery import sync_sessions
             sessions_stats = sync_sessions(use_cache=False)
             print(f"✅ Sessions sync completed: {sessions_stats}")
             all_stats["sessions_sync"] = sessions_stats

@@ -41,6 +41,25 @@ class BigQueryPageViews:
             gcp_project = project_id or os.getenv('GOOGLE_CLOUD_PROJECT')
 
             credentials = None
+            # Masked logging of credential-related envs
+            def _mask(v: str) -> str:
+                if not v:
+                    return "<empty>"
+                if len(v) <= 10:
+                    return "<set>"
+                return f"{v[:4]}…{v[-4:]} (len={len(v)})"
+            # Use print (not logger) so this shows even during import before logging is configured
+            try:
+                masked = _mask(str(creds_val) if isinstance(creds_val, str) else "<non-str>")
+                starts_json = isinstance(creds_val, str) and creds_val.strip().startswith('{')
+                preview = (creds_val[:120] + '…') if isinstance(creds_val, str) and len(creds_val) > 120 else creds_val
+                print(f"[BQ DEBUG] GOOGLE_CLOUD_PROJECT={gcp_project or '<unset>'}")
+                print(f"[BQ DEBUG] GOOGLE_APPLICATION_CREDENTIALS(masked)={masked}")
+                print(f"[BQ DEBUG] creds looks like JSON? {starts_json}")
+                if starts_json:
+                    print(f"[BQ DEBUG] creds preview(first 120)={preview}")
+            except Exception:
+                pass
             if creds_val:
                 # Case 1: JSON string stored in env/.env
                 if isinstance(creds_val, str) and creds_val.strip().startswith('{'):
@@ -49,7 +68,7 @@ class BigQueryPageViews:
                         info = _json.loads(creds_val)
                         credentials = service_account.Credentials.from_service_account_info(info)
                         gcp_project = gcp_project or info.get('project_id')
-                        logger.info("BigQuery credentials loaded from JSON in environment")
+                        print(f"[BQ DEBUG] using env-json creds, project={gcp_project or '<unset>'}")
                     except Exception as e:
                         logger.warning(f"Failed to parse GOOGLE_APPLICATION_CREDENTIALS as JSON: {e}")
                         credentials = None
@@ -65,7 +84,7 @@ class BigQueryPageViews:
                         credentials = service_account.Credentials.from_service_account_file(path)
                         if not gcp_project:
                             gcp_project = credentials.project_id
-                        logger.info("BigQuery credentials loaded from file path")
+                        print(f"[BQ DEBUG] using file creds, project={gcp_project or '<unset>'}")
 
             if credentials is not None:
                 self.client = bigquery.Client(credentials=credentials, project=gcp_project)
@@ -73,6 +92,7 @@ class BigQueryPageViews:
             else:
                 # Fall back to default ADC (useful in local dev with gcloud auth application-default login)
                 self.client = bigquery.Client(project=gcp_project)
+                print(f"[BQ DEBUG] using ADC (default credentials), project={gcp_project or '<unset>'}")
                 logger.info(f"BigQuery client initialized with default credentials for project: {self.client.project}")
                 logger.warning("Using default credentials - set GOOGLE_APPLICATION_CREDENTIALS for service account auth")
             
