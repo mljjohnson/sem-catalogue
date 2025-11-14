@@ -281,7 +281,60 @@ def query_pages(
             like = f"%{v}%"
             like_clauses.append(PageSEMInventory.url.like(like))  # type: ignore
             like_clauses.append(PageSEMInventory.canonical_url.like(like))  # type: ignore
-        q = q.where(or_(*like_clauses))  # type: ignore
+        
+        # Also search affiliate links in page_ai_extracts
+        # Join with latest AI extracts to search affiliate links
+        latest_extract_subq = (
+            select(
+                PageAIExtract.page_id,
+                func.max(PageAIExtract.id).label('max_id')
+            )
+            .group_by(PageAIExtract.page_id)
+            .subquery()
+        )
+        
+        # Create a subquery to find page_ids that have matching affiliate links
+        # Use text-based search on JSON for partial matching (works for both MySQL and SQLite)
+        affiliate_search_conditions = []
+        for v in variants:
+            search_pattern = f"%{v}%"
+            if dialect == "sqlite":
+                # SQLite: cast JSON to text and search
+                affiliate_search_conditions.append(
+                    sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
+                )
+            else:
+                # MySQL: cast JSON column to CHAR and search for the pattern
+                # This will search in all affiliate_link fields in listings and other_promotions
+                affiliate_search_conditions.append(
+                    sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
+                )
+        
+        affiliate_search_subq = None
+        if affiliate_search_conditions:
+            affiliate_search_subq = (
+                select(PageAIExtract.page_id)
+                .join(
+                    latest_extract_subq,
+                    and_(
+                        PageAIExtract.page_id == latest_extract_subq.c.page_id,
+                        PageAIExtract.id == latest_extract_subq.c.max_id
+                    )
+                )
+                .where(or_(*affiliate_search_conditions))
+                .distinct()
+            )
+        
+        # Combine URL search with affiliate link search
+        url_search_condition = or_(*like_clauses) if like_clauses else None
+        affiliate_search_condition = PageSEMInventory.page_id.in_(affiliate_search_subq) if affiliate_search_subq is not None else None
+        
+        if url_search_condition is not None and affiliate_search_condition is not None:
+            q = q.where(or_(url_search_condition, affiliate_search_condition))
+        elif url_search_condition is not None:
+            q = q.where(url_search_condition)
+        elif affiliate_search_condition is not None:
+            q = q.where(affiliate_search_condition)
     
     # Filter by page groups (if specified)
     if page_groups:
