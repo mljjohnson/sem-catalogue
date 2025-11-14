@@ -5,6 +5,7 @@ from loguru import logger
 from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from app.core.config import settings
+from app.utils.s3_utils import fetch_html_from_s3
 
 
 SCRAPINGBEE_ENDPOINT = "https://app.scrapingbee.com/api/v1/"
@@ -16,6 +17,18 @@ async def fetch_html(
     country_code: Optional[str] = None,
     timeout_s: int = 15,
 ) -> tuple[int, str, Optional[str]]:
+    # 1) S3 archived copy, if present
+    try:
+        archived_html = fetch_html_from_s3(url)
+        if archived_html:
+            logger.info("[WebFetch] ✅ Retrieved HTML from S3 archive for {} (bytes={})", url, len(archived_html))
+            # Return 200 status for S3-fetched content (we assume it's valid)
+            # resolved_url is None since we don't have redirect info from S3
+            return 200, archived_html, None
+    except Exception as e:
+        logger.info("[WebFetch] ⚠️ S3 lookup failed, falling back to ScrapingBee: {}", e)
+    
+    # 2) ScrapingBee fallback
     if not settings.scrapingbee_api_key:
         raise RuntimeError("SCRAPINGBEE_API_KEY not configured")
 

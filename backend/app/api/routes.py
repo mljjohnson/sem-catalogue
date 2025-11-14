@@ -1,10 +1,16 @@
 from typing import List, Optional
+import os
+import json
+import urllib.request
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 import io
 import csv
 import sqlalchemy as sa
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 from app.models.db import get_session
 from app.models.tables import PageSEMInventory
@@ -180,4 +186,115 @@ def get_facets():
         }
 
 
+# === ECS & S3 Diagnostics (drop-in) ==========================================
+
+def _ok(fn):
+    try:
+        return {"ok": True, "data": fn()}
+    except (BotoCoreError, ClientError) as e:
+        code = ""
+        msg = str(e)
+        try:
+            code = e.response.get("Error", {}).get("Code", "")
+            msg = e.response.get("Error", {}).get("Message", msg)
+        except Exception:
+            pass
+        return {"ok": False, "error": f"{type(e).__name__}: {code} {msg}".strip()}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@router.get("/v1/diag/aws")
+async def aws_diag():
+    """
+    Shows whether ECS task-role credentials are injected and who STS says we are.
+    (Does NOT print raw keys.)
+    """
+    rel = os.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+    full = os.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+    url = f"http://169.254.170.2{rel}" if rel else (full or None)
+
+    ecs_creds = {"ok": False, "error": "No ECS credentials URI env var set"}
+    if url:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:
+                data = json.loads(r.read().decode())
+            ecs_creds = {
+                "ok": True,
+                "url": url,
+                "payload": {
+                    k: ("***" if k in {"AccessKeyId", "SecretAccessKey", "Token"} else v)
+                    for k, v in data.items()
+                },
+            }
+        except Exception as e:
+            ecs_creds = {"ok": False, "error": str(e)}
+
+    s = boto3.session.Session()
+    creds = s.get_credentials()
+    provider = getattr(creds, "method", None) if creds else None
+
+    sts = boto3.client("sts", config=Config(connect_timeout=2, read_timeout=3, retries={"max_attempts": 2, "mode": "standard"}))
+    who = _ok(lambda: sts.get_caller_identity())
+
+    return {
+        "env": {
+            "AWS_REGION": os.getenv("AWS_REGION"),
+            "AWS_DEFAULT_REGION": os.getenv("AWS_DEFAULT_REGION"),
+            "AWS_PROFILE": os.getenv("AWS_PROFILE"),
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "set" if rel else "unset",
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI": "set" if full else "unset",
+            "AWS_ACCESS_KEY_ID": "set" if os.getenv("AWS_ACCESS_KEY_ID") else "unset",
+            "AWS_SECRET_ACCESS_KEY": "set" if os.getenv("AWS_SECRET_ACCESS_KEY") else "unset",
+            "AWS_SESSION_TOKEN": "set" if os.getenv("AWS_SESSION_TOKEN") else "unset",
+        },
+        "boto3": {
+            "session_region": s.region_name,
+            "credentials_present": bool(creds),
+            "provider": provider,  # expect "iam-role" on ECS
+        },
+        "ecs_credentials_endpoint": ecs_creds,
+        "sts_get_caller_identity": who,
+    }
+
+
+@router.get("/v1/diag/s3")
+async def s3_diag(
+    bucket: str = Query("prod-fa-crawler"),
+    prefix: str = Query("www.forbes.com/advisor/", description="Prefix to list"),
+    max_keys: int = Query(5, ge=1, le=100),
+    region_name: str = Query("us-east-1"),
+):
+    """
+    Lists a few keys under a prefix and HEAD/GETs the first one.
+    Use to distinguish 'NoCredentials' vs 'AccessDenied' vs 'OK'.
+    """
+    cfg = Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 3, "mode": "standard"})
+    s3 = boto3.client("s3", region_name=region_name, config=cfg)
+
+    out = {"bucket": bucket, "prefix": prefix, "region": region_name}
+    out["list_objects_v2"] = _ok(lambda: s3.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=max_keys))
+
+    contents = out["list_objects_v2"].get("data", {}).get("Contents") if out["list_objects_v2"].get("ok") else None
+    if contents:
+        key = contents[0]["Key"]
+        out["first_key"] = key
+        out["head_object"] = _ok(lambda: s3.head_object(Bucket=bucket, Key=key))
+        out["get_object_sm"] = _ok(lambda: {"ContentLength": s3.get_object(Bucket=bucket, Key=key)["ContentLength"]})
+    else:
+        out["first_key"] = None
+
+    return out
+
+
+@router.get("/v1/diag/s3-head")
+async def s3_head(
+    bucket: str = Query("prod-fa-crawler"),
+    key: str = Query(..., description="S3 key to HEAD"),
+    region_name: str = Query("us-east-1"),
+):
+    """HEAD a specific S3 object."""
+    cfg = Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 3, "mode": "standard"})
+    s3 = boto3.client("s3", region_name=region_name, config=cfg)
+    return _ok(lambda: s3.head_object(Bucket=bucket, Key=key))
 
