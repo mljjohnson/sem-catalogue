@@ -33,6 +33,7 @@
     ],
     "family": "sem-catalogue-be",
     "executionRoleArn": "arn:aws:iam::345594589105:role/MarketplaceInnovate-Staging-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
+    "taskRoleArn":"arn:aws:iam::345594589105:role/MarketplaceInnovate-Staging-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
     "networkMode": "awsvpc",
     "volumes": [],
     "placementConstraints": [],
