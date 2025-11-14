@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     # Google Cloud / BigQuery integration
     google_application_credentials: Optional[str] = Field(default=None, validation_alias="GOOGLE_APPLICATION_CREDENTIALS")
     google_cloud_project: Optional[str] = Field(default=None, validation_alias="GOOGLE_CLOUD_PROJECT")
+    
+    # AWS S3 integration
+    aws_region: Optional[str] = Field(default="us-east-1", validation_alias="AWS_REGION")
+    aws_s3_endpoint_url: Optional[str] = Field(default=None, validation_alias="AWS_S3_ENDPOINT_URL")
+    aws_access_key_id: Optional[str] = Field(default=None, validation_alias="AWS_ACCESS_KEY_ID")
+    aws_secret_access_key: Optional[str] = Field(default=None, validation_alias="AWS_SECRET_ACCESS_KEY")
+    aws_session_token: Optional[str] = Field(default=None, validation_alias="AWS_SESSION_TOKEN")
+    s3_archive_bucket: Optional[str] = Field(default="prod-fa-crawler", validation_alias="S3_ARCHIVE_BUCKET")
 
 
 settings = Settings()
