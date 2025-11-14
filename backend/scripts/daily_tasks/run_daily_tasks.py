@@ -7,7 +7,7 @@ Runs in sequence:
 3. Cataloguing - Process all uncatalogued URLs through LLM
 
 
-Note: Sessions sync and Low sessions check are disabled (require BigQuery credentials)
+S3 bucket is used to store archived HTML for URLs. Scrappingbee is a fallback for URLs that are not in the S3 bucket or S3 connection is not configured/failed. 
 """
 import logging
 import sys
