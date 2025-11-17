@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """
+Version 1.2.0
+
 Master orchestrator for daily tasks v 1.2.0
 Runs in sequence:
 1. Airtable sync - Check for new URLs in Airtable
