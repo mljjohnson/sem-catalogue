@@ -20,6 +20,8 @@ class AirtableService:
         # Field mappings from Airtable field names to our column names
         self.field_mappings = {
             "DE: Landing Page": "landing_page",       # Landing Page URL
+            "New CMS URL": "new_cms_url",             # New CMS Variant URL (with ?check=b)
+            "New CMS Variant": "new_cms_variant",     # New CMS Variant flag (boolean)
             "DE: Channel": "channel",                 # DE Channel
             "DE: Team": "team",                       # DE Team
             "DE: Brand: ": "brand",                   # DE Brand (note the trailing space)
@@ -92,6 +94,9 @@ class AirtableService:
                     transformed[our_field_name] = value[0]
                 elif isinstance(value, str):
                     transformed[our_field_name] = value.strip()
+                elif isinstance(value, bool):
+                    # Boolean fields (like new_cms_variant)
+                    transformed[our_field_name] = value
                 else:
                     transformed[our_field_name] = value
         
