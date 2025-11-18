@@ -49,7 +49,7 @@ def sync_sessions(use_cache: bool = False):
         else:
             full_url = page_path
 
-        # Normalize URL
+        # Normalize URL (strips all query params including ?check=b for BigQuery matching)
         normalized_url = full_url.lower().strip().replace('https://', 'http://').rstrip('/')
         if normalized_url.startswith('http://forbes.com'):
             normalized_url = normalized_url.replace('http://forbes.com', 'http://www.forbes.com')
@@ -77,27 +77,45 @@ def sync_sessions(use_cache: bool = False):
     with_sessions_eq0 = 0
     changed_count = 0
     unchanged_count = 0
+    processed_count = 0
 
     # Build current DB sessions lookup to detect changed vs unchanged
+    # Also track base URLs and CMS variant URLs separately
     current_sessions_lookup = {}
+    url_to_normalized = {}  # Map original URL to normalized URL (without query params)
+    base_url_sessions = {}  # Map base URL (normalized, without ?check=b) to sessions value from BigQuery
+    cms_variant_urls = []   # List of (original_url, normalized_url) for CMS variants
+    
     with get_session() as session:
         # Get all URLs from database (with current sessions)
         db_urls = session.execute(sa.text("""
             SELECT url, sessions FROM pages_sem_inventory WHERE airtable_id IS NOT NULL
         """)).fetchall()
+        
         for url, sess in db_urls:
+            # Normalize URL by stripping all query params (including ?check=b) for BigQuery matching
             normalized_url = url.lower().strip().replace('https://', 'http://').rstrip('/')
             if normalized_url.startswith('http://forbes.com'):
                 normalized_url = normalized_url.replace('http://forbes.com', 'http://www.forbes.com')
+            
+            url_to_normalized[url] = normalized_url
             current_sessions_lookup[normalized_url] = sess
+            
+            # Track if this is a CMS variant URL (original URL has ?check=b)
+            if '?check=b' in url.lower():
+                cms_variant_urls.append((url, normalized_url))
+            else:
+                # This is a base URL - track it for potential copying to CMS variants
+                base_url_sessions[normalized_url] = sess
         
         logger.info(f"✅ Found {len(db_urls)} URLs in database with Airtable IDs")
+        logger.info(f"   • Base URLs (without ?check=b): {len(base_url_sessions)}")
+        logger.info(f"   • CMS variant URLs (with ?check=b): {len(cms_variant_urls)}")
         
-        # Update sessions for matching URLs
+        # Update sessions for matching URLs from BigQuery
         for (url, _) in db_urls:
-            normalized_url = url.lower().strip().replace('https://', 'http://').rstrip('/')
-            if normalized_url.startswith('http://forbes.com'):
-                normalized_url = normalized_url.replace('http://forbes.com', 'http://www.forbes.com')
+            processed_count += 1
+            normalized_url = url_to_normalized[url]
             
             if normalized_url in url_sessions:
                 matched_in_bigquery += 1
@@ -116,11 +134,47 @@ def sync_sessions(use_cache: bool = False):
                     """), {"sessions": sessions_val, "url": url})
                     updated_count += 1
                     changed_count += 1
+                    
+                    # Update base_url_sessions lookup if this is a base URL
+                    if '?check=b' not in url.lower():
+                        base_url_sessions[normalized_url] = sessions_val
                 else:
                     unchanged_count += 1
+            
+            # Log progress every 500 URLs processed (not every update)
+            if processed_count % 500 == 0:
+                logger.info(f"   Progress: {processed_count}/{len(db_urls)} URLs processed, {updated_count} updated...")
+        
+        # Copy sessions from base URLs to CMS variant URLs
+        # For each CMS variant URL, find its base URL (normalized, without ?check=b) and copy sessions
+        copied_to_cms_count = 0
+        for cms_url, cms_normalized in cms_variant_urls:
+            # The normalized URL is already the base URL (query params stripped)
+            # So cms_normalized is the same as the base URL's normalized form
+            base_normalized = cms_normalized  # They're the same after normalization
+            
+            # If base URL has sessions in BigQuery, copy to CMS variant
+            if base_normalized in url_sessions:
+                base_sessions = url_sessions[base_normalized]
+                # Get current CMS variant sessions (need to check original URL's normalized form)
+                # Since normalization strips query params, we need to check the original URL's current sessions
+                current_cms_sessions = session.execute(sa.text("""
+                    SELECT sessions FROM pages_sem_inventory WHERE url = :url
+                """), {"url": cms_url}).scalar()
                 
-                if updated_count % 100 == 0:
-                    logger.info(f"   Progress: {updated_count} URLs updated...")
+                # Only update if CMS variant doesn't have sessions or has different value
+                if current_cms_sessions != base_sessions:
+                    session.execute(sa.text("""
+                        UPDATE pages_sem_inventory 
+                        SET sessions = :sessions 
+                        WHERE url = :url
+                    """), {"sessions": base_sessions, "url": cms_url})
+                    copied_to_cms_count += 1
+                    updated_count += 1
+                    changed_count += 1
+        
+        if copied_to_cms_count > 0:
+            logger.info(f"✅ Copied sessions from base URLs to {copied_to_cms_count} CMS variant URLs")
         
         session.commit()
 

@@ -23,8 +23,16 @@ interface DailyMetricsResponse {
   task_runs: TaskRun[];
   inventory: {
     new_pages: number;
+    new_pages_normal?: number;
+    new_pages_cms_variant?: number;
+    cms_variant_records?: number;
     crawler_updated: number;
+    crawler_updated_normal?: number;
+    crawler_updated_cms_variant?: number;
     catalogued_today: number;
+    catalogued_from_airtable?: number;
+    catalogued_from_crawler?: number;
+    catalogued_from_backlog?: number;
     status_breakdown: { "200": number; "3xx": number; "404": number };
     airtable_has_null_sessions: number;
   };
@@ -87,6 +95,18 @@ export default function DailyTasksDashboard() {
       // Custom label overrides
       if (key === "unique_urls") return "Unique Urls (BQ)";
       if (key === "database_urls") return "Database Urls (airtable linked)";
+      if (key === "new_urls_normal") return "New URLs (Normal)";
+      if (key === "new_urls_cms_variant") return "New URLs (CMS Variant)";
+      if (key === "cms_variant_records") return "CMS Variant Records";
+      if (key === "marked_normal") return "Marked for Recatalogue (Normal)";
+      if (key === "marked_cms_variant") return "Marked for Recatalogue (CMS Variant)";
+      if (key === "found_in_db_normal") return "Found in DB (Normal)";
+      if (key === "found_in_db_cms_variant") return "Found in DB (CMS Variant)";
+      if (key === "not_found_in_db_normal") return "Not Found in DB (Normal)";
+      if (key === "not_found_in_db_cms_variant") return "Not Found in DB (CMS Variant)";
+      if (key === "from_airtable") return "Marked for Catalogue (from Airtable)";
+      if (key === "from_crawler") return "Marked for Catalogue (from Crawler)";
+      if (key === "from_backlog") return "Marked for Catalogue (from Backlog)";
       return formatLabel(key);
     };
 
@@ -282,9 +302,72 @@ export default function DailyTasksDashboard() {
 
       <Card loading={loading} title="Inventory" bordered>
         <Row gutter={[16, 16]}>
-          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="New Pages (from Airtable)" value={data?.inventory.new_pages || 0} /></Col>
-          <Col xs={12} sm={8} md={6} lg={5}><Statistic title="Updated Pages (from Crawler)" value={data?.inventory.crawler_updated || 0} /></Col>
-          <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Catalogued Today" value={data?.inventory.catalogued_today || 0} /></Col>
+          <Col xs={12} sm={8} md={6} lg={4}>
+            <Statistic 
+              title="New Pages (from Airtable)" 
+              value={data?.inventory.new_pages || 0}
+              suffix={
+                (data?.inventory.new_pages_normal !== undefined || data?.inventory.new_pages_cms_variant !== undefined) ? (
+                  <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
+                    {data?.inventory.new_pages_normal !== undefined && (
+                      <div>Normal: {data.inventory.new_pages_normal}</div>
+                    )}
+                    {data?.inventory.new_pages_cms_variant !== undefined && (
+                      <div>CMS Variant: {data.inventory.new_pages_cms_variant}</div>
+                    )}
+                  </div>
+                ) : null
+              }
+            />
+          </Col>
+          <Col xs={12} sm={8} md={6} lg={5}>
+            <Statistic 
+              title="Updated Pages (from Crawler)" 
+              value={data?.inventory.crawler_updated || 0}
+              suffix={
+                (data?.inventory.crawler_updated_normal !== undefined || data?.inventory.crawler_updated_cms_variant !== undefined) ? (
+                  <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
+                    {data?.inventory.crawler_updated_normal !== undefined && (
+                      <div>Normal: {data.inventory.crawler_updated_normal}</div>
+                    )}
+                    {data?.inventory.crawler_updated_cms_variant !== undefined && (
+                      <div>CMS Variant: {data.inventory.crawler_updated_cms_variant}</div>
+                    )}
+                  </div>
+                ) : null
+              }
+            />
+          </Col>
+          {data?.inventory.cms_variant_records !== undefined && data.inventory.cms_variant_records > 0 && (
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic 
+                title="CMS Variant Records" 
+                value={data.inventory.cms_variant_records}
+                valueStyle={{ color: "#1890ff" }}
+              />
+            </Col>
+          )}
+          <Col xs={12} sm={8} md={6} lg={4}>
+            <Statistic 
+              title="Catalogued Today" 
+              value={data?.inventory.catalogued_today || 0}
+              suffix={
+                (data?.inventory.catalogued_from_airtable !== undefined || data?.inventory.catalogued_from_crawler !== undefined || data?.inventory.catalogued_from_backlog !== undefined) ? (
+                  <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
+                    {data?.inventory.catalogued_from_airtable !== undefined && data.inventory.catalogued_from_airtable > 0 && (
+                      <div>From Airtable: {data.inventory.catalogued_from_airtable}</div>
+                    )}
+                    {data?.inventory.catalogued_from_crawler !== undefined && data.inventory.catalogued_from_crawler > 0 && (
+                      <div>From Crawler: {data.inventory.catalogued_from_crawler}</div>
+                    )}
+                    {data?.inventory.catalogued_from_backlog !== undefined && data.inventory.catalogued_from_backlog > 0 && (
+                      <div>From Backlog: {data.inventory.catalogued_from_backlog}</div>
+                    )}
+                  </div>
+                ) : null
+              }
+            />
+          </Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 200" value={data?.inventory.status_breakdown["200"] || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 3xx" value={data?.inventory.status_breakdown["3xx"] || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 404" value={data?.inventory.status_breakdown["404"] || 0} /></Col>
