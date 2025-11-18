@@ -73,8 +73,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
         # NOTE: "New Pages" only counts new URLs from Airtable, NOT crawler updates.
         # Crawler updates are tracked separately in the crawler task stats as "updated_urls"
         new_pages_from_airtable = 0
+        new_pages_normal = 0
+        new_pages_cms_variant = 0
+        cms_variant_records_count = 0
         has_airtable_run = False
         crawler_updated_count = 0
+        crawler_updated_normal = 0
+        crawler_updated_cms_variant = 0
         has_crawler_run = False
         
         def _parse_stats(stats_val):
@@ -98,6 +103,16 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 new_urls = stats.get("new_urls", 0)
                 if isinstance(new_urls, (int, float)):
                     new_pages_from_airtable += int(new_urls)
+                # Extract CMS variant breakdown
+                new_normal = stats.get("new_urls_normal", 0)
+                new_cms = stats.get("new_urls_cms_variant", 0)
+                cms_records = stats.get("cms_variant_records", 0)
+                if isinstance(new_normal, (int, float)):
+                    new_pages_normal += int(new_normal)
+                if isinstance(new_cms, (int, float)):
+                    new_pages_cms_variant += int(new_cms)
+                if isinstance(cms_records, (int, float)):
+                    cms_variant_records_count = max(cms_variant_records_count, int(cms_records))
             
             # Or from orchestrator (nested stats)
             elif run["task_name"] == "daily_tasks_orchestrator" and "airtable" in stats:
@@ -107,6 +122,16 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                     new_urls = airtable_stats.get("new_urls", 0)
                     if isinstance(new_urls, (int, float)):
                         new_pages_from_airtable += int(new_urls)
+                    # Extract CMS variant breakdown
+                    new_normal = airtable_stats.get("new_urls_normal", 0)
+                    new_cms = airtable_stats.get("new_urls_cms_variant", 0)
+                    cms_records = airtable_stats.get("cms_variant_records", 0)
+                    if isinstance(new_normal, (int, float)):
+                        new_pages_normal += int(new_normal)
+                    if isinstance(new_cms, (int, float)):
+                        new_pages_cms_variant += int(new_cms)
+                    if isinstance(cms_records, (int, float)):
+                        cms_variant_records_count = max(cms_variant_records_count, int(cms_records))
             
             # Crawler updates - check direct check_updated_urls task
             if run["task_name"] == "check_updated_urls":
@@ -114,6 +139,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 marked = stats.get("marked_for_recatalogue", 0)
                 if isinstance(marked, (int, float)):
                     crawler_updated_count += int(marked)
+                # Extract CMS variant breakdown
+                marked_normal = stats.get("marked_normal", 0)
+                marked_cms = stats.get("marked_cms_variant", 0)
+                if isinstance(marked_normal, (int, float)):
+                    crawler_updated_normal += int(marked_normal)
+                if isinstance(marked_cms, (int, float)):
+                    crawler_updated_cms_variant += int(marked_cms)
             
             # Or from orchestrator (nested stats)
             elif run["task_name"] == "daily_tasks_orchestrator" and "crawler" in stats:
@@ -123,6 +155,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                     marked = crawler_stats.get("marked_for_recatalogue", 0)
                     if isinstance(marked, (int, float)):
                         crawler_updated_count += int(marked)
+                    # Extract CMS variant breakdown
+                    marked_normal = crawler_stats.get("marked_normal", 0)
+                    marked_cms = crawler_stats.get("marked_cms_variant", 0)
+                    if isinstance(marked_normal, (int, float)):
+                        crawler_updated_normal += int(marked_normal)
+                    if isinstance(marked_cms, (int, float)):
+                        crawler_updated_cms_variant += int(marked_cms)
 
         # Inventory deltas
         inv_counts = session.execute(
@@ -144,10 +183,53 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
         # Use Airtable stats for "New Pages" if any Airtable sync run exists, otherwise fall back to DB count
         new_pages = new_pages_from_airtable if has_airtable_run else (inv_counts[0] or 0)
 
+        # Extract cataloguer stats (from llm_cataloguing task or orchestrator)
+        catalogued_from_airtable = 0
+        catalogued_from_crawler = 0
+        catalogued_from_backlog = 0
+        for run in task_runs:
+            if not run.get("stats"):
+                continue
+            stats = _parse_stats(run["stats"])
+            
+            # Direct llm_cataloguing task
+            if run["task_name"] == "llm_cataloguing":
+                from_airtable = stats.get("from_airtable", 0)
+                from_crawler = stats.get("from_crawler", 0)
+                from_backlog = stats.get("from_backlog", 0)
+                if isinstance(from_airtable, (int, float)):
+                    catalogued_from_airtable += int(from_airtable)
+                if isinstance(from_crawler, (int, float)):
+                    catalogued_from_crawler += int(from_crawler)
+                if isinstance(from_backlog, (int, float)):
+                    catalogued_from_backlog += int(from_backlog)
+            
+            # Or from orchestrator (nested stats)
+            elif run["task_name"] == "daily_tasks_orchestrator" and "cataloguer" in stats:
+                cataloguer_stats = stats["cataloguer"]
+                if isinstance(cataloguer_stats, dict):
+                    from_airtable = cataloguer_stats.get("from_airtable", 0)
+                    from_crawler = cataloguer_stats.get("from_crawler", 0)
+                    from_backlog = cataloguer_stats.get("from_backlog", 0)
+                    if isinstance(from_airtable, (int, float)):
+                        catalogued_from_airtable += int(from_airtable)
+                    if isinstance(from_crawler, (int, float)):
+                        catalogued_from_crawler += int(from_crawler)
+                    if isinstance(from_backlog, (int, float)):
+                        catalogued_from_backlog += int(from_backlog)
+
         inventory = {
             "new_pages": new_pages,
+            "new_pages_normal": new_pages_normal,
+            "new_pages_cms_variant": new_pages_cms_variant,
+            "cms_variant_records": cms_variant_records_count,
             "crawler_updated": crawler_updated_count,
+            "crawler_updated_normal": crawler_updated_normal,
+            "crawler_updated_cms_variant": crawler_updated_cms_variant,
             "catalogued_today": inv_counts[1] or 0,
+            "catalogued_from_airtable": catalogued_from_airtable,
+            "catalogued_from_crawler": catalogued_from_crawler,
+            "catalogued_from_backlog": catalogued_from_backlog,
             "status_breakdown": {
                 "200": inv_counts[2] or 0,
                 "3xx": inv_counts[3] or 0,

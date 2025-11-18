@@ -16,6 +16,7 @@ backend_dir = os.path.join(os.path.dirname(__file__), '..', '..')
 sys.path.insert(0, os.path.abspath(backend_dir))
 
 from sqlalchemy import select
+import sqlalchemy as sa
 from app.models.db import get_session
 from app.models.tables import PageSEMInventory
 from app.ai.run_batch import main as run_batch_main
@@ -24,11 +25,11 @@ from app.services.task_logger import log_task_execution
 
 def get_uncatalogued_urls(limit: int = None) -> List[tuple]:
     """Get URLs that need cataloguing (catalogued=0 and status_code in 0, 200)
-    Returns list of (id, url) tuples"""
+    Returns list of (id, url, first_seen, airtable_id) tuples"""
     
     with get_session() as session:
         query = (
-            select(PageSEMInventory.id, PageSEMInventory.url)
+            select(PageSEMInventory.id, PageSEMInventory.url, PageSEMInventory.first_seen, PageSEMInventory.airtable_id)
             .where(PageSEMInventory.catalogued == 0)
             .where(PageSEMInventory.status_code.in_([0, 200]))
         )
@@ -60,23 +61,138 @@ async def process_uncatalogued(count: int = None, concurrency: int = 2, enable_l
 
 async def _process_uncatalogued_inner(count: int, concurrency: int, task_log=None):
     """Inner function that does the actual processing"""
+    from datetime import date
+    
     records = get_uncatalogued_urls(limit=count)
     
     if not records:
         print("No uncatalogued URLs found!")
-        stats = {"total_urls": 0, "processed": 0, "skipped": 0, "failed": 0}
+        stats = {"total_urls": 0, "processed": 0, "skipped": 0, "failed": 0, "from_airtable": 0, "from_crawler": 0, "from_backlog": 0}
         if task_log:
             task_log.update_stats(stats)
         return stats
+    
+    # Categorize URLs by source
+    # We need to distinguish between:
+    # 1. URLs from Airtable (new URLs added in THIS run by Airtable sync)
+    # 2. URLs from crawler (marked for recataloguing today by crawler check)
+    # 3. URLs from backlog (first_seen < today OR first_seen=today but added in previous run)
+    #
+    # The challenge: URLs added in a previous run today will also have first_seen=today.
+    # We can't reliably distinguish "added in THIS run" vs "added in previous run today" from the database alone.
+    #
+    # Solution: Be conservative - only count as "from Airtable" if:
+    # - first_seen=today AND no other records exist (truly new)
+    # - AND it has an airtable_id (was added by Airtable sync, not crawler)
+    #
+    # Everything else with first_seen=today that doesn't meet the above → treat as backlog
+    # (since we can't prove it was added in THIS run)
+    
+    today = date.today()
+    from_airtable = 0  # New URLs added in THIS run by Airtable sync
+    from_crawler = 0   # URLs marked for recataloguing today by crawler check
+    from_backlog = 0   # URLs from before today or from previous runs today
+    
+    # Build lookups to identify URLs with existing records
+    existing_catalogued_urls = set()  # URLs with catalogued records (definitely from crawler if first_seen=today)
+    urls_with_earlier_records = set()  # URLs with records having earlier first_seen (backlog)
+    url_uncatalogued_counts = {}  # Count of uncatalogued records per URL
+    
+    if records:
+        with get_session() as session:
+            urls_list = [url for _, url, _, _ in records]
+            current_record_ids = {record_id for record_id, _, _, _ in records}
+            
+            # Get all records for these URLs (will include current ones, but we'll filter)
+            all_records = session.execute(
+                select(PageSEMInventory.id, PageSEMInventory.url, PageSEMInventory.catalogued, PageSEMInventory.first_seen)
+                .where(PageSEMInventory.url.in_(urls_list))
+            ).fetchall()
+            
+            # Process records to build lookups
+            for rec_id, url, catalogued, first_seen_val in all_records:
+                # Skip the current records we're processing
+                if rec_id in current_record_ids:
+                    continue
+                
+                # Track catalogued records
+                if catalogued == 1:
+                    existing_catalogued_urls.add(url)
+                
+                # Track if there's a record with earlier first_seen
+                # Handle both date objects and string dates from database
+                if first_seen_val:
+                    if isinstance(first_seen_val, str):
+                        # Convert string to date if needed
+                        from datetime import datetime
+                        try:
+                            first_seen_date = datetime.strptime(first_seen_val, '%Y-%m-%d').date()
+                        except (ValueError, TypeError):
+                            first_seen_date = None
+                    else:
+                        first_seen_date = first_seen_val
+                    
+                    if first_seen_date and first_seen_date < today:
+                        urls_with_earlier_records.add(url)
+                
+                # Count uncatalogued records per URL (excluding current ones)
+                if catalogued == 0:
+                    url_uncatalogued_counts[url] = url_uncatalogued_counts.get(url, 0) + 1
+    
+    for record_id, url, first_seen, airtable_id in records:
+        # Handle first_seen - it might be a date object or string depending on database
+        first_seen_date = None
+        if first_seen:
+            if isinstance(first_seen, str):
+                # Convert string to date if needed
+                from datetime import datetime
+                try:
+                    first_seen_date = datetime.strptime(first_seen, '%Y-%m-%d').date()
+                except (ValueError, TypeError):
+                    first_seen_date = None
+            else:
+                first_seen_date = first_seen
         
+        if first_seen_date and first_seen_date == today:
+            # URL was added/marked today
+            # Check if there are other records for this URL
+            if url in existing_catalogued_urls:
+                # Has existing catalogued record → definitely from crawler (marked for recatalogue)
+                from_crawler += 1
+            elif url in urls_with_earlier_records:
+                # Has records with earlier first_seen → from backlog
+                from_backlog += 1
+            elif url_uncatalogued_counts.get(url, 0) > 0:
+                # Has other uncatalogued records (from previous runs today) → backlog
+                from_backlog += 1
+            elif airtable_id:
+                # Truly new URL with no other records AND has airtable_id → from Airtable (this run)
+                # Note: This is still an approximation - we can't be 100% sure it was added in THIS run
+                # But if it has airtable_id and no other records, it's likely from this run
+                from_airtable += 1
+            else:
+                # first_seen=today but no airtable_id and no other records → treat as backlog to be safe
+                # (could be from a previous run or edge case)
+                from_backlog += 1
+        else:
+            # first_seen < today → definitely from backlog
+            from_backlog += 1
+    
     print(f"Found {len(records)} uncatalogued URLs to process")
-    print(f"  (This includes new URLs from Airtable + updated URLs from crawler + previous backlog)")
+    print(f"  • From Airtable (new today): {from_airtable}")
+    print(f"  • From crawler (marked today): {from_crawler}")
+    print(f"  • From backlog (previous): {from_backlog}")
     if task_log:
-        task_log.update_stats({"total_urls": len(records)})
+        task_log.update_stats({
+            "total_urls": len(records), 
+            "from_airtable": from_airtable, 
+            "from_crawler": from_crawler,
+            "from_backlog": from_backlog
+        })
     
     # Create a temporary file with the record IDs and URLs (format: id|url)
     with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
-        for record_id, url in records:
+        for record_id, url, _, _ in records:
             f.write(f"{record_id}|{url}\n")
         temp_file = Path(f.name)
     
@@ -96,6 +212,9 @@ async def _process_uncatalogued_inner(count: int, concurrency: int, task_log=Non
         # Count results
         stats = {
             "total_urls": len(records),
+            "from_airtable": from_airtable,
+            "from_crawler": from_crawler,
+            "from_backlog": from_backlog,
             "concurrency": concurrency,
             "output_file": str(out_file)
         }
