@@ -1,8 +1,16 @@
 import hashlib
 import re
-from urllib.parse import urlparse, urlunparse, parse_qsl
+from urllib.parse import urlparse, urlunparse, parse_qs
 
 def normalize_url(url: str) -> str:
+    """
+    Normalize URL for comparison and processing.
+    Preserves ?check=b query parameter (for CMS variants) but strips all other query parameters.
+    This is critical for CMS variant URLs to maintain their identity throughout the pipeline.
+    """
+    if not url:
+        return ""
+    
     parsed = urlparse(url)
     # Lowercase scheme and netloc
     scheme = parsed.scheme.lower() or "https"
@@ -11,8 +19,17 @@ def normalize_url(url: str) -> str:
     # Remove trailing slash except root
     if path.endswith("/") and len(path) > 1:
         path = path[:-1]
-    # Strip ALL query parameters - we don't care about any of them
-    return urlunparse((scheme, netloc, path, "", "", ""))
+    
+    # Preserve ?check=b query parameter (for CMS variants) but strip all others
+    query_params = parse_qs(parsed.query)
+    has_check_b = 'check' in query_params and query_params['check'] == ['b']
+    
+    if has_check_b:
+        new_query = 'check=b'
+    else:
+        new_query = ''
+    
+    return urlunparse((scheme, netloc, path, "", new_query, ""))
 
 
 def page_id_from_canonical(canonical_url: str) -> str:
