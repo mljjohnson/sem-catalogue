@@ -43,18 +43,6 @@ async def track_dashboard_view(
         user_email = user_info.get("email")
         user_name = user_info.get("name")
         
-        # Get client IP address
-        ip_address = None
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            ip_address = forwarded_for.split(",")[0].strip()
-        else:
-            real_ip = request.headers.get("X-Real-IP")
-            if real_ip:
-                ip_address = real_ip.strip()
-            elif request.client:
-                ip_address = request.client.host
-        
         # Get user agent
         user_agent = request.headers.get("User-Agent")
         
@@ -64,7 +52,6 @@ async def track_dashboard_view(
                 page_id="dashboard",  # Special identifier for dashboard
                 user_email=user_email,
                 user_name=user_name,
-                ip_address=ip_address,
                 user_agent=user_agent
             )
             session.add(dashboard_view)
