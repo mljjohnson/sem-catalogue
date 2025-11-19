@@ -29,8 +29,8 @@ def _create_s3_client():
     if env.is_development or env.is_local:
         logger.info("[S3] Local/Development mode detected. Using explicit AWS credentials from env if available.")
         if settings.aws_access_key_id and settings.aws_secret_access_key:
-            key_display = settings.aws_access_key_id[:4] + "***" + settings.aws_access_key_id[-2:] if len(settings.aws_access_key_id) > 6 else "***"
-            logger.debug(f"[S3] Using AWS_ACCESS_KEY_ID={key_display}, token_set={bool(settings.aws_session_token)}")
+            # Only log that credentials are set, never the actual values
+            logger.debug(f"[S3] Using AWS_ACCESS_KEY_ID (set), AWS_SECRET_ACCESS_KEY (set), token_set={bool(settings.aws_session_token)}")
             kwargs["aws_access_key_id"] = settings.aws_access_key_id
             kwargs["aws_secret_access_key"] = settings.aws_secret_access_key
             if settings.aws_session_token:

@@ -185,17 +185,17 @@ async def test_full_integration(url: str):
 
 
 def print_configuration():
-    """Print current configuration."""
+    """Print current configuration (only keys, never values for security)."""
     print("\n" + "="*80)
     print("CONFIGURATION")
     print("="*80)
     
-    print(f"AWS_REGION: {settings.aws_region}")
-    print(f"AWS_S3_ENDPOINT_URL: {settings.aws_s3_endpoint_url or 'Not set (using default)'}")
+    print(f"AWS_REGION: {'Set' if settings.aws_region else 'Not set'}")
+    print(f"AWS_S3_ENDPOINT_URL: {'Set' if settings.aws_s3_endpoint_url else 'Not set (using default)'}")
     print(f"AWS_ACCESS_KEY_ID: {'Set' if settings.aws_access_key_id else 'Not set'}")
     print(f"AWS_SECRET_ACCESS_KEY: {'Set' if settings.aws_secret_access_key else 'Not set'}")
     print(f"AWS_SESSION_TOKEN: {'Set' if settings.aws_session_token else 'Not set'}")
-    print(f"S3_ARCHIVE_BUCKET: {settings.s3_archive_bucket or 'Not set'}")
+    print(f"S3_ARCHIVE_BUCKET: {'Set' if settings.s3_archive_bucket else 'Not set'}")
     print(f"SCRAPINGBEE_API_KEY: {'Set' if settings.scrapingbee_api_key else 'Not set'}")
     
     try:

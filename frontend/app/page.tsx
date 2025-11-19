@@ -86,6 +86,7 @@ type PagesResponse = {
 
 type Filters = {
   search?: string;
+  affiliate_search?: string;
   coupons?: boolean | null;
   promotions?: boolean | null;
   brands?: string[];
@@ -116,6 +117,7 @@ export default function HomePage() {
     const query = buildQuery(
       {
         search: filters.search || undefined,
+        affiliate_search: filters.affiliate_search || undefined,
         coupons: filters.coupons ?? undefined,
         promotions: filters.promotions ?? undefined,
         brands: filters.brands && filters.brands.length ? filters.brands : undefined,
@@ -140,6 +142,23 @@ export default function HomePage() {
   React.useEffect(() => {
     fetchPages();
   }, [fetchPages]);
+
+  // Track dashboard view
+  React.useEffect(() => {
+    const trackDashboardView = async () => {
+      try {
+        await axios.post(`${API_BASE}/track/dashboard`, {}, {
+          headers: {
+            'Authorization': typeof window !== 'undefined' ? localStorage.getItem('auth_token') || '' : ''
+          }
+        });
+      } catch (err) {
+        // Silently fail - tracking is non-critical
+        console.debug('Dashboard tracking failed:', err);
+      }
+    };
+    trackDashboardView();
+  }, []);
 
   // Load global facets so filters search across all rows, not just the current page
   React.useEffect(() => {
@@ -205,7 +224,7 @@ export default function HomePage() {
         let display = v;
         try {
           const u = new URL(v);
-          display = u.pathname || "/";
+          display = (u.pathname || "/") + (u.search || "");
         } catch {}
         
         const logoSrc = getLogoForUrl(v);
@@ -469,7 +488,7 @@ export default function HomePage() {
         },
       }}
     >
-      <div style={{ padding: "60px 24px 24px", maxWidth: 1280, margin: "0 auto" }}>
+      <div style={{ padding: "60px 24px 24px", maxWidth: 1600, margin: "0 auto" }}>
         <div className="hero">
           <div className="icon-container">
             <img src="/sem-catalogue/landing-icon.svg" alt="Landing icon" />
@@ -483,9 +502,9 @@ export default function HomePage() {
 
         {/* Filters */}
         <Card title="Advanced Filters" size="small" className="elevate fade-in" style={{ marginBottom: 12 }}>
-          {/* Row 1: URL + Status + Coupons + Promotions */}
+          {/* Row 1: URL + Affiliate Link + Status + Coupons + Promotions */}
           <Row gutter={[12, 12]} align="middle" style={{ marginBottom: 6 }}>
-            <Col flex="360px">
+            <Col flex="260px">
               <Input.Search
                 allowClear
                 placeholder="Filter by URL…"
@@ -493,10 +512,18 @@ export default function HomePage() {
                 enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
               />
             </Col>
-            <Col>
+            <Col flex="260px">
+              <Input.Search
+                allowClear
+                placeholder="Filter by Affiliate Link…"
+                onSearch={(v) => setFilters((f) => ({ ...f, affiliate_search: v || undefined, offset: 0 }))}
+                enterButton={<Button className="gradient-btn" icon={<LinkOutlined />} />}
+              />
+            </Col>
+            <Col flex="auto">
               <Segmented className="segmented-gradient" options={[{ label: "200 only", value: 200 }, { label: "All", value: null }]} value={filters.status as any} onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))} />
             </Col>
-            <Col>
+            <Col flex="auto">
               <Space align="center">
                 <Typography.Text type="secondary">Status:</Typography.Text>
                 <Segmented
@@ -507,7 +534,7 @@ export default function HomePage() {
                 />
               </Space>
             </Col>
-            <Col>
+            <Col flex="auto">
               <Space align="center">
                 <Typography.Text type="secondary">Coupons:</Typography.Text>
                 <Segmented
@@ -521,7 +548,7 @@ export default function HomePage() {
                 />
               </Space>
             </Col>
-            <Col>
+            <Col flex="auto">
               <Space align="center">
                 <Typography.Text type="secondary">Promotions:</Typography.Text>
                 <Segmented
