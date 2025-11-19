@@ -19,7 +19,6 @@ interface PageView {
   user_email: string | null;
   user_name: string | null;
   viewed_at: string | null;
-  ip_address: string | null;
 }
 
 interface AllPageViewsResponse {
@@ -171,20 +170,6 @@ export default function PageViewsTracking() {
       render: (v: string | null) =>
         v ? (
           <Typography.Text>{new Date(v).toLocaleString()}</Typography.Text>
-        ) : (
-          <Typography.Text type="secondary">-</Typography.Text>
-        ),
-    },
-    {
-      title: "IP Address",
-      dataIndex: "ip_address",
-      key: "ip_address",
-      width: 140,
-      render: (v: string | null) =>
-        v ? (
-          <Typography.Text code style={{ fontSize: 12 }}>
-            {v}
-          </Typography.Text>
         ) : (
           <Typography.Text type="secondary">-</Typography.Text>
         ),

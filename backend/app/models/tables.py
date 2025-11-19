@@ -77,7 +77,6 @@ class PageView(Base):
     user_email = Column(String(255), nullable=True)
     user_name = Column(String(255), nullable=True)
     viewed_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
-    ip_address = Column(String(45), nullable=True)  # IPv6 can be up to 45 chars
     user_agent = Column(Text, nullable=True)
 
 
