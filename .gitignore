@@ -56,3 +56,4 @@ backend/debug_*.py
 backend/export_*.py
 backend/delete_*.py
 backend/fix_*.py
+*.log

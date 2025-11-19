@@ -102,23 +102,34 @@ export default function PageViewsTracking() {
       dataIndex: "page_url",
       key: "page_url",
       width: 350,
-      render: (url: string, record: PageView) => (
-        <Space direction="vertical" size={0}>
-          <a
-            href={`/page/${record.page_id}`}
-            onClick={(e) => {
-              e.preventDefault();
-              router.push(`/page/${record.page_id}`);
-            }}
-            style={{ wordBreak: "break-all", whiteSpace: "normal" }}
-          >
-            {url || "Unknown"}
-          </a>
-          <Text type="secondary" style={{ fontSize: 11 }}>
-            ID: {record.page_id.substring(0, 16)}...
-          </Text>
-        </Space>
-      ),
+      render: (url: string, record: PageView) => {
+        const isDashboard = record.page_id === "dashboard";
+        const isSpecialPage = isDashboard;
+        
+        return (
+          <Space direction="vertical" size={0}>
+            {isSpecialPage ? (
+              <Text strong style={{ wordBreak: "break-all", whiteSpace: "normal" }}>
+                {url || "Unknown"}
+              </Text>
+            ) : (
+              <a
+                href={`/page/${record.page_id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  router.push(`/page/${record.page_id}`);
+                }}
+                style={{ wordBreak: "break-all", whiteSpace: "normal" }}
+              >
+                {url || "Unknown"}
+              </a>
+            )}
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              ID: {record.page_id}
+            </Text>
+          </Space>
+        );
+      },
     },
     {
       title: "User Name",
