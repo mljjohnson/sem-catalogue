@@ -281,10 +281,11 @@ def main():
     Main execution function.
     """
     try:
-        # Initialize BigQuery client with the new credentials
+        # Initialize BigQuery client - use environment variable for credentials
+        # GOOGLE_APPLICATION_CREDENTIALS should be set to path or JSON string
         bq = BigQueryPageViews(
-            project_id="fm-gold-layer",
-            credentials_path="fm-gold-layer-34786f9cc208.json"
+            project_id=os.getenv("GOOGLE_CLOUD_PROJECT", "fm-gold-layer"),
+            credentials_path=os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
         )
         
         # Run page views analysis

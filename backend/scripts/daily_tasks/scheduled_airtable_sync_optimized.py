@@ -182,6 +182,7 @@ def sync_airtable_data(use_cache=False):
     new_count = 0
     new_normal_count = 0
     new_cms_variant_count = 0
+    new_airtable_ids = []  # Track airtable_ids for page group sync
     if urls_to_add:
         print(f"\n➕ Adding {len(urls_to_add)} new URLs...")
         print(f"   📊 Breakdown: {len(new_normal_urls)} normal URLs, {len(new_cms_variant_urls)} CMS variant URLs")
@@ -224,6 +225,10 @@ def sync_airtable_data(use_cache=False):
                     else:
                         new_normal_count += 1
                     
+                    # Track airtable_id for page group sync
+                    if at_data.get("airtable_id"):
+                        new_airtable_ids.append(at_data["airtable_id"])
+                    
                     # Commit every 100 inserts
                     if (idx + 1) % 100 == 0:
                         session.commit()
@@ -234,6 +239,22 @@ def sync_airtable_data(use_cache=False):
             # Final commit
             session.commit()
             print(f"✅ Added {new_count} new URLs (normal: {new_normal_count}, CMS variant: {new_cms_variant_count})")
+    
+    # Sync page groups for newly added pages (incremental sync)
+    if new_count > 0 and new_airtable_ids:
+        print(f"\n📋 Syncing page groups for {len(new_airtable_ids)} new pages...")
+        try:
+            from app.services.page_groups import page_groups_service
+            if page_groups_service:
+                # Remove duplicates from airtable_ids list
+                unique_airtable_ids = list(set(new_airtable_ids))
+                pg_stats = page_groups_service.sync_page_groups_for_airtable_ids(unique_airtable_ids)
+                print(f"✅ Page groups synced: {pg_stats.get('links_created', 0)} links created for {pg_stats.get('groups_found', 0)} groups")
+            else:
+                print("⚠️  Page groups service not available (missing AIRTABLE_PAT or AIRTABLE_PG_TABLE_ID)")
+        except Exception as e:
+            logger.error(f"❌ Failed to sync page groups: {e}", exc_info=True)
+            print(f"⚠️  Page groups sync failed (non-critical): {e}")
     
     print(f"\n{'='*80}")
     print(f"✅ AIRTABLE SYNC COMPLETE")

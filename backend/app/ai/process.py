@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import time
 from urllib.parse import urlparse
 
@@ -16,6 +16,72 @@ from app.models.db import get_session
 import sqlalchemy as sa
 from app.models.tables import PageSEMInventory
 from app.services.pages import upsert_page, save_ai_extract
+
+
+def find_existing_page_by_url(session, url: str) -> Optional[PageSEMInventory]:
+    """
+    Find existing page record by URL with flexible matching.
+    Handles:
+    - Scheme differences (http vs https)
+    - Trailing slash differences
+    - URL format variations
+    - Preserves ?check=b distinction (CMS variants are separate URLs)
+    
+    This ensures that:
+    - New URLs with ?check=b from Airtable sync are found correctly
+    - URLs with ?check=b from crawler updates are found correctly
+    - Base URLs (without ?check=b) are matched correctly
+    - Existing unified_XXXXXX page_ids are preserved
+    
+    Returns the most recent matching record, or None if not found.
+    """
+    normalized_search_url = normalize_url(url)
+    
+    # Strategy 1: Exact normalized match
+    existing = session.execute(
+        sa.select(PageSEMInventory)
+        .where(PageSEMInventory.url == normalized_search_url)
+        .order_by(PageSEMInventory.last_seen.desc())
+    ).scalars().first()
+    
+    if existing:
+        return existing
+    
+    # Strategy 2: Try scheme variant (http ↔ https)
+    scheme_variant = url.replace('https://', 'http://') if url.startswith('https://') else url.replace('http://', 'https://')
+    existing = session.execute(
+        sa.select(PageSEMInventory)
+        .where(PageSEMInventory.url == normalize_url(scheme_variant))
+        .order_by(PageSEMInventory.last_seen.desc())
+    ).scalars().first()
+    
+    if existing:
+        return existing
+    
+    # Strategy 3: Search by path/query pattern and normalize in Python
+    # This handles cases where stored URL format differs but represents the same page
+    # IMPORTANT: This preserves ?check=b distinction - URLs with and without ?check=b
+    # are treated as different URLs (which is correct for CMS variants)
+    parsed = urlparse(url)
+    path_query = f"{parsed.path.rstrip('/')}{('?' + parsed.query) if parsed.query else ''}"
+    
+    # Search for URLs containing the same path/query
+    candidates = session.execute(
+        sa.select(PageSEMInventory)
+        .where(sa.or_(
+            PageSEMInventory.url.like(f'%{path_query}'),
+            PageSEMInventory.url.like(f'%{path_query.rstrip("/")}'),
+        ))
+        .order_by(PageSEMInventory.last_seen.desc())
+    ).scalars().all()
+    
+    # Find the first candidate that normalizes to the same value
+    # This ensures ?check=b variants are matched correctly (they normalize differently)
+    for candidate in candidates:
+        if normalize_url(candidate.url) == normalized_search_url:
+            return candidate
+    
+    return None
 
 
 async def process_url(url: str, skip_if_exists: bool = True, record_id: int = None) -> Dict[str, Any]:
@@ -88,9 +154,7 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
             canonical = resolved_url or norm_req
             # Look up existing page_id by URL first to avoid creating duplicates
             with get_session() as session:
-                existing = session.execute(
-                    sa.select(PageSEMInventory).where(PageSEMInventory.url == norm_req)
-                ).scalars().first()
+                existing = find_existing_page_by_url(session, norm_req)
                 page_id = existing.page_id if existing else page_id_from_canonical(canonical)
             _, template = extract_page_meta(html or "")
             with get_session() as session:
@@ -119,9 +183,7 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
         canonical = resolved_url or extract_canonical(html or "", url) or normalize_url(url)
         # Look up existing page_id by URL first to avoid creating duplicates
         with get_session() as session:
-            existing = session.execute(
-                sa.select(PageSEMInventory).where(PageSEMInventory.url == normalize_url(url))
-            ).scalars().first()
+            existing = find_existing_page_by_url(session, url)
             page_id = existing.page_id if existing else page_id_from_canonical(canonical)
             
         _, template = extract_page_meta(html or "")
@@ -185,10 +247,10 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
             canonical = normalize_url(url)
     
     # CRITICAL: Look up existing page_id by URL first to avoid creating duplicates
+    # This handles both base URLs and CMS variants (?check=b) correctly
+    # Uses flexible matching to find records regardless of URL format differences
     with get_session() as session:
-        existing = session.execute(
-            sa.select(PageSEMInventory).where(PageSEMInventory.url == normalize_url(url))
-        ).scalars().first()
+        existing = find_existing_page_by_url(session, url)
         page_id = existing.page_id if existing else page_id_from_canonical(canonical)
         
     primary_category, template = extract_page_meta(html or "")

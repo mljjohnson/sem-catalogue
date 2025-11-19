@@ -38,14 +38,10 @@ class EnvironmentHelper:
         logging.info("=== ENVIRONMENT DEBUG INFO ===")
         logging.info(f"ECS Container: {bool(os.getenv('ECS_CONTAINER_METADATA_URI'))}")
         logging.info(f"Environment: {os.getenv('ENVIRONMENT', 'NOT_SET')}")
-        logging.info(f"Available env vars: {list(os.environ.keys())}")
-
-        # Log all environment variables (masked for security)
-        for key, value in os.environ.items():
-            if any(secret_word in key.lower() for secret_word in ["key", "secret", "password", "token", "auth"]):
-                logging.info(f"{key}: {'*' * len(value)} (MASKED)")
-            else:
-                logging.info(f"{key}: {value}")
+        
+        # Only log environment variable keys, never values (security)
+        env_keys = sorted(os.environ.keys())
+        logging.info(f"Available env vars ({len(env_keys)}): {env_keys}")
         logging.info("=== END DEBUG INFO ===")
 
     def get(self, key: str, default: Optional[str] = None) -> Optional[str]:
