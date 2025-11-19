@@ -13,13 +13,15 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.models.db import get_session
-from app.models.tables import PageSEMInventory
+from app.models.tables import PageSEMInventory, PageView
 from sqlalchemy import select
 from app.api.routes_ai import router as ai_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
 from app.api.metrics import router as metrics_router
 from app.services.pages import query_pages
+from app.utils.user_auth import extract_user_info
+from fastapi import Request, Header, Depends
 
 router = APIRouter()
 
@@ -27,6 +29,54 @@ router = APIRouter()
 @router.get("/healthz")
 def health() -> dict:
     return {"status": "ok"}
+
+
+@router.post("/track/dashboard")
+async def track_dashboard_view(
+    request: Request,
+    authorization: str | None = Header(None),
+    user_info: dict = Depends(extract_user_info)
+):
+    """Track dashboard views for analytics."""
+    try:
+        # Get user info from the dependency
+        user_email = user_info.get("email")
+        user_name = user_info.get("name")
+        
+        # Get client IP address
+        ip_address = None
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        if forwarded_for:
+            ip_address = forwarded_for.split(",")[0].strip()
+        else:
+            real_ip = request.headers.get("X-Real-IP")
+            if real_ip:
+                ip_address = real_ip.strip()
+            elif request.client:
+                ip_address = request.client.host
+        
+        # Get user agent
+        user_agent = request.headers.get("User-Agent")
+        
+        # Create dashboard view record (using special page_id for dashboard)
+        with get_session() as session:
+            dashboard_view = PageView(
+                page_id="dashboard",  # Special identifier for dashboard
+                user_email=user_email,
+                user_name=user_name,
+                ip_address=ip_address,
+                user_agent=user_agent
+            )
+            session.add(dashboard_view)
+            session.commit()
+        
+        return {"status": "tracked"}
+    except Exception as e:
+        # Log error but don't fail the request if tracking fails
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Failed to track dashboard view: {e}")
+        return {"status": "error", "message": str(e)}
 
 # Mount AI routes
 router.include_router(ai_router)
@@ -47,6 +97,7 @@ def list_pages(
     status: Optional[int] = 200,
     publisher: Optional[str] = None,
     search: Optional[str] = None,
+    affiliate_search: Optional[str] = None,
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     limit: int = 50,
@@ -66,6 +117,7 @@ def list_pages(
             status=status,
             publisher=publisher,
             search=search,
+            affiliate_search=affiliate_search,
             page_status=page_status,
             page_groups=page_groups,
             limit=limit,
@@ -239,9 +291,9 @@ async def aws_diag():
 
     return {
         "env": {
-            "AWS_REGION": os.getenv("AWS_REGION"),
-            "AWS_DEFAULT_REGION": os.getenv("AWS_DEFAULT_REGION"),
-            "AWS_PROFILE": os.getenv("AWS_PROFILE"),
+            "AWS_REGION": "set" if os.getenv("AWS_REGION") else "unset",
+            "AWS_DEFAULT_REGION": "set" if os.getenv("AWS_DEFAULT_REGION") else "unset",
+            "AWS_PROFILE": "set" if os.getenv("AWS_PROFILE") else "unset",
             "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "set" if rel else "unset",
             "AWS_CONTAINER_CREDENTIALS_FULL_URI": "set" if full else "unset",
             "AWS_ACCESS_KEY_ID": "set" if os.getenv("AWS_ACCESS_KEY_ID") else "unset",

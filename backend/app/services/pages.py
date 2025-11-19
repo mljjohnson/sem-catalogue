@@ -100,8 +100,17 @@ def upsert_page(
         
         if existing:
             # UPDATE the specific record
+            # Preserve Airtable fields if not provided (don't overwrite with None)
+            # Category/vertical are set by Airtable sync, so preserve them if not explicitly provided
             for key, val in update_cols.items():
-                setattr(existing, key, val)
+                # Only update Airtable-managed fields if they're explicitly provided (not None)
+                if key in ["airtable_id", "channel", "team", "brand", "page_status", "primary_category", "vertical"]:
+                    if val is not None:
+                        setattr(existing, key, val)
+                    # else: keep existing value (don't overwrite Airtable data with None)
+                else:
+                    # Always update non-Airtable fields
+                    setattr(existing, key, val)
         else:
             # Record not found - this shouldn't happen but insert anyway
             new_record = PageSEMInventory(**values)
@@ -117,7 +126,12 @@ def upsert_page(
         
         if existing:
             # UPDATE the existing uncatalogued record
+            # Preserve Airtable fields (category/vertical) if not provided
             for key, val in update_cols.items():
+                # Preserve category/vertical if not explicitly provided (Airtable owns these)
+                if key in ["primary_category", "vertical"] and val is None:
+                    # Keep existing value, don't overwrite with None
+                    continue
                 setattr(existing, key, val)
         else:
             # No uncatalogued record found - check if ANY record exists for this page_id
@@ -129,6 +143,22 @@ def upsert_page(
             
             if any_existing:
                 # Record exists but is already catalogued - INSERT new version
+                # Preserve Airtable-managed fields from existing record if not explicitly provided
+                # This ensures category/vertical and other Airtable data is not lost when creating new versions
+                if primary_category is None and any_existing.primary_category:
+                    values["primary_category"] = any_existing.primary_category
+                if vertical is None and any_existing.vertical:
+                    values["vertical"] = any_existing.vertical
+                if airtable_id is None and any_existing.airtable_id:
+                    values["airtable_id"] = any_existing.airtable_id
+                if channel is None and any_existing.channel:
+                    values["channel"] = any_existing.channel
+                if team is None and any_existing.team:
+                    values["team"] = any_existing.team
+                if brand is None and any_existing.brand:
+                    values["brand"] = any_existing.brand
+                if page_status is None and any_existing.page_status:
+                    values["page_status"] = any_existing.page_status
                 new_record = PageSEMInventory(**values)
                 session.add(new_record)
             else:
@@ -150,6 +180,7 @@ def query_pages(
     status: Optional[int] = None,
     publisher: Optional[str] = None,
     search: Optional[str] = None,
+    affiliate_search: Optional[str] = None,  # New: separate search for affiliate links
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = None,  # New: filter by page groups
     limit: int = 50,
@@ -280,38 +311,37 @@ def query_pages(
         for v in variants:
             like = f"%{v}%"
             like_clauses.append(PageSEMInventory.url.like(like))  # type: ignore
-            like_clauses.append(PageSEMInventory.canonical_url.like(like))  # type: ignore
+            # Note: Only searching url column, not canonical_url
         
-        # Also search affiliate links in page_ai_extracts
-        # Join with latest AI extracts to search affiliate links
-        latest_extract_subq = (
-            select(
-                PageAIExtract.page_id,
-                func.max(PageAIExtract.id).label('max_id')
+        # URL search only (affiliate links handled separately)
+        if like_clauses:
+            q = q.where(or_(*like_clauses))
+    
+    # Separate affiliate link search
+    if affiliate_search:
+        s = (affiliate_search or "").strip()
+        if s:
+            # Join with latest AI extracts to search affiliate links
+            latest_extract_subq = (
+                select(
+                    PageAIExtract.page_id,
+                    func.max(PageAIExtract.id).label('max_id')
+                )
+                .group_by(PageAIExtract.page_id)
+                .subquery()
             )
-            .group_by(PageAIExtract.page_id)
-            .subquery()
-        )
-        
-        # Create a subquery to find page_ids that have matching affiliate links
-        # Use text-based search on JSON for partial matching (works for both MySQL and SQLite)
-        affiliate_search_conditions = []
-        for v in variants:
-            search_pattern = f"%{v}%"
+            
+            # Create a subquery to find page_ids that have matching affiliate links
+            # Use text-based search on JSON for partial matching (works for both MySQL and SQLite)
+            search_pattern = f"%{s}%"
             if dialect == "sqlite":
                 # SQLite: cast JSON to text and search
-                affiliate_search_conditions.append(
-                    sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
-                )
+                affiliate_condition = sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
             else:
                 # MySQL: cast JSON column to CHAR and search for the pattern
                 # This will search in all affiliate_link fields in listings and other_promotions
-                affiliate_search_conditions.append(
-                    sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
-                )
-        
-        affiliate_search_subq = None
-        if affiliate_search_conditions:
+                affiliate_condition = sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
+            
             affiliate_search_subq = (
                 select(PageAIExtract.page_id)
                 .join(
@@ -321,20 +351,12 @@ def query_pages(
                         PageAIExtract.id == latest_extract_subq.c.max_id
                     )
                 )
-                .where(or_(*affiliate_search_conditions))
+                .where(affiliate_condition)
                 .distinct()
             )
-        
-        # Combine URL search with affiliate link search
-        url_search_condition = or_(*like_clauses) if like_clauses else None
-        affiliate_search_condition = PageSEMInventory.page_id.in_(affiliate_search_subq) if affiliate_search_subq is not None else None
-        
-        if url_search_condition is not None and affiliate_search_condition is not None:
-            q = q.where(or_(url_search_condition, affiliate_search_condition))
-        elif url_search_condition is not None:
-            q = q.where(url_search_condition)
-        elif affiliate_search_condition is not None:
-            q = q.where(affiliate_search_condition)
+            
+            # Filter by page_ids that have matching affiliate links
+            q = q.where(PageSEMInventory.page_id.in_(affiliate_search_subq))
     
     # Filter by page groups (if specified)
     if page_groups:

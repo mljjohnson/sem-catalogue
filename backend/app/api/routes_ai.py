@@ -240,12 +240,24 @@ async def get_all_page_views(
         # Get page URLs for each view
         page_ids = list(set([view.page_id for view in views]))
         page_urls = {}
-        if page_ids:
+        
+        # Handle special page_ids (like "dashboard")
+        special_page_ids = {"dashboard": "Dashboard (Main Page)"}
+        
+        # Filter out special page_ids from database lookup
+        real_page_ids = [pid for pid in page_ids if pid not in special_page_ids]
+        
+        if real_page_ids:
             pages_result = session.execute(
                 select(PageSEMInventory.page_id, PageSEMInventory.url)
-                .where(PageSEMInventory.page_id.in_(page_ids))
+                .where(PageSEMInventory.page_id.in_(real_page_ids))
             ).all()
             page_urls = {row[0]: row[1] for row in pages_result}
+        
+        # Add special page URLs
+        for special_id, special_url in special_page_ids.items():
+            if special_id in page_ids:
+                page_urls[special_id] = special_url
         
         return {
             "views": [
