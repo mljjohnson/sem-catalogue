@@ -469,7 +469,11 @@ export default function HomePage() {
         primary_category: filters.primary_category || undefined,
         vertical: filters.vertical || undefined,
         template_type: filters.template_type || undefined,
+        publisher: filters.publisher || undefined,
         status: typeof filters.status === "number" ? filters.status : undefined,
+        affiliate_search: filters.affiliate_search || undefined,
+        page_status: filters.page_status === undefined ? "all" : filters.page_status,
+        page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         sort: filters.sort || "last_seen:desc",
       }
     );
