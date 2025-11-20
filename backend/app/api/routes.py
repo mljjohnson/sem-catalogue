@@ -117,26 +117,36 @@ def list_pages(
 @router.get("/pages/export.csv")
 def export_pages_csv(
     coupons: Optional[bool] = None,
+    promotions: Optional[bool] = None,
     brands: Optional[List[str]] = Query(default=None),
     products: Optional[List[str]] = Query(default=None),
     primary_category: Optional[str] = None,
     vertical: Optional[str] = None,
     template_type: Optional[str] = None,
     status: Optional[int] = 200,
+    publisher: Optional[str] = None,
     search: Optional[str] = None,
+    affiliate_search: Optional[str] = None,
+    page_status: Optional[str] = None,
+    page_groups: Optional[List[str]] = Query(default=None),
     sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
         items, _ = query_pages(
             session,
             coupons=coupons,
+            promotions=promotions,
             brands=brands,
             products=products,
             primary_category=primary_category,
             vertical=vertical,
             template_type=template_type,
             status=status,
+            publisher=publisher,
             search=search,
+            affiliate_search=affiliate_search,
+            page_status=page_status,
+            page_groups=page_groups,
             limit=100000,
             offset=0,
             sort=sort,
@@ -160,21 +170,50 @@ def export_pages_csv(
     )
     writer.writeheader()
     for it in items:
-        writer.writerow(
-            {
-                "url": it.get("url"),
-                "canonical_url": it.get("canonical_url"),
-                "primary_category": it.get("primary_category"),
-                "vertical": it.get("vertical"),
-                "has_coupons": it.get("has_coupons"),
-                "brand_list": ",".join(it.get("brand_list", [])),
-                "brand_positions": it.get("brand_positions"),
-                "product_list": ",".join(it.get("product_list", [])),
-                "product_positions": it.get("product_positions"),
-                "status_code": it.get("status_code"),
-                "sessions": it.get("sessions"),
-            }
-        )
+        try:
+            # Ensure brand_list and product_list are lists (handle None)
+            brand_list = it.get("brand_list", []) or []
+            product_list = it.get("product_list", []) or []
+            
+            writer.writerow(
+                {
+                    "url": it.get("url") or "",
+                    "canonical_url": it.get("canonical_url") or "",
+                    "primary_category": it.get("primary_category") or "",
+                    "vertical": it.get("vertical") or "",
+                    "has_coupons": it.get("has_coupons") or 0,
+                    "brand_list": ",".join(str(b) for b in brand_list),
+                    "brand_positions": it.get("brand_positions") or "",
+                    "product_list": ",".join(str(p) for p in product_list),
+                    "product_positions": it.get("product_positions") or "",
+                    "status_code": it.get("status_code") or 0,
+                    "sessions": it.get("sessions") or 0,
+                }
+            )
+        except Exception as e:
+            # Log error but continue with other rows
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"Failed to write CSV row for URL {it.get('url', 'unknown')}: {e}")
+            # Still try to write a row with basic info
+            try:
+                writer.writerow(
+                    {
+                        "url": it.get("url") or "",
+                        "canonical_url": it.get("canonical_url") or "",
+                        "primary_category": it.get("primary_category") or "",
+                        "vertical": it.get("vertical") or "",
+                        "has_coupons": "",
+                        "brand_list": "",
+                        "brand_positions": "",
+                        "product_list": "",
+                        "product_positions": "",
+                        "status_code": it.get("status_code") or 0,
+                        "sessions": it.get("sessions") or 0,
+                    }
+                )
+            except Exception:
+                pass  # Skip this row entirely if even basic write fails
     buf.seek(0)
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=pages.csv"})
 
