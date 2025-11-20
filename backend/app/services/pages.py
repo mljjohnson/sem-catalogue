@@ -11,6 +11,11 @@ from sqlalchemy.orm import Session
 
 from app.models.tables import PageSEMInventory, PageAIExtract
 from datetime import datetime
+from app.utils.affiliate_normalize import (
+    normalize_affiliate_link_for_search,
+    normalize_db_affiliate_link,
+    create_search_pattern
+)
 
 
 def upsert_page(
@@ -317,10 +322,30 @@ def query_pages(
         if like_clauses:
             q = q.where(or_(*like_clauses))
     
-    # Separate affiliate link search
+    # Separate affiliate link search with dynamic value normalization
     if affiliate_search:
         s = (affiliate_search or "").strip()
         if s:
+            # Normalize the user's search input to handle dynamic values
+            # This replaces dynamic parameter values with wildcards
+            normalized_search_url = normalize_affiliate_link_for_search(s)
+            
+            # Create SQL LIKE pattern from normalized URL
+            # Replace * wildcards with % for SQL LIKE
+            base_pattern = create_search_pattern(normalized_search_url)
+            # Wrap in % to allow for JSON structure and surrounding text
+            search_pattern = f"%{base_pattern}%"
+            
+            # Also try exact match on original input (in case it matches exactly)
+            original_pattern = f"%{s}%"
+            
+            # Log for debugging (can be removed in production)
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.debug(f"Affiliate search - Original: {s[:100]}...")
+            logger.debug(f"Affiliate search - Normalized: {normalized_search_url[:100]}...")
+            logger.debug(f"Affiliate search - Pattern: {search_pattern[:150]}...")
+            
             # Join with latest AI extracts to search affiliate links
             latest_extract_subq = (
                 select(
@@ -331,16 +356,25 @@ def query_pages(
                 .subquery()
             )
             
-            # Create a subquery to find page_ids that have matching affiliate links
-            # Use text-based search on JSON for partial matching (works for both MySQL and SQLite)
-            search_pattern = f"%{s}%"
+            # Build search conditions that match:
+            # 1. Normalized pattern (user input with dynamic values as % wildcards)
+            #    This will match both:
+            #    - Normalized user input (with % where dynamic values were)
+            #    - Database links with placeholders (because % matches PARTNER_TID_VALUE, etc.)
+            # 2. Original exact match (in case user pasted exact database link or exact match exists)
+            
             if dialect == "sqlite":
                 # SQLite: cast JSON to text and search
-                affiliate_condition = sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
+                affiliate_condition = or_(
+                    sa.cast(PageAIExtract.data, sa.String).like(search_pattern),  # Normalized pattern
+                    sa.cast(PageAIExtract.data, sa.String).like(original_pattern),  # Exact match
+                )
             else:
-                # MySQL: cast JSON column to CHAR and search for the pattern
-                # This will search in all affiliate_link fields in listings and other_promotions
-                affiliate_condition = sa.cast(PageAIExtract.data, sa.String).like(search_pattern)
+                # MySQL: cast JSON column to CHAR and search
+                affiliate_condition = or_(
+                    sa.cast(PageAIExtract.data, sa.String).like(search_pattern),  # Normalized pattern
+                    sa.cast(PageAIExtract.data, sa.String).like(original_pattern),  # Exact match
+                )
             
             affiliate_search_subq = (
                 select(PageAIExtract.page_id)
