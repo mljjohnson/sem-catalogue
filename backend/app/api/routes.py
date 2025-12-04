@@ -19,6 +19,7 @@ from app.api.routes_ai import router as ai_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
 from app.api.metrics import router as metrics_router
+from app.api.routes_utils import router as utils_router
 from app.services.pages import query_pages
 from app.utils.user_auth import extract_user_info
 from fastapi import Request, Header, Depends
@@ -70,6 +71,7 @@ router.include_router(ai_router)
 router.include_router(data_gaps_router)
 router.include_router(task_logs_router)
 router.include_router(metrics_router)
+router.include_router(utils_router)
 
 
 @router.get("/pages")
@@ -262,6 +264,8 @@ def get_facets():
             "primary_categories": sorted(cats_set),
             "verticals": sorted(verts_set),
         }
+
+
 
 
 # === ECS & S3 Diagnostics (drop-in) ==========================================
