@@ -18,27 +18,15 @@ async def fetch_html(
     country_code: Optional[str] = None,
     timeout_s: int = 15,
 ) -> tuple[int, str, Optional[str]]:
-    # Check if URL has ?check=b query parameter
-    # If it does, skip S3 lookup and go directly to ScrapingBee
-    parsed_url = urlparse(url)
-    query_params = parse_qs(parsed_url.query)
-    has_check_b = 'check' in query_params and query_params['check'] == ['b']
-    
-    # 1) S3 archived copy, if present (skip for ?check=b URLs)
-    if not has_check_b:
-        try:
-            archived_html = fetch_html_from_s3(url)
-            if archived_html:
-                logger.info("[WebFetch] ✅ Retrieved HTML from S3 archive for {} (bytes={})", url, len(archived_html))
-                # Return 200 status for S3-fetched content (we assume it's valid)
-                # resolved_url is None since we don't have redirect info from S3
-                return 200, archived_html, None
-        except Exception as e:
-            logger.info("[WebFetch] ⚠️ S3 lookup failed, falling back to ScrapingBee: {}", e)
-    else:
-        logger.info("[WebFetch] ⏭️ Skipping S3 lookup for ?check=b URL, using ScrapingBee directly: {}", url)
-    
-    # 2) ScrapingBee fallback (or direct for ?check=b URLs)
+    # NOTE (Dec 2025):
+    # For daily tasks and all processing, we now ALWAYS use ScrapingBee and
+    # no longer serve HTML from the S3 archive. This avoids stale HTML and
+    # ensures we always fetch the current page (including CMS variants).
+    #
+    # S3 utilities remain available for ad-hoc scripts, but are not used
+    # in the main HTML fetch path anymore.
+
+    # ScrapingBee fetch
     if not settings.scrapingbee_api_key:
         raise RuntimeError("SCRAPINGBEE_API_KEY not configured")
 
