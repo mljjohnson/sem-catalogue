@@ -12,7 +12,6 @@ backend/__pycache__/
 
 # Data & local DBs
 data/
-backend/data/
 *.db
 
 # Misc
@@ -45,6 +44,8 @@ backend/sem-catalogue-verticals.csv
 backend/sem-pages.csv
 backend/sem-missing.csv
 backend/data/latest/
+backend/data/html_downloads/
+backend/data/exports/
 
 # Temporary test/analysis files
 backend/*_cache.json
