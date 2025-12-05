@@ -16,6 +16,7 @@ from app.utils.affiliate_normalize import (
     normalize_db_affiliate_link,
     create_search_pattern
 )
+from app.utils.canonical import normalize_url
 
 
 def upsert_page(
@@ -296,21 +297,32 @@ def query_pages(
             # Fallback for any other publisher value
             q = q.where(PageSEMInventory.url.like(f'%{publisher}%'))
     if search:
-        # Build tolerant search variants to handle trailing slashes and protocol/host normalization
+        # Normalize the search URL to handle trailing slashes before query parameters
+        # This ensures URLs like /path/?check=b are normalized to /path?check=b
         s = (search or "").strip()
-        variants = {s}
+        
+        # Normalize the search term using the same logic as URL storage
+        # This handles trailing slashes before query params (e.g., /path/?check=b → /path?check=b)
+        normalized_search = normalize_url(s)
+        
+        # Build tolerant search variants to handle protocol/host normalization
+        variants = {normalized_search, s}  # Include both normalized and original
+        
+        # Also add variant without trailing slash if it exists
         if s.endswith("/"):
             variants.add(s.rstrip("/"))
-        # Protocol-insensitive
-        if s.startswith("https://"):
-            variants.add("http://" + s[len("https://"):])
-        if s.startswith("http://"):
-            variants.add("https://" + s[len("http://"):])
-        # Ensure www.
-        if s.startswith("http://forbes.com"):
-            variants.add(s.replace("http://forbes.com", "http://www.forbes.com", 1))
-        if s.startswith("https://forbes.com"):
-            variants.add(s.replace("https://forbes.com", "https://www.forbes.com", 1))
+        
+        # Protocol-insensitive variants
+        if normalized_search.startswith("https://"):
+            variants.add("http://" + normalized_search[len("https://"):])
+        if normalized_search.startswith("http://"):
+            variants.add("https://" + normalized_search[len("http://"):])
+        
+        # Ensure www. variants
+        if normalized_search.startswith("http://forbes.com"):
+            variants.add(normalized_search.replace("http://forbes.com", "http://www.forbes.com", 1))
+        if normalized_search.startswith("https://forbes.com"):
+            variants.add(normalized_search.replace("https://forbes.com", "https://www.forbes.com", 1))
 
         like_clauses = []
         for v in variants:
