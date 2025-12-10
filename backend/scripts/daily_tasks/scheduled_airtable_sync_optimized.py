@@ -122,7 +122,7 @@ def sync_airtable_data(use_cache=False):
                     "original_url": cms_url,
                     "category": record.get("primary_category"),
                     "vertical": record.get("vertical"),
-                    "page_status": record.get("page_status"),
+                    "page_status": "Active",  # Active variant
                     "airtable_id": record.get("airtable_record_id"),
                     "is_cms_variant": True
                 }
@@ -206,7 +206,7 @@ def sync_airtable_data(use_cache=False):
                 try:
                     session.execute(sa.text("""
                         INSERT INTO pages_sem_inventory 
-                        (page_id, url, canonical_url, status_code, catalogued, primary_category, vertical, page_status, airtable_id, 
+                        (page_id, url, canonical_url, status_code, catalogued, primary_category, vertical, page_status, airtable_id,
                          has_coupons, has_promotions, brand_list, product_list, first_seen, last_seen)
                         VALUES (:page_id, :url, :canonical_url, 0, 0, :category, :vertical, :page_status, :airtable_id,
                                 0, 0, '[]', '[]', CURDATE(), CURDATE())
@@ -239,6 +239,56 @@ def sync_airtable_data(use_cache=False):
             # Final commit
             session.commit()
             print(f"✅ Added {new_count} new URLs (normal: {new_normal_count}, CMS variant: {new_cms_variant_count})")
+    
+    # Update page_status for existing check=b URLs based on new_cms_variant flag
+    print(f"\n🔄 Updating page_status for existing check=b URLs...")
+    
+    # Find all check=b URLs in database
+    with get_session() as session:
+        existing_check_b_urls = session.execute(sa.text("""
+            SELECT url, page_status
+            FROM pages_sem_inventory
+            WHERE (url LIKE '%?check=b%' OR url LIKE '%check=b%')
+            AND airtable_id IS NOT NULL
+        """)).fetchall()
+        
+        print(f"   Found {len(existing_check_b_urls)} existing check=b URLs in database")
+        
+        paused_count = 0
+        activated_count = 0
+        
+        for db_url, current_status in existing_check_b_urls:
+            # Check if this URL is in airtable_by_url (which means new_cms_variant=true)
+            normalized_db_url = normalize_url(db_url)
+            
+            if normalized_db_url in airtable_by_url:
+                # Active variant - should be Active
+                if current_status != "Active":
+                    try:
+                        session.execute(sa.text("""
+                            UPDATE pages_sem_inventory 
+                            SET page_status = 'Active'
+                            WHERE url = :url
+                        """), {"url": db_url})
+                        activated_count += 1
+                    except Exception as e:
+                        logger.error(f"❌ Failed to activate {db_url}: {e}")
+            else:
+                # Retired variant - should be Paused
+                if current_status != "Paused":
+                    try:
+                        session.execute(sa.text("""
+                            UPDATE pages_sem_inventory 
+                            SET page_status = 'Paused'
+                            WHERE url = :url
+                        """), {"url": db_url})
+                        paused_count += 1
+                    except Exception as e:
+                        logger.error(f"❌ Failed to pause {db_url}: {e}")
+        
+        session.commit()
+    
+    print(f"✅ Updated check=b URLs: {activated_count} activated, {paused_count} paused")
     
     # Sync page groups for newly added pages (incremental sync)
     if new_count > 0 and new_airtable_ids:
