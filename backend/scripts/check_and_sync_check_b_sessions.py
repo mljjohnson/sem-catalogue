@@ -121,7 +121,7 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
     with get_session() as session:
         # Get all ?check=b URLs from database
         cms_variant_records = session.execute(sa.text("""
-            SELECT url, sessions, airtable_id
+            SELECT url, sessions, airtable_id, page_status
             FROM pages_sem_inventory
             WHERE (url LIKE '%?check=b%' OR url LIKE '%check=b%')
             AND airtable_id IS NOT NULL
@@ -129,27 +129,36 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
         
         logger.info(f"✅ Found {len(cms_variant_records)} CMS variant URLs in database")
         
-        # Check which ones are NOT in BigQuery
+        # Separate URLs by page_status
+        active_cms_variants = []  # page_status = Active, should sync sessions
         missing_in_bigquery = []
         present_in_bigquery = []
         
-        for cms_url, current_sessions, airtable_id in cms_variant_records:
+        for cms_url, current_sessions, airtable_id, current_status in cms_variant_records:
             normalized_cms = normalize_url_for_bigquery(cms_url)
             
-            # Check if this exact ?check=b URL exists in BigQuery
-            if normalized_cms in bigquery_urls_with_check_b:
-                present_in_bigquery.append((cms_url, current_sessions))
-            else:
-                missing_in_bigquery.append((cms_url, current_sessions, airtable_id))
+            # Only process Active check=b URLs
+            # (Paused ones are retired variants, handled by Airtable sync)
+            if current_status == 'Active':
+                # Active CMS variant - should sync sessions
+                # Check if this exact ?check=b URL exists in BigQuery
+                if normalized_cms in bigquery_urls_with_check_b:
+                    present_in_bigquery.append((cms_url, current_sessions))
+                else:
+                    # Not in BigQuery, will copy from base URL
+                    missing_in_bigquery.append((cms_url, current_sessions, airtable_id))
+                    active_cms_variants.append((cms_url, current_sessions, airtable_id))
         
         logger.info(f"📊 Analysis:")
+        logger.info(f"   • Active CMS variants (page_status=Active): {len(active_cms_variants)}")
         logger.info(f"   • CMS variant URLs present in BigQuery: {len(present_in_bigquery)}")
         logger.info(f"   • CMS variant URLs missing in BigQuery: {len(missing_in_bigquery)}")
         
         if not missing_in_bigquery:
-            logger.info("✅ All CMS variant URLs are in BigQuery - no action needed")
+            logger.info("✅ All active CMS variant URLs are in BigQuery - no action needed")
             return {
                 "total_cms_variants": len(cms_variant_records),
+                "active_variants": len(active_cms_variants),
                 "present_in_bigquery": len(present_in_bigquery),
                 "missing_in_bigquery": 0,
                 "sessions_copied": 0
@@ -177,7 +186,6 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
         # Copy sessions from base URLs to CMS variants
         copied_count = 0
         not_found_base_count = 0
-        already_has_sessions_count = 0
         
         for cms_url, current_cms_sessions, airtable_id in missing_in_bigquery:
             # Get base URL (without ?check=b)
@@ -188,22 +196,19 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
             if normalized_base in base_url_sessions:
                 base_url_actual, base_sessions = base_url_sessions[normalized_base]
                 
-                # Only copy if CMS variant doesn't have sessions or has 0
-                if current_cms_sessions is None or current_cms_sessions == 0:
-                    if not dry_run:
-                        session.execute(sa.text("""
-                            UPDATE pages_sem_inventory
-                            SET sessions = :sessions
-                            WHERE url = :cms_url
-                        """), {
-                            "sessions": base_sessions if base_sessions else 0,
-                            "cms_url": cms_url
-                        })
-                    
-                    copied_count += 1
-                    logger.debug(f"   Copied {base_sessions} sessions from {base_url_actual} to {cms_url}")
-                else:
-                    already_has_sessions_count += 1
+                # ALWAYS copy sessions from base URL (removed NULL/0 condition)
+                if not dry_run:
+                    session.execute(sa.text("""
+                        UPDATE pages_sem_inventory
+                        SET sessions = :sessions
+                        WHERE url = :cms_url
+                    """), {
+                        "sessions": base_sessions if base_sessions else 0,
+                        "cms_url": cms_url
+                    })
+                
+                copied_count += 1
+                logger.debug(f"   Copied {base_sessions} sessions from {base_url_actual} to {cms_url}")
             else:
                 not_found_base_count += 1
                 logger.debug(f"   Base URL not found for CMS variant: {cms_url}")
@@ -213,7 +218,6 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
         
         logger.info(f"\n✅ Sync complete:")
         logger.info(f"   • Sessions copied: {copied_count}")
-        logger.info(f"   • Already had sessions: {already_has_sessions_count}")
         logger.info(f"   • Base URL not found: {not_found_base_count}")
         
         if dry_run:
@@ -221,10 +225,10 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
         
         return {
             "total_cms_variants": len(cms_variant_records),
+            "active_variants": len(active_cms_variants),
             "present_in_bigquery": len(present_in_bigquery),
             "missing_in_bigquery": len(missing_in_bigquery),
             "sessions_copied": copied_count,
-            "already_has_sessions": already_has_sessions_count,
             "base_url_not_found": not_found_base_count
         }
 
@@ -253,11 +257,10 @@ if __name__ == "__main__":
     print("📊 SUMMARY")
     print("=" * 80)
     print(f"   • Total CMS variant URLs: {stats['total_cms_variants']}")
+    print(f"   • Active variants (page_status=Active): {stats.get('active_variants', 0)}")
     print(f"   • Present in BigQuery: {stats['present_in_bigquery']}")
     print(f"   • Missing in BigQuery: {stats['missing_in_bigquery']}")
-    print(f"   • Sessions copied: {stats['sessions_copied']}")
-    if stats.get('already_has_sessions', 0) > 0:
-        print(f"   • Already had sessions: {stats['already_has_sessions']}")
+    print(f"   • Sessions copied from base URLs: {stats['sessions_copied']}")
     if stats.get('base_url_not_found', 0) > 0:
         print(f"   • Base URL not found: {stats['base_url_not_found']}")
     print("=" * 80)
