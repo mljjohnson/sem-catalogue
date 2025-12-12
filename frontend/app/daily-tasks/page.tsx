@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { Badge, Button, Card, Col, DatePicker, Descriptions, Modal, Row, Space, Statistic, Table, Tag, Typography } from "antd";
+import Link from "next/link";
 import dayjs, { Dayjs } from "dayjs";
 
 const { Title, Text } = Typography;
@@ -35,8 +36,25 @@ interface DailyMetricsResponse {
     catalogued_from_backlog?: number;
     status_breakdown: { "200": number; "3xx": number; "404": number };
     airtable_has_null_sessions: number;
+    zero_brands_count?: number;
   };
   sessions_sync_status: { enabled_recently: boolean; last_run_at: string | null };
+}
+
+interface ZeroBrandsUrl {
+  page_id: string;
+  url: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  primary_category: string | null;
+  vertical: string | null;
+  page_status: string | null;
+  status_code: number;
+}
+
+interface ZeroBrandsResponse {
+  total: number;
+  urls: ZeroBrandsUrl[];
 }
 
 export default function DailyTasksDashboard() {
@@ -47,6 +65,12 @@ export default function DailyTasksDashboard() {
     open: false,
     taskName: "",
     stats: null,
+  });
+  const [zeroBrandsModal, setZeroBrandsModal] = useState<{ open: boolean; loading: boolean; data: ZeroBrandsResponse | null; statusFilter: number | null }>({
+    open: false,
+    loading: false,
+    data: null,
+    statusFilter: null,
   });
 
   const fetchMetrics = async (d: Dayjs) => {
@@ -85,6 +109,21 @@ export default function DailyTasksDashboard() {
   };
 
   const formatTaskName = (name: string) => name.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+
+  const fetchZeroBrandsUrls = async (statusCode: number | null = null) => {
+    setZeroBrandsModal({ ...zeroBrandsModal, loading: true, statusFilter: statusCode });
+    try {
+      const params: any = {};
+      if (statusCode !== null) {
+        params.status_code = statusCode;
+      }
+      const res = await axios.get<ZeroBrandsResponse>(`${API_BASE}/metrics/zero-brands-urls`, { params });
+      setZeroBrandsModal({ open: true, loading: false, data: res.data, statusFilter: statusCode });
+    } catch (error) {
+      console.error("Failed to fetch zero brands URLs:", error);
+      setZeroBrandsModal({ ...zeroBrandsModal, loading: false });
+    }
+  };
 
   const renderStatsModalContent = () => {
     const stats = parseStats(statsModal.stats);
@@ -275,7 +314,7 @@ export default function DailyTasksDashboard() {
       <Title level={3} style={{ marginBottom: 0 }}>Daily Tasks</Title>
       <Text type="secondary">View orchestration status and inventory by day</Text>
 
-      <Card size="small" bodyStyle={{ paddingBottom: 8 }}>
+      <Card size="small" styles={{ body: { paddingBottom: 8 } }}>
         <Space>
           <Text strong>Select date</Text>
           <DatePicker value={selectedDate} onChange={(d) => d && setSelectedDate(d)} allowClear={false} />
@@ -287,7 +326,7 @@ export default function DailyTasksDashboard() {
         </Space>
       </Card>
 
-      <Card loading={loading} title={`Task Runs — ${selectedDate.format("YYYY-MM-DD")}`} bordered size="small" className="elevate">
+      <Card loading={loading} title={`Task Runs — ${selectedDate.format("YYYY-MM-DD")}`} variant="outlined" size="small" className="elevate">
         <Table
           rowKey={(r) => r.id}
           columns={taskColumns as any}
@@ -300,7 +339,7 @@ export default function DailyTasksDashboard() {
         />
       </Card>
 
-      <Card loading={loading} title="Inventory" bordered>
+      <Card loading={loading} title="Inventory" variant="outlined">
         <Row gutter={[16, 16]}>
           <Col xs={12} sm={8} md={6} lg={4}>
             <Statistic 
@@ -372,10 +411,28 @@ export default function DailyTasksDashboard() {
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 3xx" value={data?.inventory.status_breakdown["3xx"] || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Status 404" value={data?.inventory.status_breakdown["404"] || 0} /></Col>
           <Col xs={12} sm={8} md={6} lg={4}><Statistic title="Airtable (NULL sessions)" value={data?.inventory.airtable_has_null_sessions || 0} /></Col>
+          {data?.inventory.zero_brands_count !== undefined && (
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <div 
+                style={{ cursor: data.inventory.zero_brands_count > 0 ? "pointer" : "default" }}
+                onClick={() => {
+                  if (data.inventory.zero_brands_count > 0) {
+                    fetchZeroBrandsUrls();
+                  }
+                }}
+              >
+                <Statistic 
+                  title="Pages with Zero Brands" 
+                  value={data.inventory.zero_brands_count || 0}
+                  valueStyle={{ color: data.inventory.zero_brands_count > 0 ? "#ff4d4f" : "#52c41a" }}
+                />
+              </div>
+            </Col>
+          )}
         </Row>
       </Card>
 
-      <Card loading={loading} title="Sessions Sync" bordered>
+      <Card loading={loading} title="Sessions Sync" variant="outlined">
         <Descriptions column={1} size="small" bordered>
           <Descriptions.Item label="Enabled Recently">
             {data?.sessions_sync_status.enabled_recently ? <Tag color="green">YES</Tag> : <Tag color="default">NO</Tag>}
@@ -396,6 +453,161 @@ export default function DailyTasksDashboard() {
         <div style={{ maxHeight: "70vh", overflow: "auto", padding: "8px 0" }}>
           {renderStatsModalContent()}
         </div>
+      </Modal>
+
+      <Modal
+        open={zeroBrandsModal.open}
+        title={`Pages with Zero Brands (${zeroBrandsModal.data?.total || 0})`}
+        onCancel={() => setZeroBrandsModal({ open: false, loading: false, data: null, statusFilter: null })}
+        footer={<Button onClick={() => setZeroBrandsModal({ open: false, loading: false, data: null, statusFilter: null })}>Close</Button>}
+        width={1200}
+      >
+        <div style={{ marginBottom: 16 }}>
+          <Space>
+            <Text strong>Filter by Status:</Text>
+            <Button 
+              type={zeroBrandsModal.statusFilter === null ? "primary" : "default"}
+              onClick={() => fetchZeroBrandsUrls(null)}
+              size="small"
+            >
+              All
+            </Button>
+            <Button 
+              type={zeroBrandsModal.statusFilter === 200 ? "primary" : "default"}
+              onClick={() => fetchZeroBrandsUrls(200)}
+              size="small"
+            >
+              200
+            </Button>
+            <Button 
+              type={zeroBrandsModal.statusFilter === 404 ? "primary" : "default"}
+              onClick={() => fetchZeroBrandsUrls(404)}
+              size="small"
+            >
+              404
+            </Button>
+          </Space>
+        </div>
+        {zeroBrandsModal.loading ? (
+          <div style={{ textAlign: "center", padding: "40px 0" }}>
+            <Text type="secondary">Loading...</Text>
+          </div>
+        ) : zeroBrandsModal.data ? (
+          <Table
+            rowKey="page_id"
+            dataSource={zeroBrandsModal.data.urls}
+            pagination={{ pageSize: 50, showSizeChanger: true, showTotal: (total) => `Total ${total} pages` }}
+            size="small"
+            scroll={{ x: true, y: "60vh" }}
+            columns={[
+              {
+                title: "URL",
+                dataIndex: "url",
+                key: "url",
+                width: 400,
+                render: (url: string, record: ZeroBrandsUrl) => (
+                  <a href={url} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>
+                    {url}
+                  </a>
+                ),
+              },
+              {
+                title: "Page ID",
+                dataIndex: "page_id",
+                key: "page_id",
+                width: 150,
+                render: (pageId: string) => (
+                  <Text code style={{ fontSize: 11 }}>
+                    {pageId}
+                  </Text>
+                ),
+              },
+              {
+                title: "First Seen",
+                dataIndex: "first_seen",
+                key: "first_seen",
+                width: 120,
+                render: (date: string | null) => (date ? new Date(date).toLocaleDateString() : "-"),
+                sorter: (a: ZeroBrandsUrl, b: ZeroBrandsUrl) => {
+                  if (!a.first_seen && !b.first_seen) return 0;
+                  if (!a.first_seen) return 1;
+                  if (!b.first_seen) return -1;
+                  return new Date(a.first_seen).getTime() - new Date(b.first_seen).getTime();
+                },
+              },
+              {
+                title: "Last Seen",
+                dataIndex: "last_seen",
+                key: "last_seen",
+                width: 120,
+                render: (date: string | null) => (date ? new Date(date).toLocaleDateString() : "-"),
+                sorter: (a: ZeroBrandsUrl, b: ZeroBrandsUrl) => {
+                  if (!a.last_seen && !b.last_seen) return 0;
+                  if (!a.last_seen) return 1;
+                  if (!b.last_seen) return -1;
+                  return new Date(a.last_seen).getTime() - new Date(b.last_seen).getTime();
+                },
+                defaultSortOrder: "descend" as const,
+              },
+              {
+                title: "Category",
+                dataIndex: "primary_category",
+                key: "primary_category",
+                width: 150,
+                render: (cat: string | null) => cat || "-",
+              },
+              {
+                title: "Vertical",
+                dataIndex: "vertical",
+                key: "vertical",
+                width: 120,
+                render: (vert: string | null) => vert || "-",
+              },
+              {
+                title: "Status Code",
+                dataIndex: "status_code",
+                key: "status_code",
+                width: 110,
+                align: "center",
+                render: (code: number) => {
+                  const color = code === 200 ? "green" : code === 404 ? "red" : "default";
+                  return <Tag color={color}>{code}</Tag>;
+                },
+                filters: [
+                  { text: "200", value: 200 },
+                  { text: "404", value: 404 },
+                ],
+                onFilter: (value: any, record: ZeroBrandsUrl) => record.status_code === value,
+              },
+              {
+                title: "Page Status",
+                dataIndex: "page_status",
+                key: "page_status",
+                width: 100,
+                render: (status: string | null) => {
+                  if (!status) return <Tag>-</Tag>;
+                  const color = status === "Active" ? "green" : status === "Paused" ? "orange" : "default";
+                  return <Tag color={color}>{status}</Tag>;
+                },
+              },
+              {
+                title: "",
+                key: "view",
+                width: 90,
+                align: "center",
+                render: (_: any, record: ZeroBrandsUrl) => (
+                  <Link href={`/page/${record.page_id}`} target="_blank">
+                    <Button size="small" type="primary" ghost shape="round">View</Button>
+                  </Link>
+                ),
+              },
+            ]}
+          />
+        ) : (
+          <div style={{ textAlign: "center", padding: "40px 0" }}>
+            <Text type="secondary">No data available</Text>
+          </div>
+        )}
       </Modal>
     </Space>
     </div>

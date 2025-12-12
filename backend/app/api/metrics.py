@@ -17,6 +17,89 @@ def _parse_date(s: Optional[str]) -> date:
     return datetime.fromisoformat(s).date()
 
 
+@router.get("/metrics/zero-brands-urls")
+def get_zero_brands_urls(status_code: Optional[int] = Query(default=None, description="Filter by status code (200, 404, etc.)")) -> Dict[str, Any]:
+    """Get all URLs with zero brands (empty brand_list)."""
+    with get_session() as session:
+        # Detect database dialect
+        dialect = session.bind.dialect.name  # type: ignore[attr-defined]
+        
+        # Build query based on dialect
+        if dialect == "sqlite":
+            # SQLite: Check if brand_list is '[]' or NULL
+            brand_condition = "(p1.brand_list = '[]' OR p1.brand_list IS NULL OR p1.brand_list = 'null')"
+        else:
+            # MySQL: Use JSON_LENGTH function
+            brand_condition = "(JSON_LENGTH(COALESCE(p1.brand_list, '[]')) = 0 OR p1.brand_list IS NULL)"
+        
+        # Build status code filter
+        status_filter = ""
+        if status_code is not None:
+            status_filter = f"AND p1.status_code = {status_code}"
+        
+        query_sql = f"""
+            SELECT 
+                p1.page_id,
+                p1.url,
+                p1.first_seen,
+                p1.last_seen,
+                p1.primary_category,
+                p1.vertical,
+                p1.page_status,
+                p1.status_code
+            FROM pages_sem_inventory p1
+            INNER JOIN (
+                SELECT page_id, MAX(id) as max_id
+                FROM pages_sem_inventory
+                WHERE catalogued = 1
+                  AND airtable_id IS NOT NULL
+                GROUP BY page_id
+            ) p2 ON p1.page_id = p2.page_id AND p1.id = p2.max_id
+            WHERE {brand_condition}
+              AND p1.catalogued = 1
+              AND p1.airtable_id IS NOT NULL
+              {status_filter}
+            ORDER BY p1.last_seen DESC, p1.first_seen DESC
+        """
+        
+        rows = session.execute(sa.text(query_sql)).fetchall()
+        
+        urls = []
+        for row in rows:
+            # Handle date conversion - might be date object or string
+            first_seen = row[2]
+            if first_seen and hasattr(first_seen, 'isoformat'):
+                first_seen = first_seen.isoformat()
+            elif first_seen and isinstance(first_seen, str):
+                first_seen = first_seen  # Already a string
+            else:
+                first_seen = None
+            
+            last_seen = row[3]
+            if last_seen and hasattr(last_seen, 'isoformat'):
+                last_seen = last_seen.isoformat()
+            elif last_seen and isinstance(last_seen, str):
+                last_seen = last_seen  # Already a string
+            else:
+                last_seen = None
+            
+            urls.append({
+                "page_id": row[0],
+                "url": row[1],
+                "first_seen": first_seen,
+                "last_seen": last_seen,
+                "primary_category": row[4],
+                "vertical": row[5],
+                "page_status": row[6],
+                "status_code": row[7],
+            })
+        
+        return {
+            "total": len(urls),
+            "urls": urls,
+        }
+
+
 @router.get("/metrics/dates")
 def get_metric_dates(limit: int = Query(default=60, le=365)) -> Dict[str, Any]:
     """Return distinct dates that have task runs, most recent first."""
@@ -179,6 +262,34 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
             ),
             {"day": day},
         ).first()
+        
+        # Count pages with zero brands (only latest catalogued records)
+        # brand_list is JSON, so we check if it's empty array [] or NULL
+        dialect = session.bind.dialect.name  # type: ignore[attr-defined]
+        
+        if dialect == "sqlite":
+            brand_condition = "(p1.brand_list = '[]' OR p1.brand_list IS NULL OR p1.brand_list = 'null')"
+        else:
+            brand_condition = "(JSON_LENGTH(COALESCE(p1.brand_list, '[]')) = 0 OR p1.brand_list IS NULL)"
+        
+        zero_brands_count = session.execute(
+            sa.text(
+                f"""
+                SELECT COUNT(DISTINCT p1.page_id)
+                FROM pages_sem_inventory p1
+                INNER JOIN (
+                    SELECT page_id, MAX(id) as max_id
+                    FROM pages_sem_inventory
+                    WHERE catalogued = 1
+                      AND airtable_id IS NOT NULL
+                    GROUP BY page_id
+                ) p2 ON p1.page_id = p2.page_id AND p1.id = p2.max_id
+                WHERE {brand_condition}
+                  AND p1.catalogued = 1
+                  AND p1.airtable_id IS NOT NULL
+                """
+            ),
+        ).scalar() or 0
 
         # Use Airtable stats for "New Pages" if any Airtable sync run exists, otherwise fall back to DB count
         new_pages = new_pages_from_airtable if has_airtable_run else (inv_counts[0] or 0)
@@ -236,6 +347,7 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 "404": inv_counts[4] or 0,
             },
             "airtable_has_null_sessions": inv_counts[5] or 0,
+            "zero_brands_count": zero_brands_count,
         }
 
         # Sessions sync status (enabled if recent run exists)
