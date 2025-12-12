@@ -77,11 +77,38 @@ async def get_latest_extract(
             return {"error": "Page not found"}
         
         # Check if it has been catalogued
+        # Strategy 1: Look up by page_id (primary method)
         latest = (
             session.execute(
                 select(PageAIExtract).where(PageAIExtract.page_id == page_id).order_by(PageAIExtract.id.desc()).limit(1)
             ).scalars().first()
         )
+        
+        # Strategy 2: Fallback to URL lookup if no extract found by page_id
+        # This handles cases where page_id differs between pages_sem_inventory and page_ai_extracts
+        # (e.g., Airtable-synced ?check=b URLs with unified_XXXXXX page_id vs canonical hash page_id)
+        if not latest:
+            from app.utils.canonical import normalize_url
+            normalized_url = normalize_url(inventory.url)
+            # Try normalized URL first (PageAIExtract.url is always normalized)
+            latest = (
+                session.execute(
+                    select(PageAIExtract)
+                    .where(PageAIExtract.url == normalized_url)
+                    .order_by(PageAIExtract.id.desc())
+                    .limit(1)
+                ).scalars().first()
+            )
+            # If still not found, try original URL as fallback
+            if not latest and inventory.url != normalized_url:
+                latest = (
+                    session.execute(
+                        select(PageAIExtract)
+                        .where(PageAIExtract.url == inventory.url)
+                        .order_by(PageAIExtract.id.desc())
+                        .limit(1)
+                    ).scalars().first()
+                )
         
         # Track page view with user information
         try:
