@@ -27,7 +27,7 @@ def normalize_url(url: str) -> str:
     return url
 
 
-def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv=None, export_only=False, session_threshold=20):
+def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv=None, export_only=False, session_threshold=60):
     """
     Check for URLs with fewer than threshold sessions (over 30 days) and update their status in Airtable.
     
@@ -36,7 +36,7 @@ def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv
         auto_update: If True, skip confirmation prompt (for automated runs)
         export_csv: If provided, export low session URLs to this CSV path
         export_only: If True, only export to CSV without updating Airtable
-        session_threshold: Session count threshold (default: 20)
+        session_threshold: Session count threshold (default: 60)
     """
     print(f"🔍 Checking for URLs with < {session_threshold} sessions (30-day window)...")
     
@@ -291,7 +291,7 @@ def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv
     }
 
 
-def main(use_cache=False, enable_logging=False, export_csv=None, export_only=False, session_threshold=20):
+def main(use_cache=False, enable_logging=False, export_csv=None, export_only=False, session_threshold=60):
     """Main entry point with optional task logging"""
     print(f"🚀 Starting low sessions check (threshold: {session_threshold})...")
     
@@ -317,12 +317,12 @@ def main(use_cache=False, enable_logging=False, export_csv=None, export_only=Fal
 if __name__ == "__main__":
     import argparse
     
-    p = argparse.ArgumentParser(description="Check for URLs with low sessions (<20 over 30 days) and update Airtable")
+    p = argparse.ArgumentParser(description="Check for URLs with low sessions (<60 over 30 days) and update Airtable")
     p.add_argument("--cache", action="store_true", help="Use cached BigQuery data")
     p.add_argument("--log", action="store_true", help="Enable task logging to database")
     p.add_argument("--export", type=str, help="Export low session URLs to CSV file")
     p.add_argument("--export-only", action="store_true", help="Only export to CSV, don't update Airtable")
-    p.add_argument("--threshold", type=int, default=20, help="Session threshold (default: 20)")
+    p.add_argument("--threshold", type=int, default=60, help="Session threshold (default: 60)")
     args = p.parse_args()
     
     main(

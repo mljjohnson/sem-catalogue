@@ -32,11 +32,18 @@ def normalize_url(url: str) -> str:
     """
     Normalize URL for comparison.
     Preserves ?check=b query parameter but strips all other query parameters.
+    Handles URLs without scheme (e.g., from Airtable: www.forbes.com/...)
     """
     if not url:
         return ""
     
     from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
+    
+    # If URL doesn't have a scheme (https:// or http://), add https://
+    # This handles Airtable URLs that come without the scheme
+    url = url.strip()
+    if not url.startswith(('http://', 'https://')):
+        url = 'https://' + url
     
     # Parse URL
     parsed = urlparse(url)
