@@ -22,11 +22,11 @@ import sqlalchemy as sa
 from loguru import logger
 
 
-def check_and_update_low_sessions_db(threshold: int = 20):
+def check_and_update_low_sessions_db(threshold: int = 60):
     """Update page_status in DB based on sessions column only.
 
     Args:
-        threshold: Session threshold over last 30 days (default 20)
+        threshold: Session threshold over last 30 days (default 60)
     Returns:
         dict stats summarizing the updates
     """
@@ -99,7 +99,7 @@ def check_and_update_low_sessions_db(threshold: int = 20):
     return stats
 
 
-def main(threshold: int = 20):
+def main(threshold: int = 60):
     with log_task_execution("check_low_sessions") as task_log:
         stats = check_and_update_low_sessions_db(threshold=threshold)
         task_log.update_stats(stats)
@@ -109,7 +109,7 @@ def main(threshold: int = 20):
 if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser(description="DB-only low sessions checker")
-    p.add_argument("--threshold", type=int, default=20)
+    p.add_argument("--threshold", type=int, default=60)
     args = p.parse_args()
     main(threshold=args.threshold)
 

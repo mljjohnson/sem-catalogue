@@ -109,7 +109,7 @@ async def main():
         print("📊 TASK 5/6: LOW SESSIONS CHECK (DB)")
         print("=" * 80)
         try:
-            low_sessions_stats = check_and_update_low_sessions_db(threshold=20)
+            low_sessions_stats = check_and_update_low_sessions_db(threshold=60)
             print(f"✅ Low sessions check completed: {low_sessions_stats}")
             all_stats["low_sessions"] = low_sessions_stats
             task_log.update_stats({"low_sessions": low_sessions_stats})
