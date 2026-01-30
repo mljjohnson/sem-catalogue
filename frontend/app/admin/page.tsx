@@ -35,17 +35,27 @@ type AdminQueryResponse = {
 };
 
 const ALLOWED_FIELDS = [
+  "id",
   "page_id",
   "url",
   "canonical_url",
   "primary_category",
   "vertical",
+  "template_type",
   "status_code",
   "has_coupons",
   "has_promotions",
-  "sessions",
-  "page_status",
+  "brand_list",
+  "product_list",
+  "first_seen",
   "last_seen",
+  "sessions",
+  "airtable_id",
+  "channel",
+  "team",
+  "brand",
+  "catalogued",
+  "page_status",
 ];
 
 const DEFAULT_COLUMNS = [
@@ -57,6 +67,8 @@ const DEFAULT_COLUMNS = [
   "has_coupons",
   "has_promotions",
   "sessions",
+  "catalogued",
+  "airtable_id",
   "page_status",
   "last_seen",
 ];
@@ -122,7 +134,20 @@ export default function AdminPage() {
             </Tag>
           );
         }
-        return String(value ?? "");
+        if (Array.isArray(value)) {
+          return value.length > 0 ? (
+            <Tag color="blue">{value.length} items</Tag>
+          ) : (
+            <span style={{ color: "#999" }}>—</span>
+          );
+        }
+        if (value === null || value === undefined) {
+          return <span style={{ color: "#999" }}>—</span>;
+        }
+        if (col === "sessions" && (value === null || value === undefined || value === "")) {
+          return <span style={{ color: "#999" }}>—</span>;
+        }
+        return String(value);
       },
     })
   );
