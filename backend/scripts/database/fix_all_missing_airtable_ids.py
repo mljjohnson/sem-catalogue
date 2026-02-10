@@ -68,9 +68,9 @@ def fix_all_missing_airtable_ids(dry_run=True):
             airtable_by_url[normalized] = {
                 'original_url': url,
                 'airtable_id': record.get('airtable_record_id'),
-                'page_status': record.get('page_status'),
+                # We intentionally do NOT touch page_status in the DB from this script
                 'vertical': record.get('vertical'),
-                'category': record.get('primary_category')
+                'category': record.get('primary_category'),
             }
     
     print(f"✅ Built lookup for {len(airtable_by_url)} Airtable URLs\n")
@@ -93,14 +93,12 @@ def fix_all_missing_airtable_ids(dry_run=True):
                     url_clean = url.rstrip('/')
                     result = session.execute(sa.text("""
                         UPDATE pages_sem_inventory
-                        SET airtable_id = :airtable_id,
-                            page_status = :page_status,
-                            vertical = :vertical,
+                        SET airtable_id      = :airtable_id,
+                            vertical         = :vertical,
                             primary_category = :category
                         WHERE url = :url OR url = :url_with_slash
                     """), {
                         "airtable_id": at_data['airtable_id'],
-                        "page_status": at_data['page_status'],
                         "vertical": at_data['vertical'],
                         "category": at_data['category'],
                         "url": url_clean,
