@@ -4,8 +4,10 @@ import json
 import urllib.request
 import subprocess
 from datetime import datetime
+from pathlib import Path
+import sys
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, BackgroundTasks
 from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import csv
@@ -30,6 +32,7 @@ from app.utils.user_auth import extract_user_info
 from fastapi import Request, Header, Depends
 
 from app.core.config import settings
+import logging
 
 router = APIRouter()
 
@@ -353,6 +356,7 @@ def admin_query(
 
 @router.get("/admin/airtable-missing-urls")
 def admin_airtable_missing_urls(
+    background_tasks: BackgroundTasks,
     user_info: dict = Depends(extract_user_info),
 ):
     """
@@ -371,55 +375,9 @@ def admin_airtable_missing_urls(
             content={"error": "Airtable service not configured (AIRTABLE_PAT missing)"},
         )
 
-    # Fetch Airtable records
-    records = airtable_service.fetch_all_records()
-
-    landing_norm_to_original: dict[str, str] = {}
-    cms_norm_to_original: dict[str, str] = {}
-
-    for rec in records:
-        lp = rec.get("landing_page")
-        if isinstance(lp, str) and lp.strip():
-            n = _normalize_airtable_url(lp.strip())
-            landing_norm_to_original.setdefault(n, lp.strip())
-
-        # Only treat CMS URLs as valid when new_cms_variant flag is True,
-        # mirroring scheduled_airtable_sync_optimized.py
-        if rec.get("new_cms_variant", False):
-            cms = rec.get("new_cms_url")
-            if isinstance(cms, str) and cms.strip():
-                n = _normalize_airtable_url(cms.strip())
-                cms_norm_to_original.setdefault(n, cms.strip())
-
-    # Load distinct URLs from DB
-    with get_session() as session:
-        db_urls = session.execute(
-            select(PageSEMInventory.url).distinct()
-        ).scalars().all()
-
-    # Normalize DB URLs using the same algorithm as Airtable sync script
-    db_norm_set = {_normalize_airtable_url(str(u)) for u in db_urls if u}
-
-    missing_landing_norm = [
-        n for n in landing_norm_to_original.keys() if n not in db_norm_set
-    ]
-    missing_cms_norm = [
-        n for n in cms_norm_to_original.keys() if n not in db_norm_set
-    ]
-
-    missing_landing = [landing_norm_to_original[n] for n in missing_landing_norm]
-    missing_cms = [cms_norm_to_original[n] for n in missing_cms_norm]
-
-    return {
-        "total_airtable_records": len(records),
-        "airtable_landing_urls": len(landing_norm_to_original),
-        "airtable_new_cms_urls": len(cms_norm_to_original),
-        "db_distinct_urls": len(db_norm_set),
-        "missing_landing_count": len(missing_landing),
-        "missing_new_cms_count": len(missing_cms),
-        "missing_landing_urls": missing_landing,
-        "missing_new_cms_urls": missing_cms,
-    }
+    # Run heavy job in background to avoid gateway timeouts
+    background_tasks.add_task(_run_admin_airtable_missing_urls_job)
+    return {"status": "triggered"}
 
 
 def _normalize_airtable_url(url: str) -> str:
@@ -472,7 +430,8 @@ def _normalize_airtable_url(url: str) -> str:
 
 @router.get("/admin/pages-no-ai-extracts")
 async def get_pages_without_ai_extracts(
-    user_info: dict = Depends(extract_user_info)
+    background_tasks: BackgroundTasks,
+    user_info: dict = Depends(extract_user_info),
 ):
     """
     Find all Airtable URLs that have NO AI extracts, using the same approach as the listing page.
@@ -496,108 +455,15 @@ async def get_pages_without_ai_extracts(
             content={"error": "Airtable service not configured (AIRTABLE_PAT missing)"},
         )
     
-    # Fetch Airtable records
-    records = airtable_service.fetch_all_records()
-    
-    # Collect all Airtable URLs (normalized -> original mapping)
-    airtable_urls_norm_to_original: dict[str, str] = {}
-    
-    for rec in records:
-        # Always include landing_page
-        lp = rec.get("landing_page")
-        if isinstance(lp, str) and lp.strip():
-            n = _normalize_airtable_url(lp.strip())
-            airtable_urls_norm_to_original.setdefault(n, lp.strip())
-        
-        # Include new_cms_url only if new_cms_variant is True
-        if rec.get("new_cms_variant", False):
-            cms = rec.get("new_cms_url")
-            if isinstance(cms, str) and cms.strip():
-                n = _normalize_airtable_url(cms.strip())
-                airtable_urls_norm_to_original.setdefault(n, cms.strip())
-    
-    with get_session() as session:
-        from sqlalchemy import func
-        
-        # Match exactly how query_pages determines the latest URL shown in UI:
-        # Get the latest catalogued record per page_id (where airtable_id IS NOT NULL)
-        latest_subq = (
-            select(
-                PageSEMInventory.page_id,
-                func.max(PageSEMInventory.id).label('max_id')
-            )
-            .where(PageSEMInventory.catalogued == 1)
-            .where(PageSEMInventory.airtable_id.isnot(None))
-            .group_by(PageSEMInventory.page_id)
-            .subquery()
-        )
-        
-        # Get all latest records (same as what UI shows)
-        all_latest_records = session.execute(
-            select(
-                PageSEMInventory.page_id,
-                PageSEMInventory.url,
-                PageSEMInventory.primary_category,
-                PageSEMInventory.vertical
-            )
-            .join(
-                latest_subq,
-                sa.and_(
-                    PageSEMInventory.page_id == latest_subq.c.page_id,
-                    PageSEMInventory.id == latest_subq.c.max_id
-                )
-            )
-        ).all()
-        
-        # Filter to only pages whose URL matches an Airtable URL
-        # Normalize DB URLs for comparison
-        airtable_norm_set = set(airtable_urls_norm_to_original.keys())
-        pages_to_check = []
-        
-        for row in all_latest_records:
-            page_id, url, category, vertical = row
-            # Normalize the DB URL using the same function as Airtable
-            db_url_norm = _normalize_airtable_url(url)
-            # Only include if this URL exists in Airtable
-            if db_url_norm in airtable_norm_set:
-                pages_to_check.append((page_id, url, category, vertical))
-        
-        # Check each page using the SAME approach as listing page (page_id ONLY, no URL fallback)
-        pages_without_extracts = []
-        pages_with_extracts = 0
-        
-        for page_id, url, category, vertical in pages_to_check:
-            # Same as listing page: only check by page_id (no URL fallback)
-            latest_extract = session.execute(
-                select(PageAIExtract)
-                .where(PageAIExtract.page_id == page_id)
-                .order_by(PageAIExtract.id.desc())
-                .limit(1)
-            ).scalars().first()
-            
-            # If no extract found by page_id, mark as missing (same as listing page behavior)
-            if not latest_extract:
-                pages_without_extracts.append({
-                    "page_id": page_id,
-                    "url": url,
-                    "primary_category": category,
-                    "vertical": vertical,
-                })
-            else:
-                pages_with_extracts += 1
-        
-        return {
-            "total_airtable_urls": len(airtable_urls_norm_to_original),
-            "total_pages_matching_airtable": len(pages_to_check),
-            "pages_with_ai_extracts": pages_with_extracts,
-            "pages_without_ai_extracts_count": len(pages_without_extracts),
-            "pages_without_ai_extracts": pages_without_extracts,
-        }
+    # Run heavy job in background to avoid gateway timeouts
+    background_tasks.add_task(_run_pages_no_ai_extracts_job)
+    return {"status": "triggered"}
 
 
 @router.get("/admin/pages-empty-brands-products")
 async def get_pages_with_empty_brands_products(
-    user_info: dict = Depends(extract_user_info)
+    background_tasks: BackgroundTasks,
+    user_info: dict = Depends(extract_user_info),
 ):
     """
     Find all URLs where the latest record has both brand_list and product_list empty (0 brands, 0 products).
@@ -609,71 +475,424 @@ async def get_pages_with_empty_brands_products(
             content={"error": "Unauthorized. Admin access required."}
         )
     
-    with get_session() as session:
-        from sqlalchemy import func
-        
-        # Get the latest record for each URL (by max id per URL)
-        latest_subq = (
-            select(
-                PageSEMInventory.url,
-                func.max(PageSEMInventory.id).label('max_id')
-            )
-            .group_by(PageSEMInventory.url)
-            .subquery()
+    # Run heavy job in background to avoid gateway timeouts
+    background_tasks.add_task(_run_pages_empty_brands_products_job)
+    return {"status": "triggered"}
+
+
+def _run_admin_airtable_missing_urls_job() -> None:
+    """
+    Background job for /admin/airtable-missing-urls.
+    Logs summary to application logs instead of returning payload to client.
+    """
+    try:
+        records = airtable_service.fetch_all_records()
+
+        landing_norm_to_original: dict[str, str] = {}
+        cms_norm_to_original: dict[str, str] = {}
+
+        for rec in records:
+            lp = rec.get("landing_page")
+            if isinstance(lp, str) and lp.strip():
+                n = _normalize_airtable_url(lp.strip())
+                landing_norm_to_original.setdefault(n, lp.strip())
+
+            if rec.get("new_cms_variant", False):
+                cms = rec.get("new_cms_url")
+                if isinstance(cms, str) and cms.strip():
+                    n = _normalize_airtable_url(cms.strip())
+                    cms_norm_to_original.setdefault(n, cms.strip())
+
+        with get_session() as session:
+            db_urls = session.execute(
+                select(PageSEMInventory.url).distinct()
+            ).scalars().all()
+
+        db_norm_set = {_normalize_airtable_url(str(u)) for u in db_urls if u}
+
+        missing_landing_norm = [
+            n for n in landing_norm_to_original.keys() if n not in db_norm_set
+        ]
+        missing_cms_norm = [
+            n for n in cms_norm_to_original.keys() if n not in db_norm_set
+        ]
+
+        print(
+            "[admin_airtable_missing_urls] "
+            f"total_airtable={len(records)}, "
+            f"landing={len(landing_norm_to_original)}, "
+            f"cms={len(cms_norm_to_original)}, "
+            f"db_urls={len(db_norm_set)}, "
+            f"missing_landing={len(missing_landing_norm)}, "
+            f"missing_cms={len(missing_cms_norm)}"
         )
-        
-        # Get all latest records per URL
-        all_latest = session.execute(
-            select(
-                PageSEMInventory.url,
-                PageSEMInventory.page_id,
-                PageSEMInventory.primary_category,
-                PageSEMInventory.vertical,
-                PageSEMInventory.brand_list,
-                PageSEMInventory.product_list
-            )
-            .join(
-                latest_subq,
-                sa.and_(
-                    PageSEMInventory.url == latest_subq.c.url,
-                    PageSEMInventory.id == latest_subq.c.max_id
+    except Exception as e:
+        print(f"[admin_airtable_missing_urls] ERROR: {e}")
+
+
+def _run_pages_no_ai_extracts_job() -> None:
+    """
+    Background job for /admin/pages-no-ai-extracts.
+    Logs summary to application logs instead of returning payload to client.
+    """
+    try:
+        records = airtable_service.fetch_all_records()
+
+        airtable_urls_norm_to_original: dict[str, str] = {}
+        for rec in records:
+            lp = rec.get("landing_page")
+            if isinstance(lp, str) and lp.strip():
+                n = _normalize_airtable_url(lp.strip())
+                airtable_urls_norm_to_original.setdefault(n, lp.strip())
+
+            if rec.get("new_cms_variant", False):
+                cms = rec.get("new_cms_url")
+                if isinstance(cms, str) and cms.strip():
+                    n = _normalize_airtable_url(cms.strip())
+                    airtable_urls_norm_to_original.setdefault(n, cms.strip())
+
+        with get_session() as session:
+            from sqlalchemy import func
+
+            latest_subq = (
+                select(
+                    PageSEMInventory.page_id,
+                    func.max(PageSEMInventory.id).label('max_id')
                 )
+                .where(PageSEMInventory.catalogued == 1)
+                .where(PageSEMInventory.airtable_id.isnot(None))
+                .group_by(PageSEMInventory.page_id)
+                .subquery()
             )
-        ).all()
-        
-        # Filter for URLs where the latest record has empty brands AND empty products
-        empty_both = []
-        for row in all_latest:
-            url, page_id, category, vertical, brand_list, product_list = row
-            
-            # Check if both are empty
-            # brand_list and product_list are JSON columns, could be None, [], or empty list
-            brands_empty = (
-                brand_list is None or 
-                (isinstance(brand_list, list) and len(brand_list) == 0) or
-                brand_list == []
+
+            all_latest_records = session.execute(
+                select(
+                    PageSEMInventory.page_id,
+                    PageSEMInventory.url,
+                    PageSEMInventory.primary_category,
+                    PageSEMInventory.vertical
+                )
+                .join(
+                    latest_subq,
+                    sa.and_(
+                        PageSEMInventory.page_id == latest_subq.c.page_id,
+                        PageSEMInventory.id == latest_subq.c.max_id
+                    )
+                )
+            ).all()
+
+            airtable_norm_set = set(airtable_urls_norm_to_original.keys())
+            pages_to_check = []
+
+            for row in all_latest_records:
+                page_id, url, category, vertical = row
+                db_url_norm = _normalize_airtable_url(url)
+                if db_url_norm in airtable_norm_set:
+                    pages_to_check.append((page_id, url, category, vertical))
+
+            pages_without_extracts = 0
+            pages_with_extracts = 0
+
+            for page_id, url, category, vertical in pages_to_check:
+                latest_extract = session.execute(
+                    select(PageAIExtract)
+                    .where(PageAIExtract.page_id == page_id)
+                    .order_by(PageAIExtract.id.desc())
+                    .limit(1)
+                ).scalars().first()
+
+                if not latest_extract:
+                    pages_without_extracts += 1
+                else:
+                    pages_with_extracts += 1
+
+        print(
+            "[pages_no_ai_extracts] "
+            f"airtable_urls={len(airtable_urls_norm_to_original)}, "
+            f"pages_matching_airtable={len(pages_to_check)}, "
+            f"with_extracts={pages_with_extracts}, "
+            f"without_extracts={pages_without_extracts}"
+        )
+    except Exception as e:
+        print(f"[pages_no_ai_extracts] ERROR: {e}")
+
+
+def _run_pages_empty_brands_products_job() -> None:
+    """
+    Background job for /admin/pages-empty-brands-products.
+    Logs summary to application logs instead of returning payload to client.
+    """
+    try:
+        with get_session() as session:
+            from sqlalchemy import func
+
+            latest_subq = (
+                select(
+                    PageSEMInventory.url,
+                    func.max(PageSEMInventory.id).label('max_id')
+                )
+                .group_by(PageSEMInventory.url)
+                .subquery()
             )
-            products_empty = (
-                product_list is None or 
-                (isinstance(product_list, list) and len(product_list) == 0) or
-                product_list == []
+
+            all_latest = session.execute(
+                select(
+                    PageSEMInventory.url,
+                    PageSEMInventory.page_id,
+                    PageSEMInventory.primary_category,
+                    PageSEMInventory.vertical,
+                    PageSEMInventory.brand_list,
+                    PageSEMInventory.product_list
+                )
+                .join(
+                    latest_subq,
+                    sa.and_(
+                        PageSEMInventory.url == latest_subq.c.url,
+                        PageSEMInventory.id == latest_subq.c.max_id
+                    )
+                )
+            ).all()
+
+            empty_both = 0
+            for row in all_latest:
+                url, page_id, category, vertical, brand_list, product_list = row
+
+                brands_empty = (
+                    brand_list is None or
+                    (isinstance(brand_list, list) and len(brand_list) == 0) or
+                    brand_list == []
+                )
+                products_empty = (
+                    product_list is None or
+                    (isinstance(product_list, list) and len(product_list) == 0) or
+                    product_list == []
+                )
+
+                if brands_empty and products_empty:
+                    empty_both += 1
+
+        print(
+            "[pages_empty_brands_products] "
+            f"urls_checked={len(all_latest)}, urls_empty_both={empty_both}"
+        )
+    except Exception as e:
+        print(f"[pages_empty_brands_products] ERROR: {e}")
+
+
+def _run_ensure_all_airtable_in_db_script(fix: bool = False) -> None:
+    """
+    Background runner for scripts/database/ensure_all_airtable_in_db.py.
+
+    This uses the existing CLI script so we don't duplicate complex logic.
+    All output goes to the application logs / ECS task logs.
+    """
+    try:
+        backend_root = Path(__file__).resolve().parents[2]
+        script_path = backend_root / "scripts" / "database" / "ensure_all_airtable_in_db.py"
+
+        # Use the same Python executable as the running app (venv-aware)
+        cmd = [sys.executable or "python", str(script_path)]
+        if fix:
+            cmd.append("--fix")
+
+        print(f"[ensure_all_airtable_in_db] Starting script: {' '.join(cmd)} (cwd={backend_root})")
+
+        # Force UTF-8 stdio in the child so emoji/Unicode prints don't crash on Windows consoles
+        env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(backend_root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=1,
+        )
+
+        # Stream output safely as UTF-8, ignoring malformed bytes so we never crash on encoding
+        assert proc.stdout is not None
+        for raw_line in iter(proc.stdout.readline, b""):
+            try:
+                line = raw_line.decode("utf-8", errors="replace").rstrip()
+            except Exception:
+                # Fallback: best-effort decode
+                line = raw_line.decode(errors="replace").rstrip()
+            print(f"[ensure_all_airtable_in_db] {line}")
+
+        proc.wait()
+        print(f"[ensure_all_airtable_in_db] Script finished with return code {proc.returncode}")
+    except Exception as e:
+        print(f"[ensure_all_airtable_in_db] ERROR running ensure_all_airtable_in_db.py: {e}")
+
+
+def _run_fix_all_missing_airtable_ids_script(fix: bool = False) -> None:
+    """
+    Background runner for scripts/database/fix_all_missing_airtable_ids.py.
+
+    This ONLY updates existing catalogued rows that are missing airtable_id
+    (and backfills page_status, vertical, primary_category). It does NOT
+    insert any new URLs into the database.
+    """
+    try:
+        backend_root = Path(__file__).resolve().parents[2]
+        script_path = backend_root / "scripts" / "database" / "fix_all_missing_airtable_ids.py"
+
+        cmd = [sys.executable or "python", str(script_path)]
+        if fix:
+            cmd.append("--fix")
+
+        print(f"[fix_all_missing_airtable_ids] Starting script: {' '.join(cmd)} (cwd={backend_root})")
+
+        env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(backend_root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=1,
+        )
+
+        assert proc.stdout is not None
+        for raw_line in iter(proc.stdout.readline, b""):
+            try:
+                line = raw_line.decode("utf-8", errors="replace").rstrip()
+            except Exception:
+                line = raw_line.decode(errors="replace").rstrip()
+            print(f"[fix_all_missing_airtable_ids] {line}")
+
+        proc.wait()
+        print(f"[fix_all_missing_airtable_ids] Script finished with return code {proc.returncode}")
+    except Exception as e:
+        print(f"[fix_all_missing_airtable_ids] ERROR running fix_all_missing_airtable_ids.py: {e}")
+
+
+@router.post("/admin/ensure-all-airtable-in-db")
+async def ensure_all_airtable_in_db_endpoint(
+    background_tasks: BackgroundTasks,
+    fix: bool = Query(False, description="If true, run with --fix to update DB; otherwise dry-run only."),
+    user_info: dict = Depends(extract_user_info),
+):
+    """
+    Trigger the ensure_all_airtable_in_db.py script as a background job.
+
+    - Dry-run mode (fix=false): analysis only, no DB changes.
+      Equivalent to:
+          cd backend && python scripts/database/ensure_all_airtable_in_db.py
+
+    - Fix mode (fix=true): actually updates existing rows to backfill
+      airtable_id, primary_category, and vertical.
+      Equivalent to:
+          cd backend && python scripts/database/ensure_all_airtable_in_db.py --fix
+
+    In both cases this endpoint immediately returns {"status": "triggered"}
+    and progress is visible in the application logs.
+    """
+    if not user_info.get("authorized"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."}
+        )
+
+    background_tasks.add_task(_run_ensure_all_airtable_in_db_script, fix)
+    return {"status": "triggered", "mode": "fix" if fix else "dry_run"}
+
+
+@router.post("/admin/fix-all-missing-airtable-ids")
+async def fix_all_missing_airtable_ids_endpoint(
+    background_tasks: BackgroundTasks,
+    fix: bool = Query(False, description="If true, run with --fix to update DB; otherwise dry-run only."),
+    user_info: dict = Depends(extract_user_info),
+):
+    """
+    Trigger the fix_all_missing_airtable_ids.py script as a background job.
+
+    This script ONLY updates existing catalogued rows that are missing airtable_id
+    (and backfills page_status, vertical, primary_category). It does NOT insert
+    new URLs into the database.
+
+    - Dry-run mode (fix=false): analysis only, no DB changes.
+      Equivalent to:
+          cd backend && python scripts/database/fix_all_missing_airtable_ids.py
+
+    - Fix mode (fix=true): actually updates existing rows.
+      Equivalent to:
+          cd backend && python scripts/database/fix_all_missing_airtable_ids.py --fix
+
+    In both cases this endpoint immediately returns {"status": "triggered"}
+    and progress is visible in the logs with [fix_all_missing_airtable_ids] prefixes.
+    """
+    if not user_info.get("authorized"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."}
+        )
+
+    background_tasks.add_task(_run_fix_all_missing_airtable_ids_script, fix)
+    return {"status": "triggered", "mode": "fix" if fix else "dry_run"}
+
+
+@router.get("/admin/missing-airtable-summary")
+async def missing_airtable_summary(
+    user_info: dict = Depends(extract_user_info),
+):
+    """
+    Lightweight summary of how many rows/URLs are missing airtable_id.
+
+    This is fast and safe to call from Swagger to verify the impact
+    of running ensure_all_airtable_in_db (dry-run or fix).
+    """
+    if not user_info.get("authorized"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."}
+        )
+
+    with get_session() as session:
+        # Total rows missing airtable_id
+        total_rows = session.execute(
+            sa.text("SELECT COUNT(*) FROM pages_sem_inventory WHERE airtable_id IS NULL")
+        ).scalar() or 0
+
+        # Distinct URLs missing airtable_id
+        distinct_urls = session.execute(
+            sa.text("SELECT COUNT(DISTINCT url) FROM pages_sem_inventory WHERE airtable_id IS NULL")
+        ).scalar() or 0
+
+        # Sample a few rows to sanity-check
+        sample = session.execute(
+            sa.text(
+                """
+                SELECT page_id, url, status_code, catalogued, page_status, primary_category, vertical
+                FROM pages_sem_inventory
+                WHERE airtable_id IS NULL
+                ORDER BY last_seen DESC
+                LIMIT 10
+                """
             )
-            
-            if brands_empty and products_empty:
-                empty_both.append({
-                    "url": url,
-                    "page_id": page_id,
-                    "primary_category": category,
-                    "vertical": vertical,
-                    "brand_count": 0,
-                    "product_count": 0,
-                })
-        
-        return {
-            "total_unique_urls_checked": len(all_latest),
-            "urls_empty_brands_products_count": len(empty_both),
-            "urls_empty_brands_products": empty_both,
+        ).fetchall()
+
+    sample_items = [
+        {
+            "page_id": row[0],
+            "url": row[1],
+            "status_code": row[2],
+            "catalogued": row[3],
+            "page_status": row[4],
+            "primary_category": row[5],
+            "vertical": row[6],
         }
+        for row in sample
+    ]
+
+    return {
+        "rows_missing_airtable_id": int(total_rows),
+        "distinct_urls_missing_airtable_id": int(distinct_urls),
+        "sample_missing_airtable": sample_items,
+    }
 
 
 @router.post("/track/dashboard")
