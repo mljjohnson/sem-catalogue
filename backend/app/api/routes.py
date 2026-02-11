@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 import sys
 
-from fastapi import APIRouter, Query, BackgroundTasks
+from fastapi import APIRouter, Query, BackgroundTasks, File, UploadFile
 from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import csv
@@ -22,7 +22,7 @@ from sqlalchemy import select
 from pydantic import BaseModel
 
 from app.services.airtable import airtable_service
-from app.services.fix_missing_airtable_ids import run_fix_missing_airtable_ids
+from app.services.fix_missing_airtable_ids import run_fix_missing_airtable_ids, parse_airtable_from_file
 from app.api.routes_ai import router as ai_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
@@ -762,6 +762,7 @@ async def ensure_all_airtable_in_db_endpoint(
 def fix_all_missing_airtable_ids_endpoint(
     fix: bool = Query(False, description="If true, update DB; otherwise dry-run only."),
     batch_size: Optional[int] = Query(None, description="Max rows per run (default from env or 200)."),
+    file: Optional[UploadFile] = File(None, description="Optional Excel (.xlsx, .xls) or CSV export from Airtable. When provided, uses this instead of fetching from Airtable API (avoids memory load)."),
     user_info: dict = Depends(extract_user_info),
 ):
     """
@@ -771,6 +772,8 @@ def fix_all_missing_airtable_ids_endpoint(
     Executes synchronously when the API is hit and returns the result as JSON.
     - fix=false: dry-run, no DB changes.
     - fix=true: apply updates for one batch.
+    - file: optional Airtable export (Excel/CSV). When provided, reads from file instead
+      of calling Airtable API. Avoids memory issues in ECS.
     """
     if not user_info.get("authorized"):
         return JSONResponse(
@@ -778,8 +781,29 @@ def fix_all_missing_airtable_ids_endpoint(
             content={"error": "Unauthorized. Admin access required."}
         )
 
-    result = run_fix_missing_airtable_ids(dry_run=not fix, batch_size=batch_size)
-    return result
+    airtable_records = None
+    if file and file.filename:
+        try:
+            content = file.file.read()
+            airtable_records = parse_airtable_from_file(content, file.filename)
+        except ValueError as e:
+            return JSONResponse(status_code=400, content={"error": str(e)})
+
+    try:
+        result = run_fix_missing_airtable_ids(
+            dry_run=not fix,
+            batch_size=batch_size,
+            airtable_records=airtable_records,
+        )
+        if airtable_records is not None:
+            result["source"] = "file"
+        return result
+    except Exception as e:
+        logging.exception("fix-all-missing-airtable-ids failed")
+        return JSONResponse(
+            status_code=500,
+            content={"error": str(e), "type": type(e).__name__},
+        )
 
 
 @router.get("/admin/missing-airtable-summary")

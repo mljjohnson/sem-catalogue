@@ -26,6 +26,7 @@ tenacity==9.0.0
 loguru==0.7.2
 cryptography==46.0.5
 PyJWT==2.8.0
+python-multipart==0.0.22
 
 # AI & External Services
 openai==1.107.1
