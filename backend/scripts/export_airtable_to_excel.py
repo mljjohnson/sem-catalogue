@@ -19,9 +19,14 @@ from datetime import datetime
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
+# Load .env from backend dir
+from dotenv import load_dotenv
+load_dotenv(backend_dir / ".env")
+
 import pandas as pd
 from loguru import logger
 
+from app.core.config import settings
 from app.services.airtable import airtable_service
 
 
@@ -38,9 +43,18 @@ def export_airtable_to_excel(output_dir: Path = None) -> Path:
     if output_dir is None:
         output_dir = backend_dir / "data" / "exports"
     output_dir.mkdir(parents=True, exist_ok=True)
-    
+
+    if airtable_service is None or not settings.airtable_pat:
+        raise ValueError(
+            "AIRTABLE_PAT is not set. Add it to backend/.env:\n"
+            "  AIRTABLE_PAT=patXXX...\n"
+            "  AIRTABLE_BASE_ID=...\n"
+            "  AIRTABLE_TABLE_ID=...\n"
+            "  AIRTABLE_VIEW_ID=..."
+        )
+
     logger.info("📡 Fetching all records from Airtable...")
-    
+
     try:
         # Fetch all records from Airtable
         records = airtable_service.fetch_all_records()

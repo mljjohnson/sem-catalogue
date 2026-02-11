@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "../src/header.css";
 import StagingBanner from "../src/components/StagingBanner";
+import SlackHelpButton from "../src/components/SlackHelpButton";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -44,6 +45,7 @@ export default function RootLayout({
           <main style={{ background: "transparent" }}>
             {children}
           </main>
+          <SlackHelpButton />
         </div>
       </body>
     </html>
