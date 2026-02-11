@@ -22,6 +22,7 @@ from sqlalchemy import select
 from pydantic import BaseModel
 
 from app.services.airtable import airtable_service
+from app.services.fix_missing_airtable_ids import run_fix_missing_airtable_ids
 from app.api.routes_ai import router as ai_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
@@ -726,50 +727,6 @@ def _run_ensure_all_airtable_in_db_script(fix: bool = False) -> None:
         print(f"[ensure_all_airtable_in_db] ERROR running ensure_all_airtable_in_db.py: {e}")
 
 
-def _run_fix_all_missing_airtable_ids_script(fix: bool = False) -> None:
-    """
-    Background runner for scripts/database/fix_all_missing_airtable_ids.py.
-
-    This ONLY updates existing catalogued rows that are missing airtable_id
-    (and backfills page_status, vertical, primary_category). It does NOT
-    insert any new URLs into the database.
-    """
-    try:
-        backend_root = Path(__file__).resolve().parents[2]
-        script_path = backend_root / "scripts" / "database" / "fix_all_missing_airtable_ids.py"
-
-        cmd = [sys.executable or "python", str(script_path)]
-        if fix:
-            cmd.append("--fix")
-
-        print(f"[fix_all_missing_airtable_ids] Starting script: {' '.join(cmd)} (cwd={backend_root})")
-
-        env = os.environ.copy()
-        env.setdefault("PYTHONIOENCODING", "utf-8")
-
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(backend_root),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=1,
-        )
-
-        assert proc.stdout is not None
-        for raw_line in iter(proc.stdout.readline, b""):
-            try:
-                line = raw_line.decode("utf-8", errors="replace").rstrip()
-            except Exception:
-                line = raw_line.decode(errors="replace").rstrip()
-            print(f"[fix_all_missing_airtable_ids] {line}")
-
-        proc.wait()
-        print(f"[fix_all_missing_airtable_ids] Script finished with return code {proc.returncode}")
-    except Exception as e:
-        print(f"[fix_all_missing_airtable_ids] ERROR running fix_all_missing_airtable_ids.py: {e}")
-
-
 @router.post("/admin/ensure-all-airtable-in-db")
 async def ensure_all_airtable_in_db_endpoint(
     background_tasks: BackgroundTasks,
@@ -802,28 +759,18 @@ async def ensure_all_airtable_in_db_endpoint(
 
 
 @router.post("/admin/fix-all-missing-airtable-ids")
-async def fix_all_missing_airtable_ids_endpoint(
-    background_tasks: BackgroundTasks,
-    fix: bool = Query(False, description="If true, run with --fix to update DB; otherwise dry-run only."),
+def fix_all_missing_airtable_ids_endpoint(
+    fix: bool = Query(False, description="If true, update DB; otherwise dry-run only."),
+    batch_size: Optional[int] = Query(None, description="Max rows per run (default from env or 200)."),
     user_info: dict = Depends(extract_user_info),
 ):
     """
-    Trigger the fix_all_missing_airtable_ids.py script as a background job.
+    Run fix logic in-process: backfill airtable_id, vertical, primary_category
+    for catalogued pages that are missing them. Only updates existing rows (no inserts).
 
-    This script ONLY updates existing catalogued rows that are missing airtable_id
-    (and backfills page_status, vertical, primary_category). It does NOT insert
-    new URLs into the database.
-
-    - Dry-run mode (fix=false): analysis only, no DB changes.
-      Equivalent to:
-          cd backend && python scripts/database/fix_all_missing_airtable_ids.py
-
-    - Fix mode (fix=true): actually updates existing rows.
-      Equivalent to:
-          cd backend && python scripts/database/fix_all_missing_airtable_ids.py --fix
-
-    In both cases this endpoint immediately returns {"status": "triggered"}
-    and progress is visible in the logs with [fix_all_missing_airtable_ids] prefixes.
+    Executes synchronously when the API is hit and returns the result as JSON.
+    - fix=false: dry-run, no DB changes.
+    - fix=true: apply updates for one batch.
     """
     if not user_info.get("authorized"):
         return JSONResponse(
@@ -831,8 +778,8 @@ async def fix_all_missing_airtable_ids_endpoint(
             content={"error": "Unauthorized. Admin access required."}
         )
 
-    background_tasks.add_task(_run_fix_all_missing_airtable_ids_script, fix)
-    return {"status": "triggered", "mode": "fix" if fix else "dry_run"}
+    result = run_fix_missing_airtable_ids(dry_run=not fix, batch_size=batch_size)
+    return result
 
 
 @router.get("/admin/missing-airtable-summary")
