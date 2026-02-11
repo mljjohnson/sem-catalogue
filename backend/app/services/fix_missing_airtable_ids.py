@@ -4,13 +4,90 @@ Backfill airtable_id, vertical, primary_category for catalogued pages that are m
 Used by:
 - API POST /admin/fix-all-missing-airtable-ids (calls run_fix_missing_airtable_ids)
 - CLI: scripts/database/fix_all_missing_airtable_ids.py
+
+Supports two data sources:
+- Airtable API (default) - loads into memory
+- Uploaded Excel/CSV - read from file, avoids API call and reduces memory
 """
+import io
+import logging
 import os
 
+import pandas as pd
 import sqlalchemy as sa
 
 from app.models.db import get_session
 from app.services.airtable import airtable_service
+
+log = logging.getLogger(__name__)
+
+# Column name alternatives for Airtable export (Excel/CSV from Airtable)
+URL_COLS = ("DE: Landing Page", "Landing Page", "landing_page", "url", "URL")
+RECORD_ID_COLS = ("Record ID", "record_id", "airtable_record_id", "id", "ID")
+VERTICAL_COLS = ("DE: Vertical", "Vertical", "vertical")
+CATEGORY_COLS = ("DE: Category", "primary_category", "Primary Category", "Category", "category")
+
+
+def _find_col(df: pd.DataFrame, candidates: tuple[str, ...]) -> str | None:
+    """Return first column name that exists (case-insensitive)."""
+    cols_lower = {c.lower(): c for c in df.columns}
+    for cand in candidates:
+        if cand.lower() in cols_lower:
+            return cols_lower[cand.lower()]
+    return None
+
+
+def parse_airtable_from_file(content: bytes, filename: str) -> list[dict]:
+    """
+    Parse Excel (.xlsx, .xls) or CSV exported from Airtable into our record format.
+
+    Uses flexible column matching for common Airtable export column names.
+    Returns list of dicts with: landing_page, airtable_record_id, vertical, primary_category.
+    """
+    name_lower = filename.lower() if filename else ""
+    if name_lower.endswith(".csv"):
+        df = pd.read_csv(io.BytesIO(content))
+    elif name_lower.endswith((".xlsx", ".xls")):
+        df = pd.read_excel(io.BytesIO(content))
+    else:
+        raise ValueError("File must be .csv, .xlsx, or .xls")
+
+    url_col = _find_col(df, URL_COLS)
+    if not url_col:
+        raise ValueError(f"Could not find URL column. Expected one of: {URL_COLS}")
+
+    record_id_col = _find_col(df, RECORD_ID_COLS)
+    if not record_id_col:
+        raise ValueError(f"Could not find Record ID column. Expected one of: {RECORD_ID_COLS}")
+
+    vertical_col = _find_col(df, VERTICAL_COLS)
+    category_col = _find_col(df, CATEGORY_COLS)
+
+    records = []
+    excluded_domains = ("usatoday.com", "cnn.com")
+    for _, row in df.iterrows():
+        url = row.get(url_col)
+        if pd.isna(url) or not str(url).strip():
+            continue
+        url = str(url).strip()
+        if any(d in url.lower() for d in excluded_domains):
+            continue
+        rec_id = row.get(record_id_col)
+        if pd.isna(rec_id):
+            continue
+        def _val(col):
+            if not col or col not in row.index:
+                return None
+            x = row[col]
+            return None if pd.isna(x) else str(x).strip()
+
+        records.append({
+            "landing_page": url,
+            "airtable_record_id": str(rec_id).strip(),
+            "vertical": _val(vertical_col),
+            "primary_category": _val(category_col),
+        })
+    return records
 
 
 def _normalize_url(url: str) -> str:
@@ -28,6 +105,7 @@ def _normalize_url(url: str) -> str:
 def run_fix_missing_airtable_ids(
     dry_run: bool = True,
     batch_size: int | None = None,
+    airtable_records: list[dict] | None = None,
 ) -> dict:
     """
     Fix catalogued pages that are missing airtable_id, in one batch.
@@ -35,6 +113,7 @@ def run_fix_missing_airtable_ids(
     - Only updates existing rows (no inserts).
     - Updates: airtable_id, vertical, primary_category.
     - Processes at most `batch_size` rows per run (default from env FIX_AIRTABLE_BATCH_SIZE or 200).
+    - airtable_records: if provided, use this instead of fetching from Airtable API (e.g. from uploaded Excel).
 
     Returns a dict with: fixed, not_in_airtable, remaining, batch_size, batch_processed, total_missing_before.
     """
@@ -81,7 +160,12 @@ def run_fix_missing_airtable_ids(
             "dry_run": dry_run,
         }
 
-    airtable_records = airtable_service.fetch_all_records()
+    if airtable_records is not None:
+        log.info("Using %d records from uploaded file", len(airtable_records))
+    else:
+        log.info("Fetching Airtable records for fix_missing_airtable_ids...")
+        airtable_records = airtable_service.fetch_all_records()
+        log.info("Airtable fetch done")
     airtable_by_url: dict[str, dict] = {}
     for record in airtable_records:
         url = record.get("landing_page")
