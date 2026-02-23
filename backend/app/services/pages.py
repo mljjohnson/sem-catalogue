@@ -187,6 +187,7 @@ def query_pages(
     publisher: Optional[str] = None,
     search: Optional[str] = None,
     affiliate_search: Optional[str] = None,  # New: separate search for affiliate links
+    item_id: Optional[str] = None,  # Filter pages that list this product item_id
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = None,  # New: filter by page groups
     limit: int = 50,
@@ -195,7 +196,6 @@ def query_pages(
 ) -> Tuple[List[Dict[str, Any]], int]:
     # IMPORTANT: Only get the latest catalogued version of each URL
     # AND only show URLs that exist in Airtable (airtable_id IS NOT NULL)
-    # Using a subquery to get the max ID (most recent record) for each page_id
     latest_subq = (
         select(
             PageSEMInventory.page_id,
@@ -220,16 +220,14 @@ def query_pages(
     # Filter by page_status
     # If "all", don't filter by status at all
     # If None (not provided), default to Active only
-    # Otherwise filter by the specified status
     if page_status == "all":
-        # Show all pages regardless of status
-        pass
+        pass  # Show all pages
     elif page_status == "Active":
         q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
+        # Default: only show Active pages or pages without status
     elif page_status == "Paused":
         q = q.where(PageSEMInventory.page_status == "Paused")
     elif page_status is None:
-        # Default: only show Active pages or pages without status
         q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
     
     # Filter out excluded domains
@@ -403,6 +401,39 @@ def query_pages(
             
             # Filter by page_ids that have matching affiliate links
             q = q.where(PageSEMInventory.page_id.in_(affiliate_search_subq))
+
+    # Filter by item_id (pages that list this product)
+    if item_id:
+        iid = (item_id or "").strip()
+        if iid:
+            latest_extract_subq = (
+                select(
+                    PageAIExtract.page_id,
+                    func.max(PageAIExtract.id).label('max_id')
+                )
+                .group_by(PageAIExtract.page_id)
+                .subquery()
+            )
+            # Match item_id in listings or other_promotions (JSON text search)
+            pattern1 = f'%"item_id": "{iid}"%'
+            pattern2 = f'%"item_id":"{iid}"%'
+            item_id_cond = or_(
+                sa.cast(PageAIExtract.data, sa.String).like(pattern1),
+                sa.cast(PageAIExtract.data, sa.String).like(pattern2),
+            )
+            item_id_subq = (
+                select(PageAIExtract.page_id)
+                .join(
+                    latest_extract_subq,
+                    and_(
+                        PageAIExtract.page_id == latest_extract_subq.c.page_id,
+                        PageAIExtract.id == latest_extract_subq.c.max_id
+                    )
+                )
+                .where(item_id_cond)
+                .distinct()
+            )
+            q = q.where(PageSEMInventory.page_id.in_(item_id_subq))
     
     # Filter by page groups (if specified)
     if page_groups:
@@ -471,7 +502,7 @@ def query_pages(
                 .join(latest_ids_subquery, 
                       (PageAIExtract.page_id == latest_ids_subquery.c.page_id) &
                       (PageAIExtract.id == latest_ids_subquery.c.max_id))
-            ).scalars(            ).all()
+            ).scalars().all()
             
             for extract in extracts:
                 if isinstance(extract.data, dict):

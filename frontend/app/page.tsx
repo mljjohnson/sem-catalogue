@@ -88,6 +88,7 @@ type PagesResponse = {
 type Filters = {
   search?: string;
   affiliate_search?: string;
+  item_id?: string;
   coupons?: boolean | null;
   promotions?: boolean | null;
   brands?: string[];
@@ -112,9 +113,6 @@ export default function HomePage() {
   const [loading, setLoading] = React.useState(false);
   const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], page_groups: [] });
   const [listModal, setListModal] = React.useState<{ open: boolean; title: string; items: string[]; note?: string }>( { open: false, title: "", items: [] } );
-  const [itemIdSearch, setItemIdSearch] = React.useState("");
-  const [itemIdResults, setItemIdResults] = React.useState<{ product: any; pages: any[] } | null>(null);
-  const [itemIdLoading, setItemIdLoading] = React.useState(false);
 
   const fetchPages = React.useCallback(async () => {
     setLoading(true);
@@ -122,6 +120,7 @@ export default function HomePage() {
       {
         search: filters.search || undefined,
         affiliate_search: filters.affiliate_search || undefined,
+        item_id: filters.item_id || undefined,
         coupons: filters.coupons ?? undefined,
         promotions: filters.promotions ?? undefined,
         brands: filters.brands && filters.brands.length ? filters.brands : undefined,
@@ -146,25 +145,6 @@ export default function HomePage() {
   React.useEffect(() => {
     fetchPages();
   }, [fetchPages]);
-
-  const searchByItemId = React.useCallback(async () => {
-    const id = (itemIdSearch || "").trim();
-    if (!id) return;
-    setItemIdLoading(true);
-    setItemIdResults(null);
-    try {
-      const res = await axios.get(`${API_BASE}/products/pages-by-item-id`, { params: { item_id: id } });
-      if (res.data?.error) {
-        setItemIdResults({ product: { item_id: id, product_name: "", brand_name: "", affiliate_url: "" }, pages: [] });
-      } else {
-        setItemIdResults({ product: res.data.product || {}, pages: res.data.pages || [] });
-      }
-    } catch {
-      setItemIdResults({ product: { item_id: id }, pages: [] });
-    } finally {
-      setItemIdLoading(false);
-    }
-  }, [itemIdSearch]);
 
   // Track dashboard view
   React.useEffect(() => {
@@ -509,6 +489,7 @@ export default function HomePage() {
         publisher: filters.publisher || undefined,
         status: typeof filters.status === "number" ? filters.status : undefined,
         affiliate_search: filters.affiliate_search || undefined,
+        item_id: filters.item_id || undefined,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         sort: filters.sort || "last_seen:desc",
@@ -567,10 +548,8 @@ export default function HomePage() {
               <Input.Search
                 allowClear
                 placeholder="Search by item_id…"
-                value={itemIdSearch}
-                onChange={(e) => setItemIdSearch(e.target.value)}
-                onSearch={searchByItemId}
-                enterButton={<Button className="gradient-btn" icon={<BarcodeOutlined />} loading={itemIdLoading} />}
+                onSearch={(v) => setFilters((f) => ({ ...f, item_id: (v || "").trim() || undefined, offset: 0 }))}
+                enterButton={<Button className="gradient-btn" icon={<BarcodeOutlined />} />}
                 style={{ width: "100%" }}
               />
             </div>
@@ -755,61 +734,6 @@ export default function HomePage() {
             renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
             locale={{ emptyText: "No items" }}
           />
-        </Modal>
-
-        <Modal
-          open={itemIdResults !== null}
-          title={
-            <Space>
-              <BarcodeOutlined />
-              <span>URLs for item_id: {itemIdResults?.product?.item_id || itemIdSearch}</span>
-            </Space>
-          }
-          onCancel={() => setItemIdResults(null)}
-          footer={<Button onClick={() => setItemIdResults(null)}>Close</Button>}
-          width={800}
-        >
-          {itemIdResults && (
-            <Space direction="vertical" size={16} style={{ width: "100%" }}>
-              {itemIdResults.product?.product_name || itemIdResults.product?.brand_name ? (
-                <div>
-                  <Typography.Text strong>{itemIdResults.product.product_name || itemIdResults.product.brand_name}</Typography.Text>
-                  {itemIdResults.product.brand_name && (
-                    <Typography.Text type="secondary" style={{ marginLeft: 8 }}>({itemIdResults.product.brand_name})</Typography.Text>
-                  )}
-                </div>
-              ) : null}
-              {itemIdResults.pages.length === 0 ? (
-                <Typography.Text type="secondary">No URLs found for this item_id.</Typography.Text>
-              ) : (
-                <>
-                  <Typography.Text type="secondary">
-                    {itemIdResults.pages.length} URL{itemIdResults.pages.length !== 1 ? "s" : ""} list this product:
-                  </Typography.Text>
-                  <List
-                    size="small"
-                    dataSource={itemIdResults.pages}
-                    renderItem={(p: any) => (
-                      <List.Item
-                        actions={[
-                          <Link key="view" href={`/page/${p.page_id}`}>View details</Link>,
-                        ]}
-                      >
-                        <List.Item.Meta
-                          title={
-                            <a href={p.url} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", fontSize: 13 }}>
-                              {p.url || p.page_id}
-                            </a>
-                          }
-                          description={p.position ? `Position: ${p.position}` : `Page ID: ${p.page_id}`}
-                        />
-                      </List.Item>
-                    )}
-                  />
-                </>
-              )}
-            </Space>
-          )}
         </Modal>
     </div>
     </ConfigProvider>
