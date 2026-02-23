@@ -9,6 +9,7 @@ from loguru import logger
 from app.crawler.scrape import fetch_html, fetch_screenshot
 from app.ai.extract import extract_with_openai
 from app.ai.reconcile import reconcile_one
+from app.utils.item_id_extract import enrich_extract_data
 from app.crawler.run import extract_canonical, extract_page_meta
 from app.utils.canonical import normalize_url, page_id_from_canonical
 from app.utils.mappings import map_vertical
@@ -227,6 +228,11 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
         raise
     t_ai_end = time.perf_counter()
     logger.info("OpenAI response received for {} in {:.2f}s", url, (t_ai_end - t_ai_start))
+
+    # Enrich listings and other_promotions with item_id from full HTML scan
+    if isinstance(data, dict):
+        data = enrich_extract_data(html or "", data)
+
     merged = reconcile_one(data if isinstance(data, dict) else {})
     logger.info("Merged signals for {} has_promotions={} brands={} products={}", url, merged.get("has_promotions"), len(merged.get("brand_list", [])), len(merged.get("product_list", [])))
 

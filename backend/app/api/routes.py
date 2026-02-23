@@ -28,6 +28,7 @@ from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
 from app.api.metrics import router as metrics_router
 from app.api.routes_utils import router as utils_router
+from app.api.products import router as products_router
 from app.services.pages import query_pages
 from app.utils.user_auth import extract_user_info
 from fastapi import Request, Header, Depends
@@ -906,6 +907,7 @@ router.include_router(data_gaps_router)
 router.include_router(task_logs_router)
 router.include_router(metrics_router)
 router.include_router(utils_router)
+router.include_router(products_router)
 
 
 @router.get("/pages")
@@ -921,6 +923,7 @@ def list_pages(
     publisher: Optional[str] = None,
     search: Optional[str] = None,
     affiliate_search: Optional[str] = None,
+    item_id: Optional[str] = None,
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     limit: int = 50,
@@ -941,6 +944,7 @@ def list_pages(
             publisher=publisher,
             search=search,
             affiliate_search=affiliate_search,
+            item_id=item_id,
             page_status=page_status,
             page_groups=page_groups,
             limit=limit,
@@ -963,6 +967,7 @@ def export_pages_csv(
     publisher: Optional[str] = None,
     search: Optional[str] = None,
     affiliate_search: Optional[str] = None,
+    item_id: Optional[str] = None,
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     sort: Optional[str] = "page_id:asc",
@@ -981,6 +986,7 @@ def export_pages_csv(
             publisher=publisher,
             search=search,
             affiliate_search=affiliate_search,
+            item_id=item_id,
             page_status=page_status,
             page_groups=page_groups,
             limit=100000,

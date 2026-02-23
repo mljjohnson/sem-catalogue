@@ -47,6 +47,20 @@ class PageBrand(Base):
     module_type = Column(String(64))
 
 
+class Product(Base):
+    """Global product catalog keyed by item_id (from HTML/data-ecom-product)."""
+
+    __tablename__ = "products"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    item_id = Column(String(64), nullable=False, unique=True, index=True)
+    product_name = Column(String(255), nullable=False)
+    brand_name = Column(String(255), nullable=True)
+    affiliate_url = Column(Text(), nullable=True)  # canonical
+    created_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=True)
+
+
 class PageProduct(Base):
     __tablename__ = "page_products"
 
@@ -55,6 +69,8 @@ class PageProduct(Base):
     product_name = Column(String(255), nullable=False)
     position = Column(String(8))
     module_type = Column(String(64))
+    item_id = Column(String(64), nullable=True, index=True)  # FK to products.item_id
+    affiliate_url = Column(Text(), nullable=True)  # page-specific affiliate link
 
 
 class PageAIExtract(Base):

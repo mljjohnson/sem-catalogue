@@ -63,7 +63,8 @@ def build_schema() -> Dict[str, Any]:
                         "location": {"type": "string", "enum": ["main_list", "other"]},
                         "container_type": {"type": "string", "enum": ["main_list", "sidebar", "banner", "inline", "other"]},
                         "container_selector": {"type": "string"},
-                        "has_promotion": {"type": "boolean"}
+                        "has_promotion": {"type": "boolean"},
+                        "item_id": {"type": "string"}
                     },
                     "required": [
                         "selector",
@@ -89,7 +90,8 @@ def build_schema() -> Dict[str, Any]:
                     "properties": {
                         "description": {"type": "string"},
                         "code": {"type": "string"},
-                        "affiliate_link": {"type": "string"}
+                        "affiliate_link": {"type": "string"},
+                        "item_id": {"type": "string"}
                     },
                     "required": ["description", "code", "affiliate_link"]
                 }

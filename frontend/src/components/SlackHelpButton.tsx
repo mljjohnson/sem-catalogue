@@ -61,15 +61,15 @@ export default function SlackHelpButton() {
                 fontWeight: '500',
                 padding: '8px 12px',
                 borderRadius: '6px',
-                backgroundColor: '#fff2e0',
+                backgroundColor: '#F3F4F6',
                 transition: 'background-color 0.2s',
                 display: 'block',
               }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = '#ffe4cc'
+                e.currentTarget.style.backgroundColor = '#E5E7EB'
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = '#fff2e0'
+                e.currentTarget.style.backgroundColor = '#F3F4F6'
               }}
             >
               <span style={{
@@ -90,15 +90,15 @@ export default function SlackHelpButton() {
                 fontWeight: '500',
                 padding: '8px 12px',
                 borderRadius: '6px',
-                backgroundColor: '#fff2e0',
+                backgroundColor: '#F3F4F6',
                 transition: 'background-color 0.2s',
                 display: 'block',
               }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = '#ffe4cc'
+                e.currentTarget.style.backgroundColor = '#E5E7EB'
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = '#fff2e0'
+                e.currentTarget.style.backgroundColor = '#F3F4F6'
               }}
             >
               <span style={{
@@ -119,15 +119,15 @@ export default function SlackHelpButton() {
                 fontWeight: '500',
                 padding: '8px 12px',
                 borderRadius: '6px',
-                backgroundColor: '#fff2e0',
+                backgroundColor: '#F3F4F6',
                 transition: 'background-color 0.2s',
                 display: 'block',
               }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = '#ffe4cc'
+                e.currentTarget.style.backgroundColor = '#E5E7EB'
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = '#fff2e0'
+                e.currentTarget.style.backgroundColor = '#F3F4F6'
               }}
             >
               <span style={{
