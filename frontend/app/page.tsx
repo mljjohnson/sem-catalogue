@@ -524,61 +524,57 @@ export default function HomePage() {
 
         {/* Filters */}
         <Card title="Advanced Filters" size="small" className="elevate fade-in" style={{ marginBottom: 12 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-            {/* Search inputs - equal width */}
-            <div style={{ flex: "1 1 200px", minWidth: 180, maxWidth: 280 }}>
-              <Input.Search
-                allowClear
-                placeholder="Filter by URL…"
-                onSearch={(v) => setFilters((f) => ({ ...f, search: v || undefined, offset: 0 }))}
-                enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
-                style={{ width: "100%" }}
-              />
-            </div>
-            <div style={{ flex: "1 1 200px", minWidth: 180, maxWidth: 280 }}>
-              <Input.Search
-                allowClear
-                placeholder="Filter by Affiliate Link…"
-                onSearch={(v) => setFilters((f) => ({ ...f, affiliate_search: v || undefined, offset: 0 }))}
-                enterButton={<Button className="gradient-btn" icon={<LinkOutlined />} />}
-                style={{ width: "100%" }}
-              />
-            </div>
-            <div style={{ flex: "1 1 180px", minWidth: 160, maxWidth: 240 }}>
-              <Input.Search
-                allowClear
-                placeholder="Search by item_id…"
-                onSearch={(v) => setFilters((f) => ({ ...f, item_id: (v || "").trim() || undefined, offset: 0 }))}
-                enterButton={<Button className="gradient-btn" icon={<BarcodeOutlined />} />}
-                style={{ width: "100%" }}
-              />
-            </div>
-            {/* Toggles - compact */}
-            <Space align="center" size={16} wrap style={{ flex: "0 0 auto" }}>
-              <Space align="center" size={6}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>HTTP</Typography.Text>
+          <div className="filters-grid">
+            {/* Row 1: Search inputs + HTTP + Status + Coupons */}
+            <div className="filters-row-1">
+              <div style={{ gridColumn: "span 3" }}>
+                <Input.Search
+                  allowClear
+                  placeholder="Filter by URL…"
+                  onSearch={(v) => setFilters((f) => ({ ...f, search: v || undefined, offset: 0 }))}
+                  enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Input.Search
+                  allowClear
+                  placeholder="Filter by Affiliate Link…"
+                  onSearch={(v) => setFilters((f) => ({ ...f, affiliate_search: v || undefined, offset: 0 }))}
+                  enterButton={<Button className="gradient-btn" icon={<LinkOutlined />} />}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Input.Search
+                  allowClear
+                  placeholder="Search by item_id…"
+                  onSearch={(v) => setFilters((f) => ({ ...f, item_id: (v || "").trim() || undefined, offset: 0 }))}
+                  enterButton={<Button className="gradient-btn" icon={<BarcodeOutlined />} />}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <Space align="center" size={6} style={{ gridColumn: "span 1", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>HTTP</Typography.Text>
                 <Segmented
-                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "200", value: 200 }, { label: "All", value: null }]}
                   value={filters.status as any}
                   onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))}
                 />
               </Space>
-              <Space align="center" size={6}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Status</Typography.Text>
+              <Space align="center" size={6} style={{ gridColumn: "span 1", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Status</Typography.Text>
                 <Segmented
-                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
                   value={filters.page_status === undefined ? "all" : filters.page_status}
                   onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
                 />
               </Space>
-              <Space align="center" size={6}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Coupons</Typography.Text>
+              <Space align="center" size={6} style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Coupons</Typography.Text>
                 <Segmented
-                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
                   value={filters.coupons === undefined || filters.coupons === null ? "all" : filters.coupons ? "yes" : "no"}
@@ -588,10 +584,9 @@ export default function HomePage() {
                   }}
                 />
               </Space>
-              <Space align="center" size={6}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Promos</Typography.Text>
+              <Space align="center" size={6} style={{ gridColumn: "span 1", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Promos</Typography.Text>
                 <Segmented
-                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
                   value={filters.promotions === undefined || filters.promotions === null ? "all" : filters.promotions ? "yes" : "no"}
@@ -601,12 +596,11 @@ export default function HomePage() {
                   }}
                 />
               </Space>
-            </Space>
-          </div>
+            </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginTop: 12 }}>
-            {/* Dropdowns - equal width */}
-            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
+            {/* Row 2: Dropdowns + actions */}
+            <div className="filters-row-2">
+              <div style={{ gridColumn: "span 2" }}>
               <Select
                 className={filters.brands && filters.brands.length ? "gradient-border" : undefined}
                 mode="multiple"
@@ -619,8 +613,8 @@ export default function HomePage() {
                 options={brandOptions}
                 style={{ width: "100%" }}
               />
-            </div>
-            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
               <Select
                 className={filters.primary_category ? "gradient-border" : undefined}
                 showSearch
@@ -632,8 +626,8 @@ export default function HomePage() {
                 options={categoryOptions}
                 style={{ width: "100%" }}
               />
-            </div>
-            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
               <Select
                 className={filters.vertical ? "gradient-border" : undefined}
                 showSearch
@@ -645,8 +639,8 @@ export default function HomePage() {
                 options={verticalOptions}
                 style={{ width: "100%" }}
               />
-            </div>
-            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
               <Select
                 className={filters.page_groups && filters.page_groups.length ? "gradient-border" : undefined}
                 mode="multiple"
@@ -659,8 +653,8 @@ export default function HomePage() {
                 options={pageGroupOptions}
                 style={{ width: "100%" }}
               />
-            </div>
-            <div style={{ flex: "1 1 140px", minWidth: 120, maxWidth: 180 }}>
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
               <Select
                 className={filters.publisher ? "gradient-border" : undefined}
                 showSearch
@@ -672,13 +666,14 @@ export default function HomePage() {
                 options={publisherOptions}
                 style={{ width: "100%" }}
               />
+              </div>
+              <Space size={8} style={{ gridColumn: "span 2", justifySelf: "end" }}>
+                <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
+                <a href={exportUrl} target="_blank" rel="noreferrer">
+                  <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
+                </a>
+                </Space>
             </div>
-            <Space size={8} style={{ marginLeft: "auto" }}>
-              <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
-              <a href={exportUrl} target="_blank" rel="noreferrer">
-                <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
-              </a>
-            </Space>
           </div>
           <div style={{ marginTop: 12, color: "#888", fontSize: 13 }}>
             Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
