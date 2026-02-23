@@ -4,7 +4,7 @@ import React from "react";
 import "@ant-design/v5-patch-for-react-19";
 import { useParams } from "next/navigation";
 import axios from "axios";
-import { Card, Typography, Tag, Table, Skeleton } from "antd";
+import { Card, Typography, Tag, Table, Skeleton, Space } from "antd";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
@@ -53,11 +53,13 @@ export default function PageDetail() {
             </Typography.Text>
           ) : null}
         </Typography.Title>
-        {data?.last_seen && (
-          <Typography.Text type="secondary" style={{ fontSize: 14 }}>
-            Last seen: {new Date(data.last_seen).toLocaleDateString()}
-          </Typography.Text>
-        )}
+        <Space direction="vertical" size={0} style={{ marginTop: 8 }}>
+          {data?.last_seen && (
+            <Typography.Text type="secondary" style={{ fontSize: 14 }}>
+              Last seen: {new Date(data.last_seen).toLocaleDateString()}
+            </Typography.Text>
+          )}
+        </Space>
         <div className="title-accent" />
       </div>
 
@@ -97,7 +99,12 @@ export default function PageDetail() {
                 scroll={{ x: true }}
                 columns={[
                   { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140 },
-                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string, r: any) => v || r.product_offer_name },
+                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 200, render: (v: string, r: any) => (
+                    <Space direction="vertical" size={0}>
+                      <span>{v || r.product_offer_name}</span>
+                      {r.item_id && <Typography.Text code copyable style={{ fontSize: 12 }}>{r.item_id}</Typography.Text>}
+                    </Space>
+                  )},
                   { title: "Description", dataIndex: "description", key: "description" },
                   { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <span />) },
                   { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
@@ -117,7 +124,12 @@ export default function PageDetail() {
               tableLayout="fixed"
               scroll={{ x: true }}
               columns={[
-                { title: "Description", dataIndex: "description", key: "description" },
+                { title: "Description", dataIndex: "description", key: "description", render: (v: string, r: any) => (
+                  <Space direction="vertical" size={0}>
+                    <span>{v}</span>
+                    {r.item_id && <Typography.Text code copyable style={{ fontSize: 12 }}>{r.item_id}</Typography.Text>}
+                  </Space>
+                )},
                 { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <span />) },
                 { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
               ]}

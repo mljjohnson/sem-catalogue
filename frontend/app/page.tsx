@@ -5,7 +5,7 @@ import "@ant-design/v5-patch-for-react-19";
 import { Table, Tag, Input, Select, Button, Space, Typography, Segmented, Pagination, Flex, Divider, Tooltip, Card, Row, Col, ConfigProvider, Modal, List } from "antd";
 import Link from "next/link";
 import { Resizable } from "react-resizable";
-import { CopyOutlined, ExportOutlined, LinkOutlined, SearchOutlined } from "@ant-design/icons";
+import { CopyOutlined, ExportOutlined, LinkOutlined, SearchOutlined, BarcodeOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
 import Image from "next/image";
@@ -75,6 +75,7 @@ type PageItem = {
   airtable_id?: string | null;
   sessions?: number | null;
   page_groups?: string[];
+  item_ids?: string[];
 };
 
 type PagesResponse = {
@@ -103,7 +104,7 @@ type Filters = {
   sort?: string;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 export default function HomePage() {
   const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null, page_status: "Active" });
@@ -111,6 +112,9 @@ export default function HomePage() {
   const [loading, setLoading] = React.useState(false);
   const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], page_groups: [] });
   const [listModal, setListModal] = React.useState<{ open: boolean; title: string; items: string[]; note?: string }>( { open: false, title: "", items: [] } );
+  const [itemIdSearch, setItemIdSearch] = React.useState("");
+  const [itemIdResults, setItemIdResults] = React.useState<{ product: any; pages: any[] } | null>(null);
+  const [itemIdLoading, setItemIdLoading] = React.useState(false);
 
   const fetchPages = React.useCallback(async () => {
     setLoading(true);
@@ -142,6 +146,25 @@ export default function HomePage() {
   React.useEffect(() => {
     fetchPages();
   }, [fetchPages]);
+
+  const searchByItemId = React.useCallback(async () => {
+    const id = (itemIdSearch || "").trim();
+    if (!id) return;
+    setItemIdLoading(true);
+    setItemIdResults(null);
+    try {
+      const res = await axios.get(`${API_BASE}/products/pages-by-item-id`, { params: { item_id: id } });
+      if (res.data?.error) {
+        setItemIdResults({ product: { item_id: id, product_name: "", brand_name: "", affiliate_url: "" }, pages: [] });
+      } else {
+        setItemIdResults({ product: res.data.product || {}, pages: res.data.pages || [] });
+      }
+    } catch {
+      setItemIdResults({ product: { item_id: id }, pages: [] });
+    } finally {
+      setItemIdLoading(false);
+    }
+  }, [itemIdSearch]);
 
   // Track dashboard view
   React.useEffect(() => {
@@ -309,6 +332,20 @@ export default function HomePage() {
         const items = r.product_list || [];
         return (
           <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({ open: true, title: "Products", items, note: r.page_type === "single_product" ? "Single product page" : undefined })}>{count}</Button>
+        );
+      },
+    },
+    {
+      title: "Item IDs",
+      dataIndex: "item_ids",
+      key: "item_ids",
+      width: 100,
+      align: "center",
+      render: (_: any, r: PageItem) => {
+        const ids = r.item_ids || [];
+        if (ids.length === 0) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        return (
+          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({ open: true, title: "Item IDs", items: ids, note: "Product identifiers from this page" })}>{ids.length}</Button>
         );
       },
     },
@@ -506,42 +543,63 @@ export default function HomePage() {
 
         {/* Filters */}
         <Card title="Advanced Filters" size="small" className="elevate fade-in" style={{ marginBottom: 12 }}>
-          {/* Row 1: URL + Affiliate Link + Status + Coupons + Promotions */}
-          <Row gutter={[12, 12]} align="middle" style={{ marginBottom: 6 }}>
-            <Col flex="260px">
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+            {/* Search inputs - equal width */}
+            <div style={{ flex: "1 1 200px", minWidth: 180, maxWidth: 280 }}>
               <Input.Search
                 allowClear
                 placeholder="Filter by URL…"
                 onSearch={(v) => setFilters((f) => ({ ...f, search: v || undefined, offset: 0 }))}
                 enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
+                style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="260px">
+            </div>
+            <div style={{ flex: "1 1 200px", minWidth: 180, maxWidth: 280 }}>
               <Input.Search
                 allowClear
                 placeholder="Filter by Affiliate Link…"
                 onSearch={(v) => setFilters((f) => ({ ...f, affiliate_search: v || undefined, offset: 0 }))}
                 enterButton={<Button className="gradient-btn" icon={<LinkOutlined />} />}
+                style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="auto">
-              <Segmented className="segmented-gradient" options={[{ label: "200 only", value: 200 }, { label: "All", value: null }]} value={filters.status as any} onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))} />
-            </Col>
-            <Col flex="auto">
-              <Space align="center">
-                <Typography.Text type="secondary">Status:</Typography.Text>
+            </div>
+            <div style={{ flex: "1 1 180px", minWidth: 160, maxWidth: 240 }}>
+              <Input.Search
+                allowClear
+                placeholder="Search by item_id…"
+                value={itemIdSearch}
+                onChange={(e) => setItemIdSearch(e.target.value)}
+                onSearch={searchByItemId}
+                enterButton={<Button className="gradient-btn" icon={<BarcodeOutlined />} loading={itemIdLoading} />}
+                style={{ width: "100%" }}
+              />
+            </div>
+            {/* Toggles - compact */}
+            <Space align="center" size={16} wrap style={{ flex: "0 0 auto" }}>
+              <Space align="center" size={6}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>HTTP</Typography.Text>
                 <Segmented
+                  size="small"
+                  className="segmented-gradient"
+                  options={[{ label: "200", value: 200 }, { label: "All", value: null }]}
+                  value={filters.status as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))}
+                />
+              </Space>
+              <Space align="center" size={6}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Status</Typography.Text>
+                <Segmented
+                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
                   value={filters.page_status === undefined ? "all" : filters.page_status}
                   onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
                 />
               </Space>
-            </Col>
-            <Col flex="auto">
-              <Space align="center">
-                <Typography.Text type="secondary">Coupons:</Typography.Text>
+              <Space align="center" size={6}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Coupons</Typography.Text>
                 <Segmented
+                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
                   value={filters.coupons === undefined || filters.coupons === null ? "all" : filters.coupons ? "yes" : "no"}
@@ -551,11 +609,10 @@ export default function HomePage() {
                   }}
                 />
               </Space>
-            </Col>
-            <Col flex="auto">
-              <Space align="center">
-                <Typography.Text type="secondary">Promotions:</Typography.Text>
+              <Space align="center" size={6}>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Promos</Typography.Text>
                 <Segmented
+                  size="small"
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
                   value={filters.promotions === undefined || filters.promotions === null ? "all" : filters.promotions ? "yes" : "no"}
@@ -565,66 +622,66 @@ export default function HomePage() {
                   }}
                 />
               </Space>
-            </Col>
-          </Row>
+            </Space>
+          </div>
 
-          {/* Row 2: Brands + Categories + Verticals + Actions */}
-          <Row gutter={[12, 12]} align="middle">
-            <Col flex="240px">
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", marginTop: 12 }}>
+            {/* Dropdowns - equal width */}
+            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
               <Select
                 className={filters.brands && filters.brands.length ? "gradient-border" : undefined}
                 mode="multiple"
                 showSearch
                 allowClear
-                placeholder="Search brands…"
+                placeholder="Brands…"
                 optionFilterProp="label"
                 value={filters.brands as any}
                 onChange={(v) => setFilters((f) => ({ ...f, brands: v as string[], offset: 0 }))}
                 options={brandOptions}
                 style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="240px">
+            </div>
+            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
               <Select
                 className={filters.primary_category ? "gradient-border" : undefined}
                 showSearch
                 allowClear
-                placeholder="Search categories…"
+                placeholder="Categories…"
                 optionFilterProp="label"
                 value={filters.primary_category as any}
                 onChange={(v) => setFilters((f) => ({ ...f, primary_category: (v as string | undefined) || undefined, offset: 0 }))}
                 options={categoryOptions}
                 style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="240px">
+            </div>
+            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
               <Select
                 className={filters.vertical ? "gradient-border" : undefined}
                 showSearch
                 allowClear
-                placeholder="Search verticals…"
+                placeholder="Verticals…"
                 optionFilterProp="label"
                 value={filters.vertical as any}
                 onChange={(v) => setFilters((f) => ({ ...f, vertical: (v as string | undefined) || undefined, offset: 0 }))}
                 options={verticalOptions}
                 style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="240px">
+            </div>
+            <div style={{ flex: "1 1 160px", minWidth: 140, maxWidth: 220 }}>
               <Select
                 className={filters.page_groups && filters.page_groups.length ? "gradient-border" : undefined}
                 mode="multiple"
                 showSearch
                 allowClear
-                placeholder="Search page groups…"
+                placeholder="Page groups…"
                 optionFilterProp="label"
                 value={filters.page_groups as any}
                 onChange={(v) => setFilters((f) => ({ ...f, page_groups: v as string[], offset: 0 }))}
                 options={pageGroupOptions}
                 style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="200px">
+            </div>
+            <div style={{ flex: "1 1 140px", minWidth: 120, maxWidth: 180 }}>
               <Select
                 className={filters.publisher ? "gradient-border" : undefined}
                 showSearch
@@ -636,19 +693,17 @@ export default function HomePage() {
                 options={publisherOptions}
                 style={{ width: "100%" }}
               />
-            </Col>
-            <Col flex="auto" style={{ textAlign: "right" }}>
-              <Space>
-                <Button onClick={onCopyUrls} icon={<CopyOutlined />}>Copy All URLs</Button>
-                <a href={exportUrl} target="_blank" rel="noreferrer">
-                  <Button type="primary" className="gradient-btn" icon={<ExportOutlined />}>Export as CSV</Button>
-                </a>
-              </Space>
-            </Col>
-          </Row>
-        <div style={{ marginTop: 8, color: "#888" }}>
-          Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
-        </div>
+            </div>
+            <Space size={8} style={{ marginLeft: "auto" }}>
+              <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
+              <a href={exportUrl} target="_blank" rel="noreferrer">
+                <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
+              </a>
+            </Space>
+          </div>
+          <div style={{ marginTop: 12, color: "#888", fontSize: 13 }}>
+            Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
+          </div>
         </Card>
 
         <Card size="small" className="elevate fade-in">
@@ -700,6 +755,61 @@ export default function HomePage() {
             renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
             locale={{ emptyText: "No items" }}
           />
+        </Modal>
+
+        <Modal
+          open={itemIdResults !== null}
+          title={
+            <Space>
+              <BarcodeOutlined />
+              <span>URLs for item_id: {itemIdResults?.product?.item_id || itemIdSearch}</span>
+            </Space>
+          }
+          onCancel={() => setItemIdResults(null)}
+          footer={<Button onClick={() => setItemIdResults(null)}>Close</Button>}
+          width={800}
+        >
+          {itemIdResults && (
+            <Space direction="vertical" size={16} style={{ width: "100%" }}>
+              {itemIdResults.product?.product_name || itemIdResults.product?.brand_name ? (
+                <div>
+                  <Typography.Text strong>{itemIdResults.product.product_name || itemIdResults.product.brand_name}</Typography.Text>
+                  {itemIdResults.product.brand_name && (
+                    <Typography.Text type="secondary" style={{ marginLeft: 8 }}>({itemIdResults.product.brand_name})</Typography.Text>
+                  )}
+                </div>
+              ) : null}
+              {itemIdResults.pages.length === 0 ? (
+                <Typography.Text type="secondary">No URLs found for this item_id.</Typography.Text>
+              ) : (
+                <>
+                  <Typography.Text type="secondary">
+                    {itemIdResults.pages.length} URL{itemIdResults.pages.length !== 1 ? "s" : ""} list this product:
+                  </Typography.Text>
+                  <List
+                    size="small"
+                    dataSource={itemIdResults.pages}
+                    renderItem={(p: any) => (
+                      <List.Item
+                        actions={[
+                          <Link key="view" href={`/page/${p.page_id}`}>View details</Link>,
+                        ]}
+                      >
+                        <List.Item.Meta
+                          title={
+                            <a href={p.url} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", fontSize: 13 }}>
+                              {p.url || p.page_id}
+                            </a>
+                          }
+                          description={p.position ? `Position: ${p.position}` : `Page ID: ${p.page_id}`}
+                        />
+                      </List.Item>
+                    )}
+                  />
+                </>
+              )}
+            </Space>
+          )}
         </Modal>
     </div>
     </ConfigProvider>
