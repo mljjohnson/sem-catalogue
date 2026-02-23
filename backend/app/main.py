@@ -18,6 +18,7 @@ def check_and_create_tables():
         from app.models.tables import (
             PageSEMInventory,
             PageBrand,
+            Product,
             PageProduct,
             PageAIExtract,
             PageView
@@ -33,6 +34,7 @@ def check_and_create_tables():
         required_tables = {
             "pages_sem_inventory",
             "page_brands",
+            "products",
             "page_products",
             "page_ai_extracts",
             "page_views",

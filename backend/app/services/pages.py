@@ -439,6 +439,7 @@ def query_pages(
     page_ids = [r.page_id for r in rows]
     page_groups_map: dict = {}
     page_types_map: dict = {}
+    item_ids_map: dict = {}
     
     if page_ids:
         # Load page groups
@@ -470,13 +471,25 @@ def query_pages(
                 .join(latest_ids_subquery, 
                       (PageAIExtract.page_id == latest_ids_subquery.c.page_id) &
                       (PageAIExtract.id == latest_ids_subquery.c.max_id))
-            ).scalars().all()
+            ).scalars(            ).all()
             
             for extract in extracts:
                 if isinstance(extract.data, dict):
                     pt = extract.data.get("page_type")
                     if isinstance(pt, str):
                         page_types_map[extract.page_id] = pt
+                    # Collect item_ids from listings and other_promotions
+                    item_ids = []
+                    for li in (extract.data.get("listings") or []):
+                        iid = (li.get("item_id") or "").strip()
+                        if iid and iid not in item_ids:
+                            item_ids.append(iid)
+                    for p in (extract.data.get("other_promotions") or []):
+                        iid = (p.get("item_id") or "").strip()
+                        if iid and iid not in item_ids:
+                            item_ids.append(iid)
+                    if item_ids:
+                        item_ids_map[extract.page_id] = item_ids
         except Exception:
             pass
 
@@ -484,6 +497,8 @@ def query_pages(
     for r in rows:
         # Get page_type from batch-loaded map
         page_type = page_types_map.get(r.page_id)
+        # Get item_ids from batch-loaded map
+        page_item_ids = item_ids_map.get(r.page_id, [])
         
         # Get page groups from batch-loaded map
         page_group_names = page_groups_map.get(r.page_id, [])
@@ -515,6 +530,7 @@ def query_pages(
                 "team": getattr(r, "team", None),
                 "brand": getattr(r, "brand", None),
                 "page_status": getattr(r, "page_status", None),
+                "item_ids": page_item_ids,
             }
         )
     return items, int(total)
