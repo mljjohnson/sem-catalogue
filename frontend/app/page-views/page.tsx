@@ -1,292 +1,566 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import "@ant-design/v5-patch-for-react-19";
-import axios from "axios";
-import { Card, Typography, Table, Input, Button, Space, Tag, Select, Statistic, Row, Col } from "antd";
-import { EyeOutlined, ReloadOutlined, SearchOutlined, UserOutlined } from "@ant-design/icons";
-import { useRouter } from "next/navigation";
+import React from "react";
+import {
+  Card,
+  Row,
+  Col,
+  Typography,
+  Select,
+  Segmented,
+  Button,
+  Space,
+  Checkbox,
+  Collapse,
+  Spin,
+  Alert,
+  Empty,
+  Table,
+} from "antd";
+import {
+  FileTextOutlined,
+  UserOutlined,
+  ClockCircleOutlined,
+  BarChartOutlined,
+  ReloadOutlined,
+} from "@ant-design/icons";
+import type { ColumnsType } from "antd/es/table";
+import {
+  ResponsiveContainer,
+  LineChart,
+  CartesianGrid,
+  XAxis,
+  YAxis,
+  Tooltip,
+  Line,
+} from "recharts";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
+import {
+  fetchAdoptionData,
+  type AdoptionTimePoint,
+  type AdoptionResponse,
+  type Granularity,
+  type DateRange,
+} from "@/src/lib/adoption";
 
 const { Title, Text } = Typography;
-const { Search } = Input;
 
-interface PageView {
-  id: number;
-  page_id: string;
-  page_url: string;
-  user_email: string | null;
-  user_name: string | null;
-  viewed_at: string | null;
+const GRANULARITY_OPTIONS: { label: string; value: Granularity }[] = [
+  { label: "Daily", value: "daily" },
+  { label: "Weekly", value: "weekly" },
+  { label: "Monthly", value: "monthly" },
+];
+
+const DATE_RANGE_OPTIONS: { label: string; value: DateRange }[] = [
+  { label: "Last 7 days", value: "7d" },
+  { label: "Current month", value: "month" },
+  { label: "Last 3 months", value: "3m" },
+  { label: "Last 6 months", value: "6m" },
+  { label: "Last year", value: "year" },
+  { label: "All time", value: "all" },
+];
+
+type ActiveMetric = "pagesViewed" | "uniqueUsers" | "hoursSaved";
+
+const METRIC_LABELS: Record<ActiveMetric, string> = {
+  pagesViewed: "Pages Viewed",
+  uniqueUsers: "Unique Users",
+  hoursSaved: "Hours Saved",
+};
+
+function getAverageLabel(granularity: Granularity): string {
+  if (granularity === "daily") return "Avg Page Views/Day";
+  if (granularity === "weekly") return "Avg Page Views/Week";
+  return "Avg Page Views/Month";
 }
 
-interface AllPageViewsResponse {
-  views: PageView[];
-  total: number;
-  limit: number;
-  offset: number;
+function formatNumber(value: number): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
-export default function PageViewsTracking() {
-  const router = useRouter();
-  const [data, setData] = useState<AllPageViewsResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [pageIdFilter, setPageIdFilter] = useState<string>("");
-  const [userEmailFilter, setUserEmailFilter] = useState<string>("");
-  const [pagination, setPagination] = useState({ current: 1, pageSize: 50 });
+export default function PageViewsDashboard() {
+  const [granularity, setGranularity] = React.useState<Granularity>("weekly");
+  const [dateRange, setDateRange] = React.useState<DateRange>("3m");
+  const [selectedUser, setSelectedUser] = React.useState<string | null>(null);
+  const [excludeDevUsers, setExcludeDevUsers] = React.useState(false);
+  const [activeMetric, setActiveMetric] =
+    React.useState<ActiveMetric>("pagesViewed");
 
-  const loadPageViews = async (page: number = 1, pageSize: number = 50) => {
-    setLoading(true);
+  const [data, setData] = React.useState<AdoptionResponse | null>(null);
+  const [loading, setLoading] = React.useState<boolean>(true);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const hasActiveFilters =
+    selectedUser !== null ||
+    dateRange !== "3m" ||
+    granularity !== "weekly" ||
+    excludeDevUsers;
+
+  const loadData = React.useCallback(async () => {
     try {
-      const params: any = {
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
-      };
-      
-      if (pageIdFilter.trim()) {
-        params.page_id = pageIdFilter.trim();
-      }
-      
-      if (userEmailFilter.trim()) {
-        params.user_email = userEmailFilter.trim();
-      }
-      
-      const res = await axios.get<AllPageViewsResponse>(`${API_BASE}/ai/page-views/all`, { params });
-      setData(res.data);
-      setPagination({ current: page, pageSize });
-    } catch (err: any) {
-      console.error("Failed to load page views:", err);
+      setLoading(true);
+      setError(null);
+      const resp = await fetchAdoptionData({
+        granularity,
+        dateRange,
+        userName: selectedUser ?? undefined,
+        excludeDevUsers,
+      });
+      setData(resp);
+    } catch (e: unknown) {
+      const message =
+        e instanceof Error ? e.message : "Failed to load adoption data.";
+      setError(message);
+      setData(null);
     } finally {
       setLoading(false);
     }
+  }, [granularity, dateRange, selectedUser, excludeDevUsers]);
+
+  React.useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleClearFilters = () => {
+    setGranularity("weekly");
+    setDateRange("3m");
+    setSelectedUser(null);
+    setExcludeDevUsers(false);
   };
 
-  useEffect(() => {
-    loadPageViews(pagination.current, pagination.pageSize);
-  }, []);
-
-  const handleSearch = () => {
-    setPagination({ current: 1, pageSize: pagination.pageSize });
-    loadPageViews(1, pagination.pageSize);
-  };
-
-  const handleReset = () => {
-    setPageIdFilter("");
-    setUserEmailFilter("");
-    setPagination({ current: 1, pageSize: pagination.pageSize });
-    setTimeout(() => {
-      loadPageViews(1, pagination.pageSize);
-    }, 0);
-  };
-
-  const handleTableChange = (page: number, pageSize: number) => {
-    setPagination({ current: page, pageSize });
-    loadPageViews(page, pageSize);
-  };
-
-  // Get unique users count
-  const uniqueUsers = data?.views
-    ? new Set(data.views.filter(v => v.user_email).map(v => v.user_email)).size
-    : 0;
-
-  // Get unique pages count
-  const uniquePages = data?.views
-    ? new Set(data.views.map(v => v.page_id)).size
-    : 0;
-
-  const columns = [
+  const columns: ColumnsType<AdoptionTimePoint> = [
+    { title: "Period", dataIndex: "period", key: "period" },
     {
-      title: "Page URL",
-      dataIndex: "page_url",
-      key: "page_url",
-      width: 350,
-      render: (url: string, record: PageView) => {
-        const isDashboard = record.page_id === "dashboard";
-        const isSpecialPage = isDashboard;
-        
-        return (
-          <Space direction="vertical" size={0}>
-            {isSpecialPage ? (
-              <Text strong style={{ wordBreak: "break-all", whiteSpace: "normal" }}>
-                {url || "Unknown"}
-              </Text>
-            ) : (
-              <a
-                href={`/page/${record.page_id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  router.push(`/page/${record.page_id}`);
-                }}
-                style={{ wordBreak: "break-all", whiteSpace: "normal" }}
-              >
-                {url || "Unknown"}
-              </a>
-            )}
-            <Text type="secondary" style={{ fontSize: 11 }}>
-              ID: {record.page_id}
-            </Text>
-          </Space>
-        );
-      },
+      title: "Pages Viewed",
+      dataIndex: "pagesViewed",
+      key: "pagesViewed",
+      align: "right",
+      render: (v: number) => formatNumber(v),
     },
     {
-      title: "User Name",
-      dataIndex: "user_name",
-      key: "user_name",
-      width: 180,
-      render: (v: string | null) =>
-        v ? (
-          <Typography.Text strong>{v}</Typography.Text>
-        ) : (
-          <Typography.Text type="secondary" style={{ fontStyle: "italic" }}>
-            Unknown
-          </Typography.Text>
-        ),
+      title: "Unique Users",
+      dataIndex: "uniqueUsers",
+      key: "uniqueUsers",
+      align: "right",
+      render: (v: number) => formatNumber(v),
     },
     {
-      title: "Email",
-      dataIndex: "user_email",
-      key: "user_email",
-      width: 220,
-      render: (v: string | null) =>
-        v ? (
-          <Typography.Text copyable>{v}</Typography.Text>
-        ) : (
-          <Typography.Text type="secondary" style={{ fontStyle: "italic" }}>
-            Not available
-          </Typography.Text>
-        ),
-    },
-    {
-      title: "Viewed At",
-      dataIndex: "viewed_at",
-      key: "viewed_at",
-      width: 180,
-      sorter: (a: PageView, b: PageView) => {
-        if (!a.viewed_at || !b.viewed_at) return 0;
-        return new Date(a.viewed_at).getTime() - new Date(b.viewed_at).getTime();
-      },
-      render: (v: string | null) =>
-        v ? (
-          <Typography.Text>{new Date(v).toLocaleString()}</Typography.Text>
-        ) : (
-          <Typography.Text type="secondary">-</Typography.Text>
-        ),
+      title: "Hours Saved",
+      dataIndex: "hoursSaved",
+      key: "hoursSaved",
+      align: "right",
+      render: (v: number) => formatNumber(v),
     },
   ];
 
-  return (
-    <div style={{ padding: "40px 24px 24px", maxWidth: 1400, margin: "0 auto" }}>
-      <Space direction="vertical" size={24} style={{ width: "100%" }}>
-        <div>
-          <Title level={3} style={{ marginBottom: 8 }}>
-            <EyeOutlined /> Page Views Tracking
-          </Title>
-          <Text type="secondary">Track all page views across the system</Text>
-        </div>
+  const timeSeries = data?.timeSeries ?? [];
+  const summary = data?.summary;
 
-        {/* Statistics */}
-        {data && (
-          <Row gutter={16}>
-            <Col span={6}>
-              <Card>
-                <Statistic
-                  title="Total Views"
-                  value={data.total}
-                  prefix={<EyeOutlined />}
-                />
+  return (
+    <div style={{ padding: "60px 24px 24px", maxWidth: 1200, margin: "0 auto" }}>
+      <div style={{ marginBottom: 24, textAlign: "left" }}>
+        <Title level={2} style={{ marginBottom: 4 }}>
+          Page Views
+        </Title>
+        <Text type="secondary">
+          Understand how teams are engaging with the SEM Catalogue over time.
+        </Text>
+      </div>
+
+      <Card
+        className="elevate fade-in"
+        size="small"
+        style={{ marginBottom: 16 }}
+        title="Filters"
+        extra={
+          <Space>
+            <Button
+              type="default"
+              icon={<ReloadOutlined />}
+              size="small"
+              onClick={() => void loadData()}
+            >
+              Refresh
+            </Button>
+            {hasActiveFilters && (
+              <Button type="link" size="small" onClick={handleClearFilters}>
+                Clear filters
+              </Button>
+            )}
+          </Space>
+        }
+      >
+        <Row gutter={[16, 12]} align="middle">
+          <Col xs={24} sm={12} md={8}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Date range
+            </Text>
+            <Select
+              size="middle"
+              style={{ width: "100%", marginTop: 4 }}
+              value={dateRange}
+              options={DATE_RANGE_OPTIONS}
+              onChange={setDateRange}
+            />
+          </Col>
+
+          <Col xs={24} sm={12} md={8}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              User
+            </Text>
+            <Select
+              size="middle"
+              style={{ width: "100%", marginTop: 4 }}
+              allowClear
+              placeholder="All users"
+              value={selectedUser ?? undefined}
+              onChange={(value) => setSelectedUser(value ?? null)}
+              options={(data?.uniqueUsersList ?? []).map((u) => ({
+                label: u,
+                value: u,
+              }))}
+              showSearch
+              optionFilterProp="label"
+            />
+          </Col>
+
+          <Col xs={24} sm={24} md={8}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Granularity
+            </Text>
+            <div style={{ marginTop: 4 }}>
+              <Segmented
+                size="middle"
+                value={granularity}
+                onChange={(v) => setGranularity(v as Granularity)}
+                options={GRANULARITY_OPTIONS}
+              />
+            </div>
+          </Col>
+        </Row>
+
+        <Collapse
+          bordered={false}
+          style={{ marginTop: 12 }}
+          size="small"
+          items={[
+            {
+              key: "advanced",
+              label: (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  Advanced
+                </Text>
+              ),
+              children: (
+                <Space direction="vertical">
+                  <Checkbox
+                    checked={excludeDevUsers}
+                    onChange={(e) => setExcludeDevUsers(e.target.checked)}
+                  >
+                    Exclude development/test users
+                  </Checkbox>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      {error && (
+        <Alert
+          type="error"
+          showIcon
+          message="Failed to load adoption data"
+          description={error}
+          style={{ marginBottom: 16 }}
+          action={
+            <Button
+              size="small"
+              onClick={() => {
+                setError(null);
+                void loadData();
+              }}
+            >
+              Try again
+            </Button>
+          }
+        />
+      )}
+
+      {loading ? (
+        <div
+          style={{
+            padding: 48,
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+          }}
+        >
+          <Space direction="vertical" align="center">
+            <Spin size="large" />
+            <Text type="secondary">Loading adoption data...</Text>
+          </Space>
+        </div>
+      ) : (
+        <>
+          <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+            <Col xs={24} sm={12} md={6}>
+              <Card size="small">
+                <Space align="start">
+                  <div
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "999px",
+                      background:
+                        "linear-gradient(135deg, #F7971E 0%, #FF512F 50%, #DD2476 100%)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#fff",
+                    }}
+                  >
+                    <FileTextOutlined />
+                  </div>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      Total Page Views
+                    </Text>
+                    <div
+                      style={{
+                        fontSize: 20,
+                        fontWeight: 700,
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {formatNumber(summary?.totalPageViews ?? 0)}
+                    </div>
+                  </div>
+                </Space>
               </Card>
             </Col>
-            <Col span={6}>
-              <Card>
-                <Statistic
-                  title="Unique Users"
-                  value={uniqueUsers}
-                  prefix={<UserOutlined />}
-                />
+
+            <Col xs={24} sm={12} md={6}>
+              <Card size="small">
+                <Space align="start">
+                  <div
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "999px",
+                      background: "#EEF2FF",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#4F46E5",
+                    }}
+                  >
+                    <UserOutlined />
+                  </div>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      Unique Users
+                    </Text>
+                    <div
+                      style={{
+                        fontSize: 20,
+                        fontWeight: 700,
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {formatNumber(summary?.uniqueUsers ?? 0)}
+                    </div>
+                  </div>
+                </Space>
               </Card>
             </Col>
-            <Col span={6}>
-              <Card>
-                <Statistic title="Unique Pages" value={uniquePages} />
+
+            <Col xs={24} sm={12} md={6}>
+              <Card size="small">
+                <Space align="start">
+                  <div
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "999px",
+                      background: "#ECFEFF",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#0891B2",
+                    }}
+                  >
+                    <ClockCircleOutlined />
+                  </div>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      Hours Saved
+                    </Text>
+                    <div
+                      style={{
+                        fontSize: 20,
+                        fontWeight: 700,
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {formatNumber(summary?.hoursSaved ?? 0)}
+                    </div>
+                  </div>
+                </Space>
               </Card>
             </Col>
-            <Col span={6}>
-              <Card>
-                <Statistic
-                  title="Showing"
-                  value={data.views.length}
-                  suffix={`/ ${data.total}`}
-                />
+
+            <Col xs={24} sm={12} md={6}>
+              <Card size="small">
+                <Space align="start">
+                  <div
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: "999px",
+                      background: "#FEF9C3",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "#CA8A04",
+                    }}
+                  >
+                    <BarChartOutlined />
+                  </div>
+                  <div>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {getAverageLabel(granularity)}
+                    </Text>
+                    <div
+                      style={{
+                        fontSize: 20,
+                        fontWeight: 700,
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {formatNumber(summary?.avgPageViewsPerPeriod ?? 0)}
+                    </div>
+                  </div>
+                </Space>
               </Card>
             </Col>
           </Row>
-        )}
 
-        {/* Filters */}
-        <Card size="small" bodyStyle={{ padding: 16 }}>
-          <Space direction="vertical" size={12} style={{ width: "100%" }}>
-            <Space wrap style={{ width: "100%" }}>
-              <Search
-                placeholder="Filter by Page ID"
-                value={pageIdFilter}
-                onChange={(e) => setPageIdFilter(e.target.value)}
-                onSearch={handleSearch}
-                style={{ width: 300 }}
-                allowClear
-              />
-              <Search
-                placeholder="Filter by User Email"
-                value={userEmailFilter}
-                onChange={(e) => setUserEmailFilter(e.target.value)}
-                onSearch={handleSearch}
-                style={{ width: 300 }}
-                allowClear
-              />
-              <Button type="primary" icon={<SearchOutlined />} onClick={handleSearch}>
-                Search
-              </Button>
-              <Button icon={<ReloadOutlined />} onClick={handleReset}>
-                Reset
-              </Button>
-              <Button
-                icon={<ReloadOutlined />}
-                onClick={() => loadPageViews(pagination.current, pagination.pageSize)}
-                loading={loading}
-              >
-                Refresh
-              </Button>
-            </Space>
-          </Space>
-        </Card>
-
-        {/* Table */}
-        <Card>
-          <Table
-            rowKey={(r: PageView) => r.id.toString()}
-            dataSource={data?.views || []}
-            columns={columns}
-            loading={loading}
-            pagination={{
-              current: pagination.current,
-              pageSize: pagination.pageSize,
-              total: data?.total || 0,
-              showSizeChanger: true,
-              showTotal: (total) => `Total ${total} views`,
-              pageSizeOptions: ["25", "50", "100", "200"],
-            }}
-            onChange={(paginationConfig) => {
-              if (paginationConfig.current && paginationConfig.pageSize) {
-                handleTableChange(paginationConfig.current, paginationConfig.pageSize);
-              }
-            }}
+          <Card
+            className="elevate fade-in"
             size="small"
-            scroll={{ x: 1200 }}
-          />
-        </Card>
-      </Space>
+            style={{ marginBottom: 16 }}
+            title="Usage over time"
+            extra={
+              <Segmented
+                size="small"
+                value={activeMetric}
+                onChange={(v) => setActiveMetric(v as ActiveMetric)}
+                options={[
+                  { label: "Pages Viewed", value: "pagesViewed" },
+                  { label: "Unique Users", value: "uniqueUsers" },
+                  { label: "Hours Saved", value: "hoursSaved" },
+                ]}
+              />
+            }
+          >
+            {timeSeries.length === 0 ? (
+              <div style={{ height: 260, display: "flex", alignItems: "center" }}>
+                <Empty
+                  description={
+                    <span>
+                      No data available.{" "}
+                      <Text type="secondary">Try adjusting your filters.</Text>
+                    </span>
+                  }
+                />
+              </div>
+            ) : (
+              <div style={{ width: "100%", height: 260 }}>
+                <ResponsiveContainer>
+                  <LineChart data={timeSeries} margin={{ left: 4, right: 16 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis
+                      dataKey="period"
+                      tickLine={false}
+                      axisLine={false}
+                      tickMargin={8}
+                    />
+                    <YAxis
+                      tickLine={false}
+                      axisLine={false}
+                      tickMargin={8}
+                      allowDecimals={false}
+                    />
+                    <Tooltip
+                      formatter={(value: unknown) =>
+                        typeof value === "number"
+                          ? formatNumber(value)
+                          : String(value ?? "")
+                      }
+                      labelFormatter={(label) => String(label)}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey={activeMetric}
+                      name={METRIC_LABELS[activeMetric]}
+                      stroke="#FF512F"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </Card>
+
+          <Card className="elevate fade-in" size="small" title="Breakdown by period">
+            {timeSeries.length === 0 ? (
+              <Empty
+                description={
+                  <span>
+                    No data available.{" "}
+                    <Text type="secondary">Try adjusting your filters.</Text>
+                  </span>
+                }
+              />
+            ) : (
+              <Table<AdoptionTimePoint>
+                size="small"
+                columns={columns}
+                dataSource={timeSeries}
+                rowKey="period"
+                pagination={false}
+                bordered={false}
+                summary={() => {
+                  if (!summary) return null;
+                  return (
+                    <Table.Summary>
+                      <Table.Summary.Row>
+                        <Table.Summary.Cell index={0}>
+                          <Text strong>Total</Text>
+                        </Table.Summary.Cell>
+                        <Table.Summary.Cell index={1} align="right">
+                          <Text strong>
+                            {formatNumber(summary.totalPageViews)}
+                          </Text>
+                        </Table.Summary.Cell>
+                        <Table.Summary.Cell index={2} align="right">
+                          <Text strong>{formatNumber(summary.uniqueUsers)}</Text>
+                        </Table.Summary.Cell>
+                        <Table.Summary.Cell index={3} align="right">
+                          <Text strong>{formatNumber(summary.hoursSaved)}</Text>
+                        </Table.Summary.Cell>
+                      </Table.Summary.Row>
+                    </Table.Summary>
+                  );
+                }}
+              />
+            )}
+          </Card>
+        </>
+      )}
     </div>
   );
 }
-
