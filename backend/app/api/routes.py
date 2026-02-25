@@ -29,6 +29,7 @@ from app.api.task_logs import router as task_logs_router
 from app.api.metrics import router as metrics_router
 from app.api.routes_utils import router as utils_router
 from app.api.products import router as products_router
+from app.api.adoption import router as adoption_router
 from app.services.pages import query_pages
 from app.utils.user_auth import extract_user_info
 from fastapi import Request, Header, Depends
@@ -728,6 +729,55 @@ def _run_ensure_all_airtable_in_db_script(fix: bool = False) -> None:
         print(f"[ensure_all_airtable_in_db] ERROR running ensure_all_airtable_in_db.py: {e}")
 
 
+def _run_backfill_item_ids_from_excel_script(excel_path: str, fix: bool = False) -> None:
+    """
+    Background runner for scripts/backfill_item_ids_from_excel.py.
+
+    This uses the existing CLI script so we don't duplicate complex logic.
+    The Excel path must be accessible inside the backend container.
+    """
+    try:
+        backend_root = Path(__file__).resolve().parents[2]
+        script_path = backend_root / "scripts" / "backfill_item_ids_from_excel.py"
+
+        cmd = [sys.executable or "python", str(script_path), excel_path]
+        if fix:
+            cmd.append("--fix")
+
+        print(
+            f"[backfill_item_ids_from_excel] Starting script: {' '.join(cmd)} "
+            f"(cwd={backend_root}, excel={excel_path})"
+        )
+
+        env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(backend_root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=1,
+        )
+
+        assert proc.stdout is not None
+        for raw_line in iter(proc.stdout.readline, b""):
+            try:
+                line = raw_line.decode("utf-8", errors="replace").rstrip()
+            except Exception:
+                line = raw_line.decode(errors="replace").rstrip()
+            print(f"[backfill_item_ids_from_excel] {line}")
+
+        proc.wait()
+        print(
+            "[backfill_item_ids_from_excel] Script finished "
+            f"with return code {proc.returncode}"
+        )
+    except Exception as e:
+        print(f"[backfill_item_ids_from_excel] ERROR: {e}")
+
+
 @router.post("/admin/ensure-all-airtable-in-db")
 async def ensure_all_airtable_in_db_endpoint(
     background_tasks: BackgroundTasks,
@@ -805,6 +855,75 @@ def fix_all_missing_airtable_ids_endpoint(
             status_code=500,
             content={"error": str(e), "type": type(e).__name__},
         )
+
+
+@router.post("/admin/backfill-item-ids-from-excel")
+async def backfill_item_ids_from_excel_endpoint(
+    background_tasks: BackgroundTasks,
+    fix: bool = Query(
+        False,
+        description="If true, run backfill with --fix to update DB; otherwise dry-run only.",
+    ),
+    file: UploadFile = File(
+        ...,
+        description=(
+            "Excel file with columns like item_id, product_name, brand_name, "
+            "affiliate_url, page_url. Matches "
+            "scripts/backfill_item_ids_from_excel.py expectations."
+        ),
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """
+    Trigger the backfill_item_ids_from_excel.py script as a background job.
+
+    - You upload the Excel file via this endpoint.
+    - The API saves it on the server and runs the existing CLI script
+      against the production database.
+    - fix=false: analysis only (script dry-run, no DB updates).
+    - fix=true: script runs with --fix and updates item_id in page_ai_extracts.
+
+    This immediately returns {"status": "triggered"} and progress goes
+    to the application logs (same pattern as other admin maintenance jobs).
+    """
+    if not user_info.get("authorized"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    if not file or not file.filename:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Excel file is required"},
+        )
+
+    try:
+        backend_root = Path(__file__).resolve().parents[2]
+        uploads_dir = backend_root / "data" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+
+        suffix = Path(file.filename).suffix or ".xlsx"
+        ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+        dest_path = uploads_dir / f"backfill_item_ids_{ts}{suffix}"
+
+        content = await file.read()
+        dest_path.write_bytes(content)
+    except Exception as e:
+        logging.exception("Failed to save uploaded Excel for backfill_item_ids")
+        return JSONResponse(
+            status_code=500,
+            content={"error": f"Failed to save uploaded file: {e}"},
+        )
+
+    background_tasks.add_task(
+        _run_backfill_item_ids_from_excel_script, str(dest_path), fix
+    )
+    return {
+        "status": "triggered",
+        "mode": "fix" if fix else "dry_run",
+        "file": dest_path.name,
+    }
 
 
 @router.get("/admin/missing-airtable-summary")
@@ -908,6 +1027,7 @@ router.include_router(task_logs_router)
 router.include_router(metrics_router)
 router.include_router(utils_router)
 router.include_router(products_router)
+router.include_router(adoption_router)
 
 
 @router.get("/pages")
