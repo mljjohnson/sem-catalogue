@@ -78,7 +78,8 @@ def build_schema() -> Dict[str, Any]:
                         "location",
                         "container_type",
                         "container_selector",
-                        "has_promotion"
+                        "has_promotion",
+                        "item_id"
                     ]
                 }
             },
@@ -93,7 +94,7 @@ def build_schema() -> Dict[str, Any]:
                         "affiliate_link": {"type": "string"},
                         "item_id": {"type": "string"}
                     },
-                    "required": ["description", "code", "affiliate_link"]
+                    "required": ["description", "code", "affiliate_link", "item_id"]
                 }
             }
         },
@@ -134,6 +135,7 @@ def build_prompt(url: str) -> str:
         "  • container_type: main_list | sidebar | banner | inline | other based on the surrounding area (aside=sidebar, hero=banner).\n"
         "  • container_selector: CSS selector for the section containing the listing (list wrapper, sidebar block, hero). Prefer stable ids/classes.\n"
         "  • has_promotion: true if description has discount/offer language OR code != ''; else false.\n"
+        "  • item_id: Product identifier from data-ecom-product, data-product-id, or similar HTML attributes if present; else ''.\n"
         "\n"
         "Critical quality rules:\n"
         "- Products must be true products/plans from providers, not page headers or generic category titles.\n"

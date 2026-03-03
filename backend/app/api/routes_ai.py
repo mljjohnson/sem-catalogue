@@ -1,6 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Body, Request, Header, Depends
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.crawler.scrape import fetch_html, fetch_screenshot
@@ -55,6 +56,55 @@ async def ai_process(urls: list[str] = Body(default=[])):
         except Exception as e:
             results.append({"url": u, "ok": False, "error": str(e)})
     return {"results": results}
+
+
+class CatalogueOnDemandRequest(BaseModel):
+    urls: list[str] = []
+    force: bool = False
+
+
+@router.post("/catalogue/on-demand")
+async def catalogue_on_demand(body: CatalogueOnDemandRequest):
+    """
+    On-demand catalogue run for the given URLs.
+
+    - **urls**: List of URLs to catalogue (e.g. ["https://example.com/page1", ...])
+    - **force**: If true, recatalogue even if the URL is already catalogued. If false, skip URLs already in the database.
+
+    Processes each URL through the full pipeline: fetch HTML, screenshot, LLM extraction, save to DB.
+    Returns per-URL results with status and page_id when successful.
+
+    Example request:
+    ```json
+    {
+      "urls": ["https://www.forbes.com/health/l/best-anti-aging-treatments/"],
+      "force": true
+    }
+    ```
+    """
+    urls = [u.strip() for u in (body.urls or []) if isinstance(u, str) and u.strip()]
+    if not urls:
+        return {"error": "Provide at least one URL", "results": []}
+    results = []
+    for u in urls:
+        try:
+            res = await process_url(u, skip_if_exists=not body.force)
+            results.append({
+                "url": u,
+                "ok": True,
+                "result": res,
+                "page_id": res.get("page_id"),
+                "status": res.get("status"),
+                "skipped": res.get("skipped", False),
+            })
+        except Exception as e:
+            results.append({"url": u, "ok": False, "error": str(e)})
+    return {
+        "total": len(results),
+        "success": sum(1 for r in results if r.get("ok")),
+        "failed": sum(1 for r in results if not r.get("ok")),
+        "results": results,
+    }
 
 
 @router.get("/extracts/{page_id}")
