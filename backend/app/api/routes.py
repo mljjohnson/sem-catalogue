@@ -2059,13 +2059,8 @@ def list_pages(
     item_id: Optional[str] = None,
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
-    affiliate_search: Optional[str] = None,
-    item_id: Optional[str] = None,
-    page_status: Optional[str] = None,
-    page_groups: Optional[List[str]] = Query(default=None),
     limit: int = 50,
     offset: int = 0,
-    sort: Optional[str] = "page_id:asc",
     sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
@@ -2085,10 +2080,6 @@ def list_pages(
             item_id=item_id,
             page_status=page_status,
             page_groups=page_groups,
-            affiliate_search=affiliate_search,
-            item_id=item_id,
-            page_status=page_status,
-            page_groups=page_groups,
             limit=limit,
             offset=offset,
             sort=sort,
@@ -2099,7 +2090,6 @@ def list_pages(
 @router.get("/pages/export.csv")
 def export_pages_csv(
     coupons: Optional[bool] = None,
-    promotions: Optional[bool] = None,
     promotions: Optional[bool] = None,
     brands: Optional[List[str]] = Query(default=None),
     products: Optional[List[str]] = Query(default=None),
@@ -2114,17 +2104,11 @@ def export_pages_csv(
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     sort: Optional[str] = "page_id:asc",
-    affiliate_search: Optional[str] = None,
-    item_id: Optional[str] = None,
-    page_status: Optional[str] = None,
-    page_groups: Optional[List[str]] = Query(default=None),
-    sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
         items, _ = query_pages(
             session,
             coupons=coupons,
-            promotions=promotions,
             promotions=promotions,
             brands=brands,
             products=products,
@@ -2133,12 +2117,7 @@ def export_pages_csv(
             template_type=template_type,
             status=status,
             publisher=publisher,
-            publisher=publisher,
             search=search,
-            affiliate_search=affiliate_search,
-            item_id=item_id,
-            page_status=page_status,
-            page_groups=page_groups,
             affiliate_search=affiliate_search,
             item_id=item_id,
             page_status=page_status,
@@ -2161,7 +2140,6 @@ def export_pages_csv(
             "product_list",
             "product_positions",
             "status_code",
-            "sessions",
             "sessions",
         ],
     )

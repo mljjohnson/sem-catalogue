@@ -116,12 +116,6 @@ async def get_latest_extract(
     authorization: str | None = Header(None),
     user_info: dict = Depends(extract_user_info)
 ):
-async def get_latest_extract(
-    page_id: str,
-    request: Request,
-    authorization: str | None = Header(None),
-    user_info: dict = Depends(extract_user_info)
-):
     with get_session() as session:
         # First check if page exists in inventory
         from app.models.tables import PageSEMInventory
@@ -134,21 +128,7 @@ async def get_latest_extract(
         if not inventory:
             return {"error": "Page not found"}
         
-        # Check if it has been catalogued
-        # Strategy 1: Look up by page_id (primary method)
-        # First check if page exists in inventory
-        from app.models.tables import PageSEMInventory
-        inventory = (
-            session.execute(
-                select(PageSEMInventory).where(PageSEMInventory.page_id == page_id).order_by(PageSEMInventory.last_seen.desc()).limit(1)
-            ).scalars().first()
-        )
-        
-        if not inventory:
-            return {"error": "Page not found"}
-        
-        # Check if it has been catalogued
-        # Strategy 1: Look up by page_id (primary method)
+        # Check if it has been catalogued - Strategy 1: Look up by page_id (primary method)
         latest = (
             session.execute(
                 select(PageAIExtract).where(PageAIExtract.page_id == page_id).order_by(PageAIExtract.id.desc()).limit(1)
