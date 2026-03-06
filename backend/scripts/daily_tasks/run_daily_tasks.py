@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Version 2.5.1
+Version 2.5.2
 
 Master orchestrator for daily tasks v 1.2.0
 Runs in sequence:
