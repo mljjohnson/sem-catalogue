@@ -260,6 +260,58 @@ class CrawlerGraphQLService:
             results.append(page_data)
         
         return results
+
+    def _infer_site_name_from_url(self, url: str) -> str:
+        """Infer crawler siteName from URL. Returns one of: advisor, health, home, betting, expertise, etc."""
+        url_lower = (url or "").lower()
+        if "forbes.com/advisor" in url_lower:
+            return "advisor"
+        if "forbes.com/health" in url_lower:
+            return "health"
+        if "forbes.com/home" in url_lower:
+            return "home"
+        if "forbes.com/betting" in url_lower:
+            return "betting"
+        if "expertise.com" in url_lower:
+            return "expertise"
+        if "dream-advisor" in url_lower or "dreamadvisor" in url_lower:
+            return "dream-advisor"
+        # Default for Forbes URLs
+        if "forbes.com" in url_lower:
+            return "health"
+        return "health"
+
+    def get_url_last_updated(self, url: str, site_name: Optional[str] = None) -> Optional[Dict]:
+        """
+        Get last updated date/time for a URL from the crawler (Method 2: by URL).
+
+        Args:
+            url: Full URL (e.g. https://www.forbes.com/health/l/best-anti-aging-treatments)
+            site_name: Optional. If not provided, inferred from URL (health, advisor, etc.)
+
+        Returns:
+            Dict with post_url, published_date, last_modified_date, crawl_date, html_path, etc.
+            None if URL not found in crawler.
+        """
+        if not url or not url.strip():
+            return None
+        url = url.strip()
+        site = site_name or self._infer_site_name_from_url(url)
+        # Use path portion for search - crawler stores full URLs, includesInsensitive matches substring
+        post_url_contains = url.split(".com", 1)[-1] if ".com" in url else url
+        posts = self.get_posts_by_url(site, post_url_contains, limit=1)
+        if not posts:
+            return None
+        p = posts[0]
+        crawl_data = p.get("crawl_data") or {}
+        return {
+            "url": p.get("url"),
+            "published_date": p.get("published_date"),
+            "last_modified_date": p.get("last_modified_date"),
+            "crawl_date": crawl_data.get("crawlDate"),
+            "html_path": crawl_data.get("htmlPath"),
+            "annotations_count": p.get("annotations_count", 0),
+        }
     
     def test_connection(self) -> bool:
         """

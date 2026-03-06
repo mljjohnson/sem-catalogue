@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.crawler.scrape import fetch_html, fetch_screenshot
 from app.ai.extract import extract_with_openai
 from app.ai.process import process_url
+from app.services.fix_missing_airtable_ids import sync_airtable_for_url
 from app.models.db import get_session
 from app.models.tables import PageAIExtract, PageView
 from app.utils.user_auth import extract_user_info
@@ -91,6 +92,9 @@ async def catalogue_on_demand(body: CatalogueOnDemandRequest):
     for u in urls:
         try:
             res = await process_url(u, skip_if_exists=not body.force)
+            # Look up Airtable for this URL and update DB with airtable_id, page_status, etc.
+            # so the page appears in the dashboard (which filters by airtable_id IS NOT NULL)
+            sync_result = sync_airtable_for_url(u)
             results.append({
                 "url": u,
                 "ok": True,
@@ -98,6 +102,8 @@ async def catalogue_on_demand(body: CatalogueOnDemandRequest):
                 "page_id": res.get("page_id"),
                 "status": res.get("status"),
                 "skipped": res.get("skipped", False),
+                "airtable_synced": sync_result.get("found", False),
+                "page_status": sync_result.get("page_status") if sync_result.get("found") else None,
             })
         except Exception as e:
             results.append({"url": u, "ok": False, "error": str(e)})

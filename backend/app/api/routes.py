@@ -39,10 +39,12 @@ from pydantic import BaseModel
 
 from app.services.airtable import airtable_service
 from app.services.fix_missing_airtable_ids import run_fix_missing_airtable_ids, parse_airtable_from_file
+from app.services.crawler_graphql import crawler_graphql_service
 from pydantic import BaseModel
 
 from app.services.airtable import airtable_service
 from app.services.fix_missing_airtable_ids import run_fix_missing_airtable_ids, parse_airtable_from_file
+from app.services.crawler_graphql import crawler_graphql_service
 from app.api.routes_ai import router as ai_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
@@ -74,6 +76,34 @@ router = APIRouter()
 @router.get("/healthz")
 def health() -> dict:
     return {"status": "ok"}
+
+
+@router.get("/crawler/url-info")
+def crawler_url_info(
+    url: str = Query(..., description="URL to look up (e.g. https://www.forbes.com/health/l/best-anti-aging-treatments)"),
+    site_name: Optional[str] = Query(None, description="Crawler siteName (health, advisor, home, etc.). Auto-inferred from URL if omitted."),
+):
+    """
+    Get last updated date/time for a URL from the crawler (Method 2: by URL).
+
+    Returns:
+    - last_modified_date: When Forbes last modified the article
+    - crawl_date: When the crawler last saved it to S3
+    - published_date: Original publish date
+    - html_path: S3 path to archived HTML (if available)
+    """
+    if not settings.crawler_api_token:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Crawler API not configured (CRAWLER_API_TOKEN missing)"},
+        )
+    result = crawler_graphql_service.get_url_last_updated(url, site_name=site_name)
+    if result is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "URL not found in crawler", "url": url},
+        )
+    return result
 
 
 class AdminFilter(BaseModel):

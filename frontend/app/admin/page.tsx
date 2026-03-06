@@ -11,6 +11,8 @@ import {
   Table,
   Space,
   Tag,
+  Modal,
+  List,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
@@ -82,6 +84,11 @@ export default function AdminPage() {
   });
   const [loading, setLoading] = React.useState(false);
   const [data, setData] = React.useState<AdminQueryResponse | null>(null);
+  const [listModal, setListModal] = React.useState<{
+    open: boolean;
+    title: string;
+    items: string[];
+  }>({ open: false, title: "", items: [] });
 
   const runQuery = async () => {
     setLoading(true);
@@ -135,10 +142,25 @@ export default function AdminPage() {
           );
         }
         if (Array.isArray(value)) {
-          return value.length > 0 ? (
-            <Tag color="blue">{value.length} items</Tag>
+          if (value.length === 0) {
+            return <span style={{ color: "#999" }}>—</span>;
+          }
+          const isClickable = col === "brand_list" || col === "product_list";
+          const title = col === "brand_list" ? "Brands" : col === "product_list" ? "Products" : "Items";
+          return isClickable ? (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              shape="round"
+              onClick={() =>
+                setListModal({ open: true, title, items: value })
+              }
+            >
+              {value.length} items
+            </Button>
           ) : (
-            <span style={{ color: "#999" }}>—</span>
+            <Tag color="blue">{value.length} items</Tag>
           );
         }
         if (value === null || value === undefined) {
@@ -259,6 +281,32 @@ export default function AdminPage() {
             </div>
           )}
         </Card>
+
+        <Modal
+          open={listModal.open}
+          title={listModal.title}
+          onCancel={() =>
+            setListModal({ open: false, title: "", items: [] })
+          }
+          footer={
+            <Button
+              onClick={() =>
+                setListModal({ open: false, title: "", items: [] })
+              }
+            >
+              Close
+            </Button>
+          }
+        >
+          <List
+            size="small"
+            dataSource={listModal.items}
+            renderItem={(it) => (
+              <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>
+            )}
+            locale={{ emptyText: "No items" }}
+          />
+        </Modal>
       </div>
     </ConfigProvider>
   );

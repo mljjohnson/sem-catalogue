@@ -18,8 +18,90 @@ import sqlalchemy as sa
 
 from app.models.db import get_session
 from app.services.airtable import airtable_service
+from app.utils.canonical import normalize_url as canonical_normalize_url
 
 log = logging.getLogger(__name__)
+
+
+def sync_airtable_for_url(url: str) -> dict:
+    """
+    Look up a URL in Airtable and update the database with Airtable metadata.
+
+    Checks both landing_page and new_cms_url (ignores new_cms_variant flag for on-demand).
+    Uses canonical.normalize_url for consistency with process_url.
+
+    Returns:
+        {"found": bool, "airtable_id": str|None, "page_status": str|None, "updated": int}
+    """
+    if not airtable_service:
+        return {"found": False, "airtable_id": None, "updated": 0}
+
+    normalized = canonical_normalize_url(url)
+    if not normalized:
+        return {"found": False, "airtable_id": None, "updated": 0}
+
+    try:
+        airtable_records = airtable_service.fetch_all_records()
+    except Exception as e:
+        log.warning("Airtable fetch failed for sync_airtable_for_url: %s", e)
+        return {"found": False, "airtable_id": None, "updated": 0}
+
+    matching_record = None
+    for record in airtable_records:
+        # Check landing_page
+        at_url = record.get("landing_page", "")
+        if at_url and canonical_normalize_url(at_url) == normalized:
+            matching_record = record
+            break
+        # Check new_cms_url (ignore new_cms_variant flag for on-demand - match either)
+        cms_url = record.get("new_cms_url")
+        if cms_url and canonical_normalize_url(cms_url) == normalized:
+            matching_record = {**record, "page_status": record.get("page_status") or "Active"}
+            break
+
+    if not matching_record:
+        return {"found": False, "airtable_id": None, "updated": 0}
+
+    airtable_id = matching_record.get("airtable_record_id")
+    page_status = matching_record.get("page_status")
+    vertical = matching_record.get("vertical")
+    primary_category = matching_record.get("primary_category")
+    channel = matching_record.get("channel")
+    team = matching_record.get("team")
+    brand = matching_record.get("brand")
+
+    url_clean = normalized.rstrip("/")
+    url_with_slash = url_clean + "/"
+
+    with get_session() as session:
+        result = session.execute(
+            sa.text("""
+                UPDATE pages_sem_inventory
+                SET airtable_id = :airtable_id,
+                    page_status = :page_status,
+                    vertical = :vertical,
+                    primary_category = :category,
+                    channel = :channel,
+                    team = :team,
+                    brand = :brand
+                WHERE url = :url OR url = :url_with_slash
+            """),
+            {
+                "airtable_id": airtable_id,
+                "page_status": page_status,
+                "vertical": vertical,
+                "category": primary_category,
+                "channel": channel,
+                "team": team,
+                "brand": brand,
+                "url": url_clean,
+                "url_with_slash": url_with_slash,
+            },
+        )
+        session.commit()
+        updated = result.rowcount or 0
+
+    return {"found": True, "airtable_id": airtable_id, "page_status": page_status, "updated": updated}
 
 # Column name alternatives for Airtable export (Excel/CSV from Airtable)
 URL_COLS = ("DE: Landing Page", "Landing Page", "landing_page", "url", "URL")
