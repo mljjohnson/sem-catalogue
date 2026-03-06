@@ -6,11 +6,11 @@ from sqlalchemy import select
 
 from app.crawler.scrape import fetch_html, fetch_screenshot
 from app.ai.extract import extract_with_openai
+import sqlalchemy as sa
+
 from app.ai.process import process_url
-from app.services.fix_missing_airtable_ids import sync_airtable_for_url
 from app.models.db import get_session
-from app.models.tables import PageAIExtract, PageView
-from app.utils.user_auth import extract_user_info
+from app.utils.canonical import normalize_url
 from app.models.tables import PageAIExtract, PageView
 from app.utils.user_auth import extract_user_info
 
@@ -64,6 +64,48 @@ async def ai_process(urls: list[str] = Body(default=[])):
 class CatalogueOnDemandRequest(BaseModel):
     urls: list[str] = []
     force: bool = False
+    # Optional metadata to set for catalogued pages (fill manually; no Airtable lookup)
+    airtable_id: Optional[str] = None
+    page_status: Optional[str] = None
+    vertical: Optional[str] = None
+    primary_category: Optional[str] = None
+    channel: Optional[str] = None
+    team: Optional[str] = None
+    brand: Optional[str] = None
+
+
+def _apply_on_demand_metadata(url: str, metadata: dict) -> None:
+    """Update pages_sem_inventory with provided metadata for the given URL."""
+    if not metadata:
+        return
+    norm_url = normalize_url(url)
+    url_with_slash = norm_url.rstrip("/") + "/"
+    with get_session() as session:
+        session.execute(
+            sa.text("""
+                UPDATE pages_sem_inventory
+                SET airtable_id = COALESCE(:airtable_id, airtable_id),
+                    page_status = COALESCE(:page_status, page_status),
+                    vertical = COALESCE(:vertical, vertical),
+                    primary_category = COALESCE(:primary_category, primary_category),
+                    channel = COALESCE(:channel, channel),
+                    team = COALESCE(:team, team),
+                    brand = COALESCE(:brand, brand)
+                WHERE url = :url OR url = :url_with_slash
+            """),
+            {
+                "airtable_id": metadata.get("airtable_id"),
+                "page_status": metadata.get("page_status"),
+                "vertical": metadata.get("vertical"),
+                "primary_category": metadata.get("primary_category"),
+                "channel": metadata.get("channel"),
+                "team": metadata.get("team"),
+                "brand": metadata.get("brand"),
+                "url": norm_url.rstrip("/"),
+                "url_with_slash": url_with_slash,
+            },
+        )
+        session.commit()
 
 
 @router.post("/catalogue/on-demand")
@@ -73,6 +115,7 @@ async def catalogue_on_demand(body: CatalogueOnDemandRequest):
 
     - **urls**: List of URLs to catalogue (e.g. ["https://example.com/page1", ...])
     - **force**: If true, recatalogue even if the URL is already catalogued. If false, skip URLs already in the database.
+    - **airtable_id**, **page_status**, **vertical**, **primary_category**, **channel**, **team**, **brand**: Optional metadata to set for catalogued pages. Fill these manually; no Airtable lookup is performed.
 
     Processes each URL through the full pipeline: fetch HTML, screenshot, LLM extraction, save to DB.
     Returns per-URL results with status and page_id when successful.
@@ -81,20 +124,40 @@ async def catalogue_on_demand(body: CatalogueOnDemandRequest):
     ```json
     {
       "urls": ["https://www.forbes.com/health/l/best-anti-aging-treatments/"],
-      "force": true
+      "force": true,
+      "airtable_id": "recXXX",
+      "page_status": "Active",
+      "vertical": "Health",
+      "primary_category": "Best Anti-Aging Treatments"
     }
     ```
     """
     urls = [u.strip() for u in (body.urls or []) if isinstance(u, str) and u.strip()]
     if not urls:
         return {"error": "Provide at least one URL", "results": []}
+
+    metadata = {}
+    if body.airtable_id is not None:
+        metadata["airtable_id"] = body.airtable_id
+    if body.page_status is not None:
+        metadata["page_status"] = body.page_status
+    if body.vertical is not None:
+        metadata["vertical"] = body.vertical
+    if body.primary_category is not None:
+        metadata["primary_category"] = body.primary_category
+    if body.channel is not None:
+        metadata["channel"] = body.channel
+    if body.team is not None:
+        metadata["team"] = body.team
+    if body.brand is not None:
+        metadata["brand"] = body.brand
+
     results = []
     for u in urls:
         try:
             res = await process_url(u, skip_if_exists=not body.force)
-            # Look up Airtable for this URL and update DB with airtable_id, page_status, etc.
-            # so the page appears in the dashboard (which filters by airtable_id IS NOT NULL)
-            sync_result = sync_airtable_for_url(u)
+            if metadata:
+                _apply_on_demand_metadata(u, metadata)
             results.append({
                 "url": u,
                 "ok": True,
@@ -102,8 +165,6 @@ async def catalogue_on_demand(body: CatalogueOnDemandRequest):
                 "page_id": res.get("page_id"),
                 "status": res.get("status"),
                 "skipped": res.get("skipped", False),
-                "airtable_synced": sync_result.get("found", False),
-                "page_status": sync_result.get("page_status") if sync_result.get("found") else None,
             })
         except Exception as e:
             results.append({"url": u, "ok": False, "error": str(e)})
