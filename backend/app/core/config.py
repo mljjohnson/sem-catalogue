@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     
     # Crawler API integration
     crawler_api_token: Optional[str] = Field(default=None, validation_alias="CRAWLER_API_TOKEN")
+
+    # Partner Hub API (for combined list-pages)
+    partners_hub_access_token: Optional[str] = Field(default=None, validation_alias="PARTNERS_HUB_ACCESS_TOKEN")
     
     # Google Cloud / BigQuery integration
     google_application_credentials: Optional[str] = Field(default=None, validation_alias="GOOGLE_APPLICATION_CREDENTIALS")

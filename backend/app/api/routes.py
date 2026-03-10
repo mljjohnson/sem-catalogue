@@ -46,6 +46,7 @@ from app.services.airtable import airtable_service
 from app.services.fix_missing_airtable_ids import run_fix_missing_airtable_ids, parse_airtable_from_file
 from app.services.crawler_graphql import crawler_graphql_service
 from app.api.routes_ai import router as ai_router
+from app.api.partner_hubs import router as partner_hubs_router
 from app.api.data_gaps import router as data_gaps_router
 from app.api.task_logs import router as task_logs_router
 from app.api.metrics import router as metrics_router
@@ -2059,6 +2060,7 @@ async def track_dashboard_view(
 
 # Mount AI routes
 router.include_router(ai_router)
+router.include_router(partner_hubs_router)
 router.include_router(data_gaps_router)
 router.include_router(task_logs_router)
 router.include_router(metrics_router)
