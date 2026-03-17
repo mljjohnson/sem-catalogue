@@ -487,23 +487,25 @@ def query_pages(
         except Exception:
             pass
         
-        # Batch load latest AI extracts for page_type
+        # Batch load latest AI extracts for page_type and item_ids
         try:
-            # Get the latest extract for each page_id using a subquery
+            from app.utils.canonical import normalize_url
+
+            # Strategy 1: Match by page_id (works when extract and inventory share same page_id)
             latest_ids_subquery = (
                 select(PageAIExtract.page_id, func.max(PageAIExtract.id).label('max_id'))
                 .where(PageAIExtract.page_id.in_(page_ids))
                 .group_by(PageAIExtract.page_id)
                 .subquery()
             )
-            
+
             extracts = session.execute(
                 select(PageAIExtract)
-                .join(latest_ids_subquery, 
+                .join(latest_ids_subquery,
                       (PageAIExtract.page_id == latest_ids_subquery.c.page_id) &
                       (PageAIExtract.id == latest_ids_subquery.c.max_id))
             ).scalars().all()
-            
+
             for extract in extracts:
                 if isinstance(extract.data, dict):
                     pt = extract.data.get("page_type")
@@ -521,6 +523,48 @@ def query_pages(
                             item_ids.append(iid)
                     if item_ids:
                         item_ids_map[extract.page_id] = item_ids
+
+            # Strategy 2: Fallback to URL lookup for rows that have no item_ids yet
+            # Handles page_id mismatch (e.g. Airtable unified_XXXXXX vs hash-based page_id in extracts)
+            inventory_urls = set()
+            for r in rows:
+                if not item_ids_map.get(r.page_id):
+                    norm = normalize_url(r.url)
+                    inventory_urls.add(norm)
+                    if r.url != norm:
+                        inventory_urls.add(r.url)
+
+            if inventory_urls:
+                # Get latest extract per URL (extracts may have different page_id)
+                latest_by_url_subq = (
+                    select(PageAIExtract.url, func.max(PageAIExtract.id).label('max_id'))
+                    .where(PageAIExtract.url.in_(inventory_urls))
+                    .group_by(PageAIExtract.url)
+                    .subquery()
+                )
+                url_extracts = session.execute(
+                    select(PageAIExtract)
+                    .join(latest_by_url_subq,
+                          (PageAIExtract.url == latest_by_url_subq.c.url) &
+                          (PageAIExtract.id == latest_by_url_subq.c.max_id))
+                ).scalars().all()
+
+                for extract in url_extracts:
+                    if isinstance(extract.data, dict):
+                        item_ids = []
+                        for li in (extract.data.get("listings") or []):
+                            iid = (li.get("item_id") or "").strip()
+                            if iid and iid not in item_ids:
+                                item_ids.append(iid)
+                        for p in (extract.data.get("other_promotions") or []):
+                            iid = (p.get("item_id") or "").strip()
+                            if iid and iid not in item_ids:
+                                item_ids.append(iid)
+                        if item_ids:
+                            norm_url = normalize_url(extract.url)
+                            item_ids_map[norm_url] = item_ids
+                            if extract.url != norm_url:
+                                item_ids_map[extract.url] = item_ids
         except Exception:
             pass
 
@@ -528,8 +572,11 @@ def query_pages(
     for r in rows:
         # Get page_type from batch-loaded map
         page_type = page_types_map.get(r.page_id)
-        # Get item_ids from batch-loaded map
+        # Get item_ids: try page_id first, then URL fallback (handles page_id mismatch)
         page_item_ids = item_ids_map.get(r.page_id, [])
+        if not page_item_ids:
+            norm_url = normalize_url(r.url)
+            page_item_ids = item_ids_map.get(norm_url, []) or item_ids_map.get(r.url, [])
         
         # Get page groups from batch-loaded map
         page_group_names = page_groups_map.get(r.page_id, [])
