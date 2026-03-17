@@ -47,6 +47,9 @@ class Settings(BaseSettings):
 
     # Partner Hub API (for combined list-pages)
     partners_hub_access_token: Optional[str] = Field(default=None, validation_alias="PARTNERS_HUB_ACCESS_TOKEN")
+
+    # Product Catalog API (GraphQL - product data, ratings, affiliate URLs)
+    prod_cat_api_key: Optional[str] = Field(default=None, validation_alias="PROD_CAT")
     
     # Google Cloud / BigQuery integration
     google_application_credentials: Optional[str] = Field(default=None, validation_alias="GOOGLE_APPLICATION_CREDENTIALS")

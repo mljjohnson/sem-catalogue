@@ -126,8 +126,8 @@ export default function PageDetail() {
               columns={[
                 { title: "Description", dataIndex: "description", key: "description", render: (v: string, r: any) => (
                   <Space direction="vertical" size={0}>
-                    <span>{v}</span>
-                    {r.item_id && <Typography.Text code copyable style={{ fontSize: 12 }}>{r.item_id}</Typography.Text>}
+                    {v ? <span>{v}</span> : null}
+                    {r.item_id && <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>Product ID: {r.item_id}</Typography.Text>}
                   </Space>
                 )},
                 { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <span />) },
