@@ -99,6 +99,14 @@
         {
           "name": "CORS_ALLOW_ORIGINS",
           "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:CORS_ALLOW_ORIGINS::"
+        },
+        {
+          "name": "PARTNERS_HUB_ACCESS_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:PARTNERS_HUB_ACCESS_TOKEN::"
+        },
+        {
+          "name": "PROD_CAT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:PROD_CAT::"
         }
         
       ],
