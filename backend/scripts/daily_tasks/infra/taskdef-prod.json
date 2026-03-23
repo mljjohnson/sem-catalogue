@@ -97,6 +97,14 @@
         {
           "name": "CORS_ALLOW_ORIGINS",
           "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:CORS_ALLOW_ORIGINS::"
+        },
+        {
+          "name": "PARTNERS_HUB_ACCESS_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:PARTNERS_HUB_ACCESS_TOKEN::"
+        },
+        {
+          "name": "PROD_CAT",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:PROD_CAT::"
         }
       ],
       "logConfiguration": {
