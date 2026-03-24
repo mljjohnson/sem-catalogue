@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from app.config.partner_hub_mapping import convert_partner_hub_url_to_production
 from app.core.config import settings
+from app.utils.safe_log import redact_partner_hub_access_in_text
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,11 @@ async def _fetch_hub_pages(
         data = resp.json()
         return data.get("pages", [])
     except Exception as e:
-        logger.warning("Failed to fetch %s: %s", endpoint, e)
+        logger.warning(
+            "Failed to fetch %s: %s",
+            endpoint,
+            redact_partner_hub_access_in_text(str(e)),
+        )
         return []
 
 
@@ -131,7 +136,7 @@ async def list_pages_combined(
 
     all_pages: list[dict[str, Any]] = []
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(follow_redirects=True) as client:
         tasks = [
             _fetch_hub_pages(client, endpoint, token)
             for endpoint in PARTNER_HUB_ENDPOINTS

@@ -27,7 +27,7 @@ async def check_url_for_data_url(url: str, semaphore: asyncio.Semaphore) -> Dict
     async with semaphore:
         try:
             print(f"  Fetching: {url}", flush=True)
-            status_code, html = await fetch_html(url, render_js=True)
+            status_code, html, _ = await fetch_html(url, render_js=True)
             
             if status_code >= 400 or not html:
                 return {

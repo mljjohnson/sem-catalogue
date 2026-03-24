@@ -135,10 +135,12 @@ def test_s3_fetch(url: str):
     
     print(f"\nAttempting fetch...")
     try:
-        html = fetch_html_from_s3(url)
+        html, s3_lm = fetch_html_from_s3(url)
         if html:
             print(f"✅ Successfully fetched HTML from S3")
             print(f"   Size: {len(html)} bytes")
+            if s3_lm:
+                print(f"   S3 LastModified: {s3_lm.isoformat()}")
             print(f"   First 200 chars: {html[:200]}...")
             return True
         else:

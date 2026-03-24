@@ -11,10 +11,10 @@ from app.services.pages import save_ai_extract
 
 
 async def main(url: str, out: Path | None) -> None:
-    html_status, html = await fetch_html(url, render_js=True)
+    html_status, html, _ = await fetch_html(url, render_js=True)
     html_ok = html_status < 400 and len(html or "") >= 1000
     if not html_ok:
-        html_status2, html2 = await fetch_html(url, render_js=False)
+        html_status2, html2, _ = await fetch_html(url, render_js=False)
         if html_status2 < 400 and len(html2 or "") > len(html or ""):
             html_status, html = html_status2, html2
             html_ok = True

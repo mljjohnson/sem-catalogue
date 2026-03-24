@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { Badge, Button, Card, Col, DatePicker, Descriptions, Modal, Row, Space, Statistic, Table, Tag, Typography } from "antd";
+import { ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import dayjs, { Dayjs } from "dayjs";
 
@@ -17,6 +18,19 @@ interface TaskRun {
   completed_at: string | null;
   status: string;
   stats: any;
+}
+
+interface BigQueryDataset {
+  property: string;
+  dataset: string;
+  table: string;
+  domain: string;
+}
+
+interface BigQueryStatusResponse {
+  datasets: BigQueryDataset[];
+  last_partition_dates: { property: string; last_partition_date: string | null }[];
+  error: string | null;
 }
 
 interface DailyMetricsResponse {
@@ -72,6 +86,8 @@ export default function DailyTasksDashboard() {
     data: null,
     statusFilter: null,
   });
+  const [bigqueryStatus, setBigqueryStatus] = useState<BigQueryStatusResponse | null>(null);
+  const [bigqueryLoading, setBigqueryLoading] = useState(false);
 
   const fetchMetrics = async (d: Dayjs) => {
     setLoading(true);
@@ -88,6 +104,22 @@ export default function DailyTasksDashboard() {
   useEffect(() => {
     fetchMetrics(selectedDate);
   }, [selectedDate]);
+
+  const fetchBigqueryStatus = async () => {
+    setBigqueryLoading(true);
+    try {
+      const res = await axios.get<BigQueryStatusResponse>(`${API_BASE}/metrics/bigquery-status`);
+      setBigqueryStatus(res.data);
+    } catch (err) {
+      setBigqueryStatus({ datasets: [], last_partition_dates: [], error: "Failed to fetch" });
+    } finally {
+      setBigqueryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchBigqueryStatus();
+  }, []);
 
   const parseStats = (stats: any): any => {
     if (!stats) return null;
@@ -145,6 +177,20 @@ export default function DailyTasksDashboard() {
       if (key === "not_found_in_db_cms_variant") return "Not Found in DB (CMS Variant)";
       if (key === "from_airtable") return "Marked for Catalogue (from Airtable)";
       if (key === "from_crawler") return "Marked for Catalogue (from Crawler)";
+      if (key === "crawler_pages_checked") return "Crawler rows checked";
+      if (key === "partner_hub_pages_checked") return "Partner Hub rows checked";
+      if (key === "partner_hub_skipped") return "Partner Hubs skipped";
+      if (key === "partner_hub_skip_reason") return "Partner Hubs skip reason";
+      if (key === "from_crawler_only") return "In DB from crawler only";
+      if (key === "from_partner_hub_only") return "In DB from Partner Hubs only";
+      if (key === "from_both_sources") return "In DB from both APIs";
+      if (key === "marked_from_crawler_only") return "Marked (crawler only)";
+      if (key === "marked_from_partner_hub_only") return "Marked (Partner Hubs only)";
+      if (key === "marked_from_both_sources") return "Marked (both APIs)";
+      if (key === "not_found_in_db_crawler") return "Not in DB (crawler)";
+      if (key === "not_found_in_db_partner_hub") return "Not in DB (Partner Hubs)";
+      if (key === "updated_urls_from_crawler_in_db") return "URLs from crawler (in DB)";
+      if (key === "updated_urls_from_partner_hub_in_db") return "URLs from Partner Hubs (in DB)";
       if (key === "from_backlog") return "Marked for Catalogue (from Backlog)";
       return formatLabel(key);
     };
@@ -361,7 +407,7 @@ export default function DailyTasksDashboard() {
           </Col>
           <Col xs={12} sm={8} md={6} lg={5}>
             <Statistic 
-              title="Updated Pages (from Crawler)" 
+              title="Updated Pages (Crawler + Partner Hubs)" 
               value={data?.inventory.crawler_updated || 0}
               suffix={
                 (data?.inventory.crawler_updated_normal !== undefined || data?.inventory.crawler_updated_cms_variant !== undefined) ? (
@@ -441,6 +487,67 @@ export default function DailyTasksDashboard() {
             {data?.sessions_sync_status.last_run_at ? new Date(data.sessions_sync_status.last_run_at).toLocaleString() : "Never"}
           </Descriptions.Item>
         </Descriptions>
+      </Card>
+
+      <Card
+        loading={bigqueryLoading}
+        title="BigQuery"
+        variant="outlined"
+        extra={<Button size="small" icon={<ReloadOutlined />} onClick={fetchBigqueryStatus}>Refresh</Button>}
+      >
+        {bigqueryStatus?.error && (
+          <Text type="danger" style={{ display: "block", marginBottom: 12 }}>{bigqueryStatus.error}</Text>
+        )}
+        <Space direction="vertical" size={16} style={{ width: "100%" }}>
+          <div>
+            <Text strong style={{ display: "block", marginBottom: 8 }}>Datasets</Text>
+            <Table
+              dataSource={bigqueryStatus?.datasets || []}
+              rowKey="property"
+              pagination={false}
+              size="small"
+              bordered
+              columns={[
+                { title: "Property", dataIndex: "property", key: "property", width: 120 },
+                { title: "Dataset", dataIndex: "dataset", key: "dataset", width: 200 },
+                { title: "Table", dataIndex: "table", key: "table", width: 220 },
+                { title: "Domain", dataIndex: "domain", key: "domain", width: 140 },
+              ]}
+            />
+          </div>
+          <div>
+            <Text strong style={{ display: "block", marginBottom: 8 }}>Last partition date</Text>
+            <Table
+              dataSource={bigqueryStatus?.last_partition_dates || []}
+              rowKey="property"
+              pagination={false}
+              size="small"
+              bordered
+              columns={[
+                { title: "Property", dataIndex: "property", key: "property", width: 120 },
+                {
+                  title: "Last partition date",
+                  dataIndex: "last_partition_date",
+                  key: "last_partition_date",
+                  width: 180,
+                  render: (d: string | null) => {
+                    if (!d) return <Text type="secondary">—</Text>;
+                    const date = new Date(d);
+                    const today = new Date();
+                    const daysAgo = Math.floor((today.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
+                    const isStale = daysAgo > 3;
+                    return (
+                      <span>
+                        {date.toISOString().slice(0, 10)}
+                        {isStale && <Tag color="orange" style={{ marginLeft: 8 }}>{daysAgo}d ago</Tag>}
+                      </span>
+                    );
+                  },
+                },
+              ]}
+            />
+          </div>
+        </Space>
       </Card>
 
       <Modal

@@ -104,7 +104,7 @@ def main() -> None:
         if (html_dir / fname).exists():
             html = (html_dir / fname).read_text(encoding="utf-8", errors="replace")
         if not html:
-            html = fetch_html_from_s3(url)
+            html, _ = fetch_html_from_s3(url)
         if html:
             data = enrich_extract_data(html, data)
             listings = data.get("listings", []) or []

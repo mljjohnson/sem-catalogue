@@ -42,10 +42,13 @@ def sync_sessions(use_cache: bool = False):
 
         # Construct full URL if it's just a path
         if page_path.startswith('/'):
-            property_name = row.get("property", "")
-            if "expertise" in property_name.lower():
+            property_name = (row.get("property") or "").lower()
+            if "expertise" in property_name:
                 full_url = f"https://www.expertise.com{page_path}"
+            elif "dollargeek" in property_name:
+                full_url = f"https://www.dollargeek.com{page_path}"
             else:
+                # advisor, home, health, betting, casino - all forbes.com
                 full_url = f"https://www.forbes.com{page_path}"
         else:
             full_url = page_path
