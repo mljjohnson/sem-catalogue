@@ -7,7 +7,8 @@ Flow:
 3. Match listings and other_promotions to the catalog by brand, product_name, affiliate_link
 
 Sources:
-- data-ecom-product (JSON on elements)
+- Raw HTML: productIdentifier / itemId JSON snippets (script-embedded / hydration)
+- data-ecom-product (JSON on elements; itemId, productIdentifier, productTitle, …)
 - wui-product-list-* list attribute (HTML-entity encoded JSON array)
 - data-product-id, data-item-id, etc.
 
@@ -36,6 +37,63 @@ def _normalize(s: str) -> str:
     if not s or not isinstance(s, str):
         return ""
     return re.sub(r"\s+", " ", s.strip().lower())
+
+
+# Keys on Forbes / dream-advisor product cards (data-ecom-product JSON)
+_ECOM_ITEM_ID_RE = re.compile(
+    r'"(?:itemId|productIdentifier|productId)"\s*:\s*"([^"]+)"',
+    re.I,
+)
+_ECOM_ITEM_NAME_RE = re.compile(r'"(?:itemName|productTitle)"\s*:\s*"([^"]*)"', re.I)
+_ECOM_ITEM_BRAND_RE = re.compile(r'"(?:itemBrand|brandName)"\s*:\s*"([^"]*)"', re.I)
+
+
+def _parse_data_ecom_product_attr(raw: str | None) -> dict | None:
+    """
+    Parse data-ecom-product attribute value (JSON). Handles HTML entities and
+    minor malformation where json.loads fails (regex fallback for itemId, etc.).
+    """
+    if not raw or not str(raw).strip():
+        return None
+    s = html.unescape(str(raw).strip())
+    obj: dict | None = None
+    try:
+        parsed = json.loads(s)
+        if isinstance(parsed, dict):
+            obj = parsed
+    except (json.JSONDecodeError, TypeError):
+        obj = None
+
+    if obj is not None:
+        item_id = (
+            str(obj.get("itemId") or obj.get("productIdentifier") or obj.get("productId") or "")
+            .strip()
+        )
+        item_name = str(obj.get("itemName") or obj.get("productTitle") or "").strip()
+        item_brand = str(obj.get("itemBrand") or obj.get("brandName") or "").strip()
+        desc = str(obj.get("secondaryCallout") or obj.get("coupon") or "").strip()
+        return {
+            "item_id": item_id,
+            "item_name": item_name,
+            "item_brand": item_brand or item_name,
+            "description": desc,
+        }
+
+    # Fallback: pull fields from string (escaped quotes, truncated JSON, etc.)
+    mid = _ECOM_ITEM_ID_RE.search(s)
+    item_id = (mid.group(1) or "").strip() if mid else ""
+    mn = _ECOM_ITEM_NAME_RE.search(s)
+    item_name = (mn.group(1) or "").strip() if mn else ""
+    mb = _ECOM_ITEM_BRAND_RE.search(s)
+    item_brand = (mb.group(1) or "").strip() if mb else ""
+    if not item_id and not item_name and not item_brand:
+        return None
+    return {
+        "item_id": item_id,
+        "item_name": item_name,
+        "item_brand": item_brand or item_name,
+        "description": "",
+    }
 
 
 def _extract_affiliate_link(el) -> str:
@@ -160,6 +218,48 @@ def _parse_wui_list_attr(raw: str) -> list[dict]:
         return _extract_products_from_wui_json_fallback(decoded)
 
 
+def _extract_products_from_raw_json_snippets(html_content: str) -> list[dict]:
+    """
+    Forbes sometimes embeds product JSON only in large inline/script blobs, not on DOM attributes.
+    Scan raw HTML for productIdentifier / itemId and nearby affiliateUrl / titles.
+    """
+    if not html_content or len(html_content) < 200:
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in re.finditer(
+        r'"(?:productIdentifier|itemId)"\s*:\s*"([^"]+)"',
+        html_content,
+    ):
+        item_id = (m.group(1) or "").strip()
+        if not item_id or item_id in seen:
+            continue
+        start = max(0, m.start() - 800)
+        end = min(len(html_content), m.end() + 4000)
+        chunk = html_content[start:end]
+        affiliate = ""
+        am = re.search(r'"(?:affiliateUrl|affiliate_url)"\s*:\s*"([^"]*)"', chunk)
+        if am:
+            affiliate = (am.group(1) or "").replace("\\/", "/").strip()
+        name = ""
+        nm = re.search(r'"(?:productTitle|itemName)"\s*:\s*"([^"]*)"', chunk)
+        if nm:
+            name = (nm.group(1) or "").strip()
+        brand = ""
+        bm = re.search(r'"(?:brandName|itemBrand)"\s*:\s*"([^"]*)"', chunk)
+        if bm:
+            brand = (bm.group(1) or "").strip()
+        seen.add(item_id)
+        out.append({
+            "item_id": item_id,
+            "item_name": name,
+            "item_brand": brand or name,
+            "affiliate_link": affiliate,
+            "description": "",
+        })
+    return out
+
+
 def extract_all_products_from_html(html_content: str) -> list[dict]:
     """
     Scan entire HTML and extract all product entities with item_id and context.
@@ -173,6 +273,15 @@ def extract_all_products_from_html(html_content: str) -> list[dict]:
     soup = BeautifulSoup(html_content, "lxml")
     catalog = []
     seen_ids = set()
+
+    # 0. Raw HTML JSON snippets (script-embedded / hydrated data without DOM attrs)
+    for p in _extract_products_from_raw_json_snippets(html_content):
+        iid = p.get("item_id") or ""
+        if iid and iid not in seen_ids:
+            seen_ids.add(iid)
+            catalog.append(p)
+        elif not iid:
+            catalog.append(p)
 
     # 1. wui-product-list-* elements with list attribute (JSON array)
     for el in soup.find_all(attrs={"list": True}):
@@ -188,33 +297,30 @@ def extract_all_products_from_html(html_content: str) -> list[dict]:
             elif not item_id:
                 catalog.append(p)
 
-    # 2. data-ecom-product elements (richest source)
+    # 2. data-ecom-product elements (richest source) — e.g. {"itemId":"FNPDDLV87","itemName":"BetterMe",...}
     for el in soup.select("[data-ecom-product]"):
         raw = el.get("data-ecom-product")
-        if not raw:
+        parsed = _parse_data_ecom_product_attr(raw)
+        if not parsed:
             continue
-        try:
-            obj = json.loads(raw)
-            item_id = (obj.get("itemId") or "").strip()
-            item_name = (obj.get("itemName") or "").strip()
-            item_brand = (obj.get("itemBrand") or "").strip()
-            if not item_id and not item_name and not item_brand:
-                continue
-            if item_id and item_id in seen_ids:
-                continue
-            if item_id:
-                seen_ids.add(item_id)
-            affiliate = _extract_affiliate_link(el) or ""
-            desc = (obj.get("secondaryCallout") or obj.get("coupon") or "").strip() or ""
-            catalog.append({
-                "item_id": item_id,
-                "item_name": item_name,
-                "item_brand": item_brand or item_name,
-                "affiliate_link": affiliate,
-                "description": desc,
-            })
-        except (json.JSONDecodeError, TypeError):
+        item_id = parsed.get("item_id") or ""
+        item_name = parsed.get("item_name") or ""
+        item_brand = parsed.get("item_brand") or ""
+        desc = parsed.get("description") or ""
+        if not item_id and not item_name and not item_brand:
             continue
+        if item_id and item_id in seen_ids:
+            continue
+        if item_id:
+            seen_ids.add(item_id)
+        affiliate = _extract_affiliate_link(el) or ""
+        catalog.append({
+            "item_id": item_id,
+            "item_name": item_name,
+            "item_brand": item_brand or item_name,
+            "affiliate_link": affiliate,
+            "description": desc,
+        })
 
     # 3. Other ID attributes (data-product-id, etc.)
     for attr in ID_ATTRS:
@@ -235,13 +341,11 @@ def extract_all_products_from_html(html_content: str) -> list[dict]:
             for e in [el] + list(el.parents)[:5]:
                 dep = (e.get("data-ecom-product") or "")
                 if dep:
-                    try:
-                        o = json.loads(dep)
-                        item_name = (o.get("itemName") or "").strip()
-                        item_brand = (o.get("itemBrand") or "").strip()
+                    pdep = _parse_data_ecom_product_attr(dep)
+                    if pdep:
+                        item_name = (pdep.get("item_name") or "").strip()
+                        item_brand = (pdep.get("item_brand") or "").strip()
                         break
-                    except Exception:
-                        pass
             if item_name or item_brand or affiliate:
                 catalog.append({
                     "item_id": item_id,
@@ -331,7 +435,8 @@ def _best_match_listing(listing: dict, catalog: list[dict]) -> dict | None:
         if s > best_score:
             best_score = s
             best = p
-    return best if best_score >= 0.3 else None
+    # Slightly lower bar when catalog comes from loose JSON snippets (brand text often truncated)
+    return best if best_score >= 0.25 else None
 
 
 def _best_match_promo(promo: dict, catalog: list[dict]) -> dict | None:
@@ -347,7 +452,8 @@ def _best_match_promo(promo: dict, catalog: list[dict]) -> dict | None:
         if s > best_score:
             best_score = s
             best = p
-    return best if best_score >= 0.3 else None
+    # Slightly lower bar when catalog comes from loose JSON snippets (brand text often truncated)
+    return best if best_score >= 0.25 else None
 
 
 def enrich_listings_with_item_ids(html: str, listings: list[dict]) -> list[dict]:
@@ -361,8 +467,14 @@ def enrich_listings_with_item_ids(html: str, listings: list[dict]) -> list[dict]
     result = []
     for listing in listings:
         listing = dict(listing)
+        prior = (listing.get("item_id") or "").strip()
         match = _best_match_listing(listing, catalog)
-        listing["item_id"] = (match["item_id"] or "") if match else ""
+        if match and (match.get("item_id") or "").strip():
+            listing["item_id"] = (match["item_id"] or "").strip()
+        elif prior:
+            listing["item_id"] = prior
+        else:
+            listing["item_id"] = ""
         result.append(listing)
     return result
 
@@ -378,8 +490,14 @@ def enrich_other_promotions_with_item_ids(html: str, other_promotions: list[dict
     result = []
     for promo in other_promotions:
         promo = dict(promo)
+        prior = (promo.get("item_id") or "").strip()
         match = _best_match_promo(promo, catalog)
-        promo["item_id"] = (match["item_id"] or "") if match else ""
+        if match and (match.get("item_id") or "").strip():
+            promo["item_id"] = (match["item_id"] or "").strip()
+        elif prior:
+            promo["item_id"] = prior
+        else:
+            promo["item_id"] = ""
         result.append(promo)
     return result
 
