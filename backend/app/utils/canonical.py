@@ -32,6 +32,16 @@ def normalize_url(url: str) -> str:
     return urlunparse((scheme, netloc, path, "", new_query, ""))
 
 
+def url_has_check_b(url: str) -> bool:
+    """True if URL has query check=b / check=B (CMS variant). Archives often omit these paths."""
+    if not url:
+        return False
+    parsed = urlparse(url)
+    query_params = parse_qs(parsed.query)
+    vals = query_params.get("check") or []
+    return any(str(v).lower() == "b" for v in vals)
+
+
 def page_id_from_canonical(canonical_url: str) -> str:
     normalized = normalize_url(canonical_url)
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()

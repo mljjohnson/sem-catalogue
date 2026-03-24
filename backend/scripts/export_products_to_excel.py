@@ -101,7 +101,7 @@ def main() -> None:
             if fp.exists():
                 html = fp.read_text(encoding="utf-8", errors="replace")
         if not html and args.source != "local":
-            html = fetch_html_from_s3(url)
+            html, _ = fetch_html_from_s3(url)
 
         if not html:
             if idx % 100 == 0 or idx == total:

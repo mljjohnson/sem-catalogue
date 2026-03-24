@@ -121,7 +121,7 @@ def main() -> None:
     if urls:
         print("Source: S3\n")
         for url in urls:
-            html = fetch_html_from_s3(url)
+            html, _ = fetch_html_from_s3(url)
             result = analyze_html(html or "", url)
             print(f"URL: {url[:70]}...")
             print(f"  Elements with data-ecom-product: {result.get('element_count', 0)}")

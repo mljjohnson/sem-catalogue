@@ -23,9 +23,9 @@ async def ai_extract(url: Optional[str] = Body(default=None), html: Optional[str
     if not html:
         if not url:
             return {"error": "Provide url or html"}
-        html_status, html = await fetch_html(url, render_js=True)
+        html_status, html, _ = await fetch_html(url, render_js=True)
         if html_status >= 400 or not html:
-            html_status, html2 = await fetch_html(url, render_js=False)
+            html_status, html2, _ = await fetch_html(url, render_js=False)
             if html2:
                 html = html2
     screenshot = None

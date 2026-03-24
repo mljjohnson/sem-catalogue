@@ -65,7 +65,7 @@ def main(limit: int = 10, fix: bool = False) -> None:
             if not listings and not other_promos:
                 continue
 
-            html = fetch_html_from_s3(rec.url)
+            html, _ = fetch_html_from_s3(rec.url)
             if not html:
                 no_html += 1
                 logger.debug(f"No S3 HTML for {rec.url}")

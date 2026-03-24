@@ -60,7 +60,7 @@ def download_html_for_url(url: str, output_dir: Path) -> Dict[str, any]:
     Returns dict with status, filename, and size.
     """
     # Try to fetch from S3
-    html = fetch_html_from_s3(url)
+    html, s3_last_modified = fetch_html_from_s3(url)
     
     if not html:
         return {
@@ -68,6 +68,7 @@ def download_html_for_url(url: str, output_dir: Path) -> Dict[str, any]:
             "status": "not_found",
             "filename": None,
             "size_bytes": 0,
+            "s3_last_modified": None,
             "error": "HTML not found in S3"
         }
     
@@ -83,7 +84,8 @@ def download_html_for_url(url: str, output_dir: Path) -> Dict[str, any]:
             "status": "downloaded",
             "filename": filename,
             "size_bytes": len(html),
-            "filepath": str(filepath)
+            "filepath": str(filepath),
+            "s3_last_modified": s3_last_modified.isoformat() if s3_last_modified else None,
         }
     except Exception as e:
         return {
@@ -91,6 +93,7 @@ def download_html_for_url(url: str, output_dir: Path) -> Dict[str, any]:
             "status": "error",
             "filename": filename,
             "size_bytes": 0,
+            "s3_last_modified": s3_last_modified.isoformat() if s3_last_modified else None,
             "error": str(e)
         }
 

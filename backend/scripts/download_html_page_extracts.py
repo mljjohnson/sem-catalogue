@@ -87,7 +87,7 @@ def main() -> None:
                 print(f"  Progress: {idx}/{len(urls)} | ✓ {downloaded} | ⏭ {skipped} skip | ✗ {not_found} S3 | ⚠ {errors} err")
             continue
 
-        html = fetch_html_from_s3(url)
+        html, _ = fetch_html_from_s3(url)
 
         if not html:
             not_found += 1

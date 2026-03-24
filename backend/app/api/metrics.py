@@ -118,6 +118,43 @@ def get_metric_dates(limit: int = Query(default=60, le=365)) -> Dict[str, Any]:
     return {"dates": [r[0].isoformat() for r in rows]}
 
 
+# Static BigQuery dataset/table/domain mapping
+BIGQUERY_DATASETS = [
+    {"property": "advisor", "dataset": "fm_advisor_reporting", "table": "00_reports_fm_adv_page_views", "domain": "forbes.com"},
+    {"property": "home", "dataset": "fm_home_reporting", "table": "00_reports_fm_hom_page_views", "domain": "forbes.com"},
+    {"property": "health", "dataset": "fm_health_reporting", "table": "00_reports_fm_hea_page_views", "domain": "forbes.com"},
+    {"property": "betting", "dataset": "fm_betting_reporting", "table": "00_reports_fm_bet_page_views", "domain": "forbes.com"},
+    {"property": "dollargeek", "dataset": "fm_dollargeek_tracking", "table": "fm_dol_ga_page_views", "domain": "dollargeek.com"},
+    {"property": "expertise", "dataset": "fm_expertise_tracking", "table": "fm_exp_ga_page_views", "domain": "expertise.com"},
+]
+
+
+@router.get("/metrics/bigquery-status")
+def get_bigquery_status() -> Dict[str, Any]:
+    """Return BigQuery dataset mapping and last partition date per property."""
+    last_partition_dates: List[Dict[str, Any]] = []
+    error: Optional[str] = None
+    try:
+        from app.services.bigquery_page_views import BigQueryPageViews
+        bq = BigQueryPageViews()
+        for prop in BIGQUERY_DATASETS:
+            table = f"fm-gold-layer.{prop['dataset']}.{prop['table']}"
+            query = f"SELECT MAX(partition_date) AS last_partition_date FROM `{table}`"
+            df = bq.run_query(query)
+            last_date = df["last_partition_date"].iloc[0]
+            last_partition_dates.append({"property": prop["property"], "last_partition_date": last_date.isoformat() if last_date else None})
+    except Exception as e:
+        error = str(e)
+        # Fallback: use static property list with null dates
+        last_partition_dates = [{"property": p["property"], "last_partition_date": None} for p in BIGQUERY_DATASETS]
+
+    return {
+        "datasets": BIGQUERY_DATASETS,
+        "last_partition_dates": last_partition_dates,
+        "error": error,
+    }
+
+
 @router.get("/metrics/daily")
 def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
     """Aggregate metrics for a given day from task_logs and pages_sem_inventory."""

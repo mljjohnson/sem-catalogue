@@ -67,7 +67,7 @@ async def crawl_url(url: str) -> None:
         url = "https://" + url
     try:
         await _respect_rate_limit(1.0)
-        status, html = await fetch_html(url, render_js=True)
+        status, html, _ = await fetch_html(url, render_js=True)
     except Exception as e:
         logger.warning("JS fetch failed for {}: {}", url, e)
         status, html = 0, ""
@@ -76,7 +76,7 @@ async def crawl_url(url: str) -> None:
     if status == 0 or (status >= 400) or len(html) < 5000:
         try:
             await _respect_rate_limit(1.0)
-            status2, html2 = await fetch_html(url, render_js=False)
+            status2, html2, _ = await fetch_html(url, render_js=False)
             if status2 and (status == 0 or len(html) < len(html2)):
                 status, html = status2, html2
         except Exception as e:

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-Version 2.5.2
+Version 2.6.0
 
 Master orchestrator for daily tasks v 1.2.0
 Runs in sequence:
 1. Airtable sync - Check for new URLs in Airtable
-2. Crawler check - Check for updated URLs via crawler API
+2. Crawler + Partner Hubs - Updated URLs from both APIs (deduped), mark for recatalogue
 3. Cataloguing - Process all uncatalogued URLs through LLM
 
 
-S3 bucket is used to store archived HTML for URLs. Scrappingbee is a fallback for URLs that are not in the S3 bucket or S3 connection is not configured/failed. 
+HTML fetch (cataloguing): normal URLs try S3 archive first, then ScrapingBee if missing or too short.
+URLs with ?check=b use ScrapingBee only. See app/crawler/scrape.py fetch_html.
 """
 import logging
 import sys
@@ -65,17 +66,17 @@ async def main():
             logger.error(f"❌ Airtable sync failed: {e}", exc_info=True)
             all_stats["airtable"] = {"error": str(e)}
         
-        # TASK 2: Check for updated URLs
+        # TASK 2: Check for updated URLs (Crawler + Partner Hubs, deduped)
         print("\n" + "=" * 80)
-        print("🔄 TASK 2/4: CRAWLER UPDATE CHECK")
+        print("🔄 TASK 2/4: CRAWLER + PARTNER HUBS UPDATE CHECK")
         print("=" * 80)
         try:
             crawler_stats = check_updated_urls(days=1)
-            print(f"✅ Crawler check completed: {crawler_stats}")
+            print(f"✅ Update check completed: {crawler_stats}")
             all_stats["crawler"] = crawler_stats
-            task_log.update_stats({"crawler": crawler_stats})
+            task_log.update_stats({"crawler": crawler_stats, "updates_check": crawler_stats})
         except Exception as e:
-            logger.error(f"❌ Crawler check failed: {e}", exc_info=True)
+            logger.error(f"❌ Crawler + Partner Hubs update check failed: {e}", exc_info=True)
             all_stats["crawler"] = {"error": str(e)}
         
         # TASK 3: Sync sessions from BigQuery
@@ -137,7 +138,7 @@ async def main():
         print("✅ DAILY TASKS COMPLETED")
         print("=" * 80)
         print(f"📊 Airtable: {all_stats.get('airtable', {})}")
-        print(f"🔄 Crawler: {all_stats.get('crawler', {})}")
+        print(f"🔄 Crawler + Partner Hubs: {all_stats.get('crawler', {})}")
         # print(f"📊 Sessions Sync: {all_stats.get('sessions_sync', {})}")  # DISABLED
         # print(f"📉 Low Sessions: {all_stats.get('low_sessions', {})}")  # DISABLED
         print(f"🤖 Cataloguer: {all_stats.get('cataloguer', {})}")

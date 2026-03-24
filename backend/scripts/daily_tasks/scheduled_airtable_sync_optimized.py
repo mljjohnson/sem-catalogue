@@ -30,51 +30,24 @@ logger = logging.getLogger(__name__)
 
 def normalize_url(url: str) -> str:
     """
-    Normalize URL for comparison.
-    Preserves ?check=b query parameter but strips all other query parameters.
-    Handles URLs without scheme (e.g., from Airtable: www.forbes.com/...)
+    Same normalization as crawler / recatalogue / check_updated_urls (canonical).
+    Avoids treating the same landing page as "new" twice when DB has https:// and
+    Airtable keys differed under the old http-only sync normalizer.
     """
+    from app.utils.canonical import normalize_url as canonical_normalize
+
     if not url:
         return ""
-    
-    from urllib.parse import urlparse, urlunparse, parse_qs, urlencode
-    
-    # If URL doesn't have a scheme (https:// or http://), add https://
-    # This handles Airtable URLs that come without the scheme
-    url = url.strip()
-    if not url.startswith(('http://', 'https://')):
-        url = 'https://' + url
-    
-    # Parse URL
-    parsed = urlparse(url)
-    
-    # Check if ?check=b is present
-    has_check_b = False
-    query_params = parse_qs(parsed.query)
-    if 'check' in query_params and query_params['check'] == ['b']:
-        has_check_b = True
-    
-    # Rebuild URL with only ?check=b if it was present
-    if has_check_b:
-        new_query = 'check=b'
-    else:
-        new_query = ''
-    
-    # Reconstruct URL with normalized components
-    normalized = urlunparse((
-        'http',  # Always use http for comparison
-        parsed.netloc.lower(),
-        parsed.path.rstrip('/'),
-        '',  # params
-        new_query,  # query (only ?check=b if present)
-        ''  # fragment
-    ))
-    
-    # Ensure www. prefix for forbes.com
-    if normalized.startswith('http://forbes.com'):
-        normalized = normalized.replace('http://forbes.com', 'http://www.forbes.com')
-    
-    return normalized
+    u = url.strip()
+    if not u.startswith(("http://", "https://")):
+        u = "https://" + u
+    out = canonical_normalize(u)
+    # Match legacy Airtable lookup: treat forbes.com as www.forbes.com
+    for prefix in ("https://forbes.com", "http://forbes.com"):
+        if out == prefix or out.startswith(prefix + "/"):
+            out = out.replace(prefix, prefix.replace("forbes.com", "www.forbes.com"), 1)
+            break
+    return out
 
 def sync_airtable_data(use_cache=False):
     """Optimized Airtable sync using bulk operations"""

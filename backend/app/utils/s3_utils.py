@@ -1,6 +1,6 @@
 """S3 utilities for fetching archived HTML from S3 bucket."""
-import os
-from typing import Optional
+from datetime import datetime
+from typing import Optional, Tuple
 from urllib.parse import urlparse
 import boto3
 from botocore.exceptions import ClientError, NoCredentialsError
@@ -120,27 +120,37 @@ def possible_s3_keys_for_url(url: str) -> list[str]:
     return keys
 
 
-def fetch_html_from_s3(url: str) -> Optional[str]:
+def fetch_html_from_s3(url: str) -> Tuple[Optional[str], Optional[datetime]]:
     """
-    Try to fetch previously archived HTML for URL from S3. Returns string or None.
-    Follows the same pattern as scrappy-app: check S3 first, fallback to ScrapingBee.
+    Try to fetch previously archived HTML for URL from S3.
+
+    Returns (html, last_modified) where last_modified is the object's S3 LastModified
+    timestamp when found, else (None, None).
     """
     bucket = settings.s3_archive_bucket
     if not bucket:
         logger.debug("[S3] ⏭️ S3_ARCHIVE_BUCKET not set; skipping S3 fetch")
-        return None
-    
+        return None, None
+
     try:
         logger.info(f"[S3] 🔍 Attempting archived HTML fetch from bucket='{bucket}' for url='{url}'")
         s3 = _create_s3_client()
-        
+
         for key in possible_s3_keys_for_url(url):
             try:
                 logger.info(f"[S3] 📥 Checking s3://{bucket}/{key} for archived HTML")
                 obj = s3.get_object(Bucket=bucket, Key=key)
                 body = obj["Body"].read()
-                logger.info(f"[S3] ✅ Found archived HTML -> s3://{bucket}/{key} (bytes={len(body)})")
-                return body.decode("utf-8", errors="ignore")
+                last_modified: Optional[datetime] = obj.get("LastModified")
+                lm_str = last_modified.isoformat() if last_modified else "unknown"
+                logger.info(
+                    "[S3] ✅ Found archived HTML -> s3://{}/{} (bytes={} last_modified={})",
+                    bucket,
+                    key,
+                    len(body),
+                    lm_str,
+                )
+                return body.decode("utf-8", errors="ignore"), last_modified
             except ClientError as ce:
                 err = ce.response.get("Error", {})
                 code = err.get("Code")
@@ -155,17 +165,17 @@ def fetch_html_from_s3(url: str) -> Optional[str]:
                 # On access/credential related errors, stop further attempts
                 if code in ("AccessDenied", "InvalidToken", "KMS.AccessDeniedException"):
                     logger.warning(f"[S3] ⚠️ Access denied or invalid token for {key}; skipping remaining candidates")
-                    return None
+                    return None, None
                 # Other errors: do not loop excessively
                 logger.warning(f"[S3] ⚠️ Error accessing key {key} (code={code}); stopping S3 lookup")
-                return None
+                return None, None
     except (ClientError, NoCredentialsError) as e:
         code = getattr(e, "response", {}).get("Error", {}).get("Code") if isinstance(e, ClientError) else type(e).__name__
         logger.info(f"[S3] ⚠️ Error accessing bucket '{bucket}' (code={code}); falling back to live fetch")
-        return None
+        return None, None
     except Exception as e:
         logger.warning(f"[S3] ⚠️ Unexpected error fetching from S3: {e}")
-        return None
-    
-    return None
+        return None, None
+
+    return None, None
 

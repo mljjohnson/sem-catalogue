@@ -39,7 +39,7 @@ else:
 # Config
 OLD_CRAWLER_URL = "http://sandbox-crawler-alb-567754458.us-east-1.elb.amazonaws.com/graphql"
 DEFAULT_NEW_URL = "http://localhost:8081/sem-api/partner-hubs/list-pages"
-DATES = ["2026-03-10", "2026-03-11", "2026-03-12"]
+DATES = ["2026-03-12", "2026-03-13", "2026-03-14", "2026-03-15", "2026-03-16", "2026-03-17"]
 
 
 def is_sem_page(url: str) -> bool:
@@ -358,12 +358,12 @@ def main():
     in_new_only_all = new_urls_all - old_urls_all
 
     print("\n" + "=" * 80)
-    print("TOTALS (all 3 dates combined)")
+    print("TOTALS (all 6 dates combined)")
     print("=" * 80)
     print(f"  OLD (crawler):      {old_totals['total']:5d} total | SEM: {old_totals['sem']:5d} | SEO: {old_totals['seo']:5d}")
     print(f"  NEW (partner hubs): {new_totals['total']:5d} total | SEM: {new_totals['sem']:5d} | SEO: {new_totals['seo']:5d}")
     print()
-    print("URL comparison (unique URLs across all 3 days):")
+    print("URL comparison (unique URLs across all 6 days):")
     print(f"  in both:    {len(in_both_all)}")
     print(f"  OLD only:   {len(in_old_only_all)}")
     print(f"  NEW only:   {len(in_new_only_all)}")

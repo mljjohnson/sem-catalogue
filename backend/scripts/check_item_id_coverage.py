@@ -115,7 +115,7 @@ def main() -> None:
             if fp.exists():
                 html = fp.read_text(encoding="utf-8", errors="replace")
         if not html and args.source != "local":
-            html = fetch_html_from_s3(url)
+            html, _ = fetch_html_from_s3(url)
 
         if not html:
             details.append((url, 0, len(listings) + len(other_promos), orig_with_id, "no_html"))
