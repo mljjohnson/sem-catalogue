@@ -10,9 +10,15 @@ A URL is "not updated" if:
 
 Usage (from backend/):
     python scripts/partner_hubs_not_updated.py
+    python scripts/partner_hubs_not_updated.py --direct
     python scripts/partner_hubs_not_updated.py --api-url http://localhost:8081/sem-api/partner-hubs/list-pages
+    python scripts/partner_hubs_not_updated.py --direct --write-recatalogue-json
 
 Output: data/exports/partner_hubs_vs_db.xlsx with url, partner_hubs_last_modified, db_last_seen, status (Latest/Not updated)
+
+With --write-recatalogue-json: also writes data/static/recatalogue_ondemand_ph_newer.json
+{"urls": [...]} for rows with reason 'PH newer' only. Use with POST /utils/recataloguer-ondemand-list
+by temporarily replacing data/static/recatalogue_ondemand_urls.json with that file (one-time batch).
 
 Requires: PARTNERS_HUB_ACCESS_TOKEN in .env
 """
@@ -31,11 +37,13 @@ for p in [backend_dir / ".env", backend_dir.parent / ".env", Path(".env")]:
         break
 
 import argparse
+import json
 import requests
 import pandas as pd
 from sqlalchemy import text
 
 from app.models.db import get_session
+from app.services.partner_hubs_fetch import fetch_all_partner_hub_pages_sync
 from app.utils.canonical import normalize_url
 
 
@@ -100,8 +108,23 @@ def main():
     parser = argparse.ArgumentParser(
         description="List Partner Hubs URLs not updated in our database"
     )
-    parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Partner Hubs list-pages API URL")
+    parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Partner Hubs list-pages API URL (ignored if --direct)")
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Fetch hubs directly (same as daily task); no local FastAPI required",
+    )
     parser.add_argument("--access", help="Access token (overrides env)")
+    parser.add_argument(
+        "--write-recatalogue-json",
+        nargs="?",
+        const="default",
+        metavar="PATH",
+        help=(
+            "After comparison, write {\"urls\": [...]} for PH-newer rows only. "
+            "Default path: data/static/recatalogue_ondemand_ph_newer.json"
+        ),
+    )
     args = parser.parse_args()
 
     token = args.access or os.getenv("PARTNERS_HUB_ACCESS_TOKEN")
@@ -110,7 +133,11 @@ def main():
         sys.exit(1)
 
     print("Fetching ALL pages from Partner Hubs (no date filter)...")
-    ph_pages = fetch_all_partner_hubs(args.api_url, token)
+    if args.direct:
+        ph_pages = fetch_all_partner_hub_pages_sync(token, timeout=180.0)
+        print("  (mode: --direct, aggregated from hub endpoints)")
+    else:
+        ph_pages = fetch_all_partner_hubs(args.api_url, token)
     print(f"  Partner Hubs: {len(ph_pages)} pages")
 
     print("Loading DB URLs and last_seen...")
@@ -184,6 +211,33 @@ def main():
             for row in not_updated:
                 f.write(row["url"] + "\n")
         print(f"\nNot-updated URL list: {url_list_path}")
+
+    if args.write_recatalogue_json:
+        ph_newer = [row["url"] for row in not_updated if row.get("reason") == "PH newer"]
+        # Dedupe by normalized URL, preserve first occurrence order
+        seen: set[str] = set()
+        unique_urls: list[str] = []
+        for u in ph_newer:
+            n = normalize_url(u)
+            if not n or n in seen:
+                continue
+            seen.add(n)
+            unique_urls.append(u.strip())
+
+        if args.write_recatalogue_json == "default":
+            json_path = backend_dir / "data" / "static" / "recatalogue_ondemand_ph_newer.json"
+        else:
+            json_path = Path(args.write_recatalogue_json).expanduser()
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            json.dumps({"urls": unique_urls}, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(
+            f"\nRecatalogue JSON (PH newer only): {json_path} ({len(unique_urls)} URLs)\n"
+            "  One-time batch: copy/rename to data/static/recatalogue_ondemand_urls.json on the API host, "
+            "then POST /utils/recataloguer-ondemand-list once; daily tasks will pick up new uncatalogued rows."
+        )
 
 
 if __name__ == "__main__":
