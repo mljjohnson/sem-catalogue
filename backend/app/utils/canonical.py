@@ -7,6 +7,8 @@ def normalize_url(url: str) -> str:
     Normalize URL for comparison and processing.
     Preserves ?check=b query parameter (for CMS variants) but strips all other query parameters.
     This is critical for CMS variant URLs to maintain their identity throughout the pipeline.
+
+    Host aliases: bild.de / www.bild.de (and .com) map to www.* so sync and inventory agree.
     """
     if not url:
         return ""
@@ -15,6 +17,11 @@ def normalize_url(url: str) -> str:
     # Lowercase scheme and netloc
     scheme = parsed.scheme.lower() or "https"
     netloc = parsed.netloc.lower()
+    # Single canonical host so Airtable vs DB rows don't diverge on bare vs www
+    if netloc in ("bild.de", "www.bild.de"):
+        netloc = "www.bild.de"
+    elif netloc in ("bild.com", "www.bild.com"):
+        netloc = "www.bild.com"
     path = re.sub(r"//+", "/", parsed.path)
     # Remove trailing slash except root
     if path.endswith("/") and len(path) > 1:

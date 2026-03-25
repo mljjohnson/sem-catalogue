@@ -489,8 +489,6 @@ def query_pages(
         
         # Batch load latest AI extracts for page_type and item_ids
         try:
-            from app.utils.canonical import normalize_url
-
             # Strategy 1: Match by page_id (works when extract and inventory share same page_id)
             latest_ids_subquery = (
                 select(PageAIExtract.page_id, func.max(PageAIExtract.id).label('max_id'))

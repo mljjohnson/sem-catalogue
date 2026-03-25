@@ -8,20 +8,55 @@
   },
   {
     "property": "dollargeek",
+    "visit_page": "/l/medical-debt-relief",
+    "sessions": 1,
+    "live": "Live",
+    "normalized_url": "/l/medical-debt-relief"
+  },
+  {
+    "property": "dollargeek",
     "visit_page": "/l/best-debt-settlement-companies",
     "sessions": 1,
     "live": "Live",
     "normalized_url": "/l/best-debt-settlement-companies"
   },
   {
-    "property": "dollargeek",
-    "visit_page": "/l/best-debt-consolidation-loans-bad-credit",
+    "property": "expertise",
+    "visit_page": "/l/best-business-loans",
     "sessions": 1,
     "live": "Live",
-    "normalized_url": "/l/best-debt-consolidation-loans-bad-credit"
+    "normalized_url": "/l/best-business-loans"
   },
   {
     "property": "dollargeek",
+    "visit_page": "/l/best-student-loan-consolidation",
+    "sessions": 1,
+    "live": "Live",
+    "normalized_url": "/l/best-student-loan-consolidation"
+  },
+  {
+    "property": "dollargeek",
+    "visit_page": "/l/best-debt-management-companies",
+    "sessions": 1,
+    "live": "Live",
+    "normalized_url": "/l/best-debt-management-companies"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-car-insurance-seniors",
+    "sessions": 1,
+    "live": "Live",
+    "normalized_url": "/l/best-car-insurance-seniors"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-vpn-services-mac",
+    "sessions": 1,
+    "live": "Live",
+    "normalized_url": "/l/best-vpn-services-mac"
+  },
+  {
+    "property": "expertise",
     "visit_page": "/l/best-debt-management-companies",
     "sessions": 1,
     "live": "Live",
@@ -36,10 +71,17 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-vpn-services-mac",
+    "visit_page": "/l/playwright-test",
     "sessions": 1,
     "live": "Live",
-    "normalized_url": "/l/best-vpn-services-mac"
+    "normalized_url": "/l/playwright-test"
+  },
+  {
+    "property": "dollargeek",
+    "visit_page": "/l/best-debt-consolidation-loans-bad-credit",
+    "sessions": 1,
+    "live": "Live",
+    "normalized_url": "/l/best-debt-consolidation-loans-bad-credit"
   },
   {
     "property": "expertise",
@@ -50,17 +92,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-car-insurance-seniors",
+    "visit_page": "/l/affordable-life-insurance",
     "sessions": 1,
     "live": "Live",
-    "normalized_url": "/l/best-car-insurance-seniors"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-debt-management-companies",
-    "sessions": 1,
-    "live": "Live",
-    "normalized_url": "/l/best-debt-management-companies"
+    "normalized_url": "/l/affordable-life-insurance"
   },
   {
     "property": "expertise",
@@ -70,53 +105,18 @@
     "normalized_url": "/l/best-llc-loans"
   },
   {
-    "property": "dollargeek",
-    "visit_page": "/l/best-student-loan-consolidation",
-    "sessions": 1,
-    "live": "Live",
-    "normalized_url": "/l/best-student-loan-consolidation"
-  },
-  {
-    "property": "dollargeek",
-    "visit_page": "/l/medical-debt-relief",
-    "sessions": 1,
-    "live": "Live",
-    "normalized_url": "/l/medical-debt-relief"
-  },
-  {
     "property": "expertise",
-    "visit_page": "/l/affordable-life-insurance",
-    "sessions": 1,
-    "live": "Live",
-    "normalized_url": "/l/affordable-life-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/playwright-test",
-    "sessions": 1,
-    "live": "Live",
-    "normalized_url": "/l/playwright-test"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-business-loans",
-    "sessions": 1,
-    "live": "Live",
-    "normalized_url": "/l/best-business-loans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/how-to-secure-your-website",
+    "visit_page": "/l/secure-your-website",
     "sessions": 2,
     "live": "Live",
-    "normalized_url": "/l/how-to-secure-your-website"
+    "normalized_url": "/l/secure-your-website"
   },
   {
     "property": "expertise",
-    "visit_page": "/l/how-find-a-financial-advisor",
+    "visit_page": "/l/financial-advisor-fees-costs",
     "sessions": 2,
     "live": "Live",
-    "normalized_url": "/l/how-find-a-financial-advisor"
+    "normalized_url": "/l/financial-advisor-fees-costs"
   },
   {
     "property": "expertise",
@@ -127,10 +127,122 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-business-loan-lenders",
+    "visit_page": "/l/krista-new-test",
     "sessions": 2,
     "live": "Live",
-    "normalized_url": "/l/best-business-loan-lenders"
+    "normalized_url": "/l/krista-new-test"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/how-to-build-websites",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/how-to-build-websites"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/how-find-a-financial-advisor",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/how-find-a-financial-advisor"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/cancel-for-any-reason-travel-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/cancel-for-any-reason-travel-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-weight-loss-medications-hers",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-weight-loss-medications-hers"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-web-hosting-services",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-web-hosting-services"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-web-builders",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-web-builders"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-term-life-insurance-quotes",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-term-life-insurance-quotes"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-sba-loan-alternatives",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-sba-loan-alternatives"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-business-loans-veterans",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-business-loans-veterans"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-business-grants",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-business-grants"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-cheap-pet-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-cheap-pet-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-credit-consolidation-loans",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-credit-consolidation-loans"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-senior-life-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-senior-life-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-senior-travel-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-senior-travel-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-term-life-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-term-life-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/kristas-test-page",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/kristas-test-page"
   },
   {
     "property": "expertise",
@@ -141,10 +253,115 @@
   },
   {
     "property": "expertise",
+    "visit_page": "/l/best-business-loc",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-business-loc"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-car-insurance-young-drivers",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-car-insurance-young-drivers"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-debt-consolidation-loans-v3",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-debt-consolidation-loans-v3"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-multiple-pet-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-multiple-pet-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-loans-for-small-business",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-loans-for-small-business"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-pet-insurance-ga",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-pet-insurance-ga"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-life-insurance-quotes",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-life-insurance-quotes"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-hearing-aids-ms",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-hearing-aids-ms"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-dog-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-dog-insurance"
+  },
+  {
+    "property": "expertise",
     "visit_page": "/l/best-debt-consolidation-loans-mockup-mm",
     "sessions": 2,
     "live": "Live",
     "normalized_url": "/l/best-debt-consolidation-loans-mockup-mm"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-commercial-loans",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-commercial-loans"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-car-insurance",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-car-insurance"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-vpns",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-vpns"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-business-loan-lenders",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-business-loan-lenders"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-weight-loss-plans",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-weight-loss-plans"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-domain-registrars",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/best-domain-registrars"
   },
   {
     "property": "expertise",
@@ -162,241 +379,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-business-loc",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-business-loc"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-pet-insurance-ga",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-pet-insurance-ga"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-vpns",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-vpns"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-web-hosting-services",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-web-hosting-services"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-weight-loss-medications-hers",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-weight-loss-medications-hers"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-weight-loss-plans",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-weight-loss-plans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-credit-consolidation-loans",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-credit-consolidation-loans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-debt-consolidation-loans-v3",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-debt-consolidation-loans-v3"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/secure-your-website",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/secure-your-website"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/kristas-test-page",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/kristas-test-page"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/cancel-for-any-reason-travel-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/cancel-for-any-reason-travel-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-wordpress-builders",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-wordpress-builders"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-senior-travel-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-senior-travel-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-sba-loan-alternatives",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-sba-loan-alternatives"
-  },
-  {
-    "property": "expertise",
     "visit_page": "/l/best-puppy-insurance",
     "sessions": 2,
     "live": "Live",
     "normalized_url": "/l/best-puppy-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-multiple-pet-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-multiple-pet-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-domain-registrars",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-domain-registrars"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-dog-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-dog-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-hearing-aids-ms",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-hearing-aids-ms"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-commercial-loans",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-commercial-loans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-cheap-pet-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-cheap-pet-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-car-insurance-young-drivers",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-car-insurance-young-drivers"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-business-grants",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-business-grants"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-loans-for-small-business",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-loans-for-small-business"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-senior-life-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-senior-life-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-term-life-insurance-quotes",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-term-life-insurance-quotes"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-web-builders",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-web-builders"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/business-auto-loans",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/business-auto-loans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/financial-advisor-fees-costs",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/financial-advisor-fees-costs"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/krista-new-test",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/krista-new-test"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-business-loans-veterans",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-business-loans-veterans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/how-to-build-websites",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/how-to-build-websites"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-life-insurance-quotes",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-life-insurance-quotes"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-term-life-insurance",
-    "sessions": 2,
-    "live": "Live",
-    "normalized_url": "/l/best-term-life-insurance"
   },
   {
     "property": "expertise",
@@ -407,17 +393,24 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-car-insurance",
+    "visit_page": "/l/best-wordpress-builders",
     "sessions": 2,
     "live": "Live",
-    "normalized_url": "/l/best-car-insurance"
+    "normalized_url": "/l/best-wordpress-builders"
   },
   {
-    "property": "dollargeek",
-    "visit_page": "/l/debt-relief-companies",
-    "sessions": 3,
+    "property": "expertise",
+    "visit_page": "/l/business-auto-loans",
+    "sessions": 2,
     "live": "Live",
-    "normalized_url": "/l/debt-relief-companies"
+    "normalized_url": "/l/business-auto-loans"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/how-to-secure-your-website",
+    "sessions": 2,
+    "live": "Live",
+    "normalized_url": "/l/how-to-secure-your-website"
   },
   {
     "property": "expertise",
@@ -428,31 +421,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": ":3020/l/best-debt-consolidation-loans-v3",
+    "visit_page": "/l/best-seo-services",
     "sessions": 3,
     "live": "Live",
-    "normalized_url": ":3020/l/best-debt-consolidation-loans-v3"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-start-business-loans",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/best-start-business-loans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/demo-test-page-for-2024",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/demo-test-page-for-2024"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-blog-builders",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/best-blog-builders"
+    "normalized_url": "/l/best-seo-services"
   },
   {
     "property": "expertise",
@@ -463,45 +435,17 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/debt-relief-programs",
+    "visit_page": "/l/best-life-insurance",
     "sessions": 3,
     "live": "Live",
-    "normalized_url": "/l/debt-relief-programs"
+    "normalized_url": "/l/best-life-insurance"
   },
   {
-    "property": "expertise",
-    "visit_page": "/l/llc-costs",
+    "property": "dollargeek",
+    "visit_page": "/l/debt-relief-companies",
     "sessions": 3,
     "live": "Live",
-    "normalized_url": "/l/llc-costs"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-commercial-construction-loans",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/best-commercial-construction-loans"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/step-by-step-guide-to-starting-an-llc",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/step-by-step-guide-to-starting-an-llc"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/ruth-test-page",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/ruth-test-page"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/recommended-llc-services",
-    "sessions": 3,
-    "live": "Live",
-    "normalized_url": "/l/recommended-llc-services"
+    "normalized_url": "/l/debt-relief-companies"
   },
   {
     "property": "expertise",
@@ -512,6 +456,55 @@
   },
   {
     "property": "expertise",
+    "visit_page": "/l/best-blog-builders",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/best-blog-builders"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/llc-costs",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/llc-costs"
+  },
+  {
+    "property": "expertise",
+    "visit_page": ":3020/l/best-debt-consolidation-loans-v3",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": ":3020/l/best-debt-consolidation-loans-v3"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/recommended-llc-services",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/recommended-llc-services"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/ruth-test-page",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/ruth-test-page"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/step-by-step-guide-to-starting-an-llc",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/step-by-step-guide-to-starting-an-llc"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-commercial-construction-loans",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/best-commercial-construction-loans"
+  },
+  {
+    "property": "expertise",
     "visit_page": "/l/best-crm-software",
     "sessions": 3,
     "live": "Live",
@@ -519,17 +512,24 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-life-insurance",
+    "visit_page": "/l/demo-test-page-for-2024",
     "sessions": 3,
     "live": "Live",
-    "normalized_url": "/l/best-life-insurance"
+    "normalized_url": "/l/demo-test-page-for-2024"
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-seo-services",
+    "visit_page": "/l/best-start-business-loans",
     "sessions": 3,
     "live": "Live",
-    "normalized_url": "/l/best-seo-services"
+    "normalized_url": "/l/best-start-business-loans"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/debt-relief-programs",
+    "sessions": 3,
+    "live": "Live",
+    "normalized_url": "/l/debt-relief-programs"
   },
   {
     "property": "expertise",
@@ -554,17 +554,17 @@
   },
   {
     "property": "expertise",
+    "visit_page": "/l/debt-relief-companies",
+    "sessions": 5,
+    "live": "Live",
+    "normalized_url": "/l/debt-relief-companies"
+  },
+  {
+    "property": "expertise",
     "visit_page": "/l/best-personal-loans-excellent-credit",
     "sessions": 5,
     "live": "Live",
     "normalized_url": "/l/best-personal-loans-excellent-credit"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/best-personal-loans-fast-approval",
-    "sessions": 5,
-    "live": "Live",
-    "normalized_url": "/l/best-personal-loans-fast-approval"
   },
   {
     "property": "expertise",
@@ -575,24 +575,24 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-pet-insurance",
-    "sessions": 5,
-    "live": "Live",
-    "normalized_url": "/l/best-pet-insurance"
-  },
-  {
-    "property": "expertise",
-    "visit_page": "/l/debt-relief-companies",
-    "sessions": 5,
-    "live": "Live",
-    "normalized_url": "/l/debt-relief-companies"
-  },
-  {
-    "property": "expertise",
     "visit_page": "/l/best-debt-consolidation-loans-v2",
     "sessions": 5,
     "live": "Live",
     "normalized_url": "/l/best-debt-consolidation-loans-v2"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-personal-loans-fast-approval",
+    "sessions": 5,
+    "live": "Live",
+    "normalized_url": "/l/best-personal-loans-fast-approval"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/best-pet-insurance",
+    "sessions": 5,
+    "live": "Live",
+    "normalized_url": "/l/best-pet-insurance"
   },
   {
     "property": "expertise",
@@ -603,13 +603,6 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-personal-loan-fair-credit",
-    "sessions": 6,
-    "live": "Live",
-    "normalized_url": "/l/best-personal-loan-fair-credit"
-  },
-  {
-    "property": "expertise",
     "visit_page": "/l/best-weight-loss-medications-hims",
     "sessions": 6,
     "live": "Live",
@@ -617,10 +610,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/top-project-management-software",
-    "sessions": 7,
+    "visit_page": "/l/best-personal-loan-fair-credit",
+    "sessions": 6,
     "live": "Live",
-    "normalized_url": "/l/top-project-management-software"
+    "normalized_url": "/l/best-personal-loan-fair-credit"
   },
   {
     "property": "expertise",
@@ -635,6 +628,13 @@
     "sessions": 7,
     "live": "Live",
     "normalized_url": "/l/jesse-test"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/top-project-management-software",
+    "sessions": 7,
+    "live": "Live",
+    "normalized_url": "/l/top-project-management-software"
   },
   {
     "property": "expertise",
@@ -673,10 +673,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-rv-loans",
+    "visit_page": "/l/best-boat-loans",
     "sessions": 12,
     "live": "Live",
-    "normalized_url": "/l/best-rv-loans"
+    "normalized_url": "/l/best-boat-loans"
   },
   {
     "property": "expertise",
@@ -687,10 +687,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/best-boat-loans",
+    "visit_page": "/l/best-rv-loans",
     "sessions": 12,
     "live": "Live",
-    "normalized_url": "/l/best-boat-loans"
+    "normalized_url": "/l/best-rv-loans"
   },
   {
     "property": "expertise",
@@ -736,13 +736,6 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/__builder_editing__",
-    "sessions": 17,
-    "live": "Live",
-    "normalized_url": "/l/__builder_editing__"
-  },
-  {
-    "property": "expertise",
     "visit_page": "/l/best-small-personal-loans",
     "sessions": 17,
     "live": "Live",
@@ -750,10 +743,10 @@
   },
   {
     "property": "expertise",
-    "visit_page": "/l/test-page-large",
-    "sessions": 18,
+    "visit_page": "/l/__builder_editing__",
+    "sessions": 17,
     "live": "Live",
-    "normalized_url": "/l/test-page-large"
+    "normalized_url": "/l/__builder_editing__"
   },
   {
     "property": "expertise",
@@ -761,6 +754,13 @@
     "sessions": 18,
     "live": "Live",
     "normalized_url": "/l/test-pc-3-bg"
+  },
+  {
+    "property": "expertise",
+    "visit_page": "/l/test-page-large",
+    "sessions": 18,
+    "live": "Live",
+    "normalized_url": "/l/test-page-large"
   },
   {
     "property": "expertise",
