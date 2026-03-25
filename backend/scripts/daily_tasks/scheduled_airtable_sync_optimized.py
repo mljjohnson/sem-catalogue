@@ -112,17 +112,31 @@ def sync_airtable_data(use_cache=False):
     print(f"   📊 Breakdown: {len(normal_urls)} normal URLs, {len(cms_variant_urls)} CMS variant URLs")
     print(f"   📋 Airtable records with new_cms_variant=True: {cms_variant_count}")
     
-    # Get all existing URLs from database
+    # Get all existing URLs from database (url + canonical_url — pipelines sometimes disagree)
     print("🗄️  Fetching all database URLs...")
     with get_session() as session:
-        result = session.execute(sa.text(
-            "SELECT DISTINCT url FROM pages_sem_inventory"
-        )).fetchall()
-        
-        # Build set of normalized URLs
-        existing_db_urls = {normalize_url(row[0]) for row in result}
-    
-    print(f"✅ Found {len(existing_db_urls)} unique URLs in database")
+        result = session.execute(
+            sa.text(
+                """
+                SELECT url, canonical_url
+                FROM pages_sem_inventory
+                WHERE url IS NOT NULL AND url != ''
+                """
+            )
+        ).fetchall()
+
+        existing_db_urls: set[str] = set()
+        for row in result:
+            raw_url, raw_canonical = row[0], row[1]
+            nu = normalize_url(raw_url)
+            if nu:
+                existing_db_urls.add(nu)
+            if raw_canonical and str(raw_canonical).strip():
+                nc = normalize_url(str(raw_canonical).strip())
+                if nc:
+                    existing_db_urls.add(nc)
+
+    print(f"✅ Found {len(existing_db_urls)} unique normalized URLs in database (from url + canonical_url)")
     
     # Determine what needs to be added
     # NOTE: We do NOT update page_status for existing URLs - that's handled by the low sessions check task
