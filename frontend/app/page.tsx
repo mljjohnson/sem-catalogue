@@ -337,8 +337,14 @@ export default function HomePage() {
       width: 90,
       align: "center",
       render: (_: any, r: PageItem) => {
-        const sessions = r.sessions ?? 0;
-        return <span>{sessions.toLocaleString()}</span>;
+        if (r.sessions === null || r.sessions === undefined) {
+          return (
+            <Tooltip title="No session count for this sync (not the same as zero)">
+              <span style={{ color: "#9ca3af", fontSize: 12 }}>NA</span>
+            </Tooltip>
+          );
+        }
+        return <span>{Number(r.sessions).toLocaleString()}</span>;
       },
     },
     {
