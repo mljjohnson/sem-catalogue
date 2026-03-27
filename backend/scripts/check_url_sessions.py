@@ -8,7 +8,8 @@ from pathlib import Path
 # Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from app.services.bigquery_page_views import BigQueryPageViews
+from app.core.config import settings
+from app.services.bigquery_page_views import BigQueryPageViews, sessions_bigquery_project_id
 from app.utils.canonical import normalize_url
 
 
@@ -30,8 +31,8 @@ def check_url_sessions(url: str):
     # Initialize BigQuery service
     print("Initializing BigQuery connection...")
     bq_service = BigQueryPageViews(
-        project_id="fm-gold-layer",
-        credentials_path="credentials/fm-gold-layer-34786f9cc208.json"
+        project_id=sessions_bigquery_project_id(),
+        credentials_path=settings.google_application_credentials,
     )
     
     # Get all session data from BigQuery
@@ -43,7 +44,7 @@ def check_url_sessions(url: str):
     # Check for potential duplicates (URLs that differ only by trailing slash)
     print("Checking for duplicate URLs (with/without trailing slash)...")
     
-    # Create a query to see raw data WITHOUT trailing slash normalization
+    # Gold-only debug query (partition_date). If BQ_SESSIONS_SOURCE=silver, use Gold for this slice or align table/date column manually.
     raw_query = """
     SELECT 
       'health' AS property,

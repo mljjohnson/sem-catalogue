@@ -78,14 +78,14 @@ def _filter_by_date(
     since_date: Optional[datetime],
     date_field: str = "lastModifiedDate",
 ) -> list[dict]:
-    """Filter pages by date (publishedDate or lastModifiedDate >= since_date)."""
+    """Filter pages where date_field falls on since_date's calendar day only (not on or after)."""
     if not since_date:
         return pages
     since_date_only = since_date.date()
     filtered = []
     for p in pages:
         dt = _parse_date(p.get(date_field))
-        if dt and dt.date() >= since_date_only:
+        if dt and dt.date() == since_date_only:
             filtered.append(p)
     return filtered
 
@@ -95,7 +95,7 @@ async def list_pages_combined(
     access: Optional[str] = Query(None, description="Access token (or use PARTNERS_HUB_ACCESS_TOKEN env)"),
     since: Optional[str] = Query(
         None,
-        description="Filter pages modified on or after this date (YYYY-MM-DD). If omitted, returns all.",
+        description="Filter to pages whose date_field is on this calendar day only (YYYY-MM-DD). If omitted, returns all.",
     ),
     date_field: str = Query(
         "lastModifiedDate",
@@ -106,7 +106,7 @@ async def list_pages_combined(
     Fetch and combine pages from all partner hub endpoints.
 
     - Converts partner hub URLs to production URLs (e.g. partners-hub-expertise-sem.vercel.app -> expertise.com)
-    - Optional `since` filter: only pages with date_field >= since (YYYY-MM-DD)
+    - Optional `since` filter: only pages whose date_field falls on that calendar day (YYYY-MM-DD)
     - Returns combined list with url, publishedDate, lastModifiedDate, postId, and production_url
     """
     token = access or settings.partners_hub_access_token

@@ -334,15 +334,22 @@ def main():
         if ph_token:
             try:
                 time.sleep(delay)
-                since_param = CRAWLER_DATES[0] if CRAWLER_DATES else datetime.now().date().strftime("%Y-%m-%d")
-                ph_resp = requests.get(
-                    ph_list_url,
-                    params={"access": ph_token, "since": since_param, "date_field": "lastModifiedDate"},
-                    timeout=120,
-                )
-                ph_resp.raise_for_status()
-                partners_rows = ph_resp.json().get("pages", [])
-                print(f"  Partner Hubs: {len(partners_rows)} pages")
+                dates_ph = CRAWLER_DATES if CRAWLER_DATES else [datetime.now().date().strftime("%Y-%m-%d")]
+                partners_rows: list[dict] = []
+                seen_u: set[str] = set()
+                for d in dates_ph:
+                    ph_resp = requests.get(
+                        ph_list_url,
+                        params={"access": ph_token, "since": d, "date_field": "lastModifiedDate"},
+                        timeout=120,
+                    )
+                    ph_resp.raise_for_status()
+                    for p in ph_resp.json().get("pages", []) or []:
+                        u = (p.get("url") or p.get("production_url") or "").strip()
+                        if u and u not in seen_u:
+                            seen_u.add(u)
+                            partners_rows.append(p)
+                print(f"  Partner Hubs: {len(partners_rows)} unique pages ({len(dates_ph)} day(s))")
             except Exception as e:
                 print(f"  Partner Hubs error: {e}")
         else:

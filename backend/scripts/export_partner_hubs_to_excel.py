@@ -29,13 +29,14 @@ for p in [backend_dir / ".env", backend_dir.parent / ".env", Path(".env")]:
 import argparse
 import requests
 import pandas as pd
+from datetime import datetime, timedelta
 
 
 DEFAULT_API_URL = "http://localhost:8081/sem-api/partner-hubs/list-pages"
 
 
 def fetch_partner_hubs_pages(since_date: str, api_url: str, access_token: str) -> list[dict]:
-    """Fetch pages from Partner Hubs API filtered by since date."""
+    """Fetch pages from Partner Hubs API (since = exact calendar day for date_field)."""
     resp = requests.get(
         api_url,
         params={"access": access_token, "since": since_date, "date_field": "lastModifiedDate"},
@@ -46,17 +47,28 @@ def fetch_partner_hubs_pages(since_date: str, api_url: str, access_token: str) -
     return data.get("pages", [])
 
 
-def filter_exact_date(pages: list[dict], date: str) -> list[dict]:
-    """Filter pages to only those with lastModifiedDate on the exact date."""
-    return [p for p in pages if (p.get("lastModifiedDate") or "").startswith(date)]
+def _date_range_inclusive(start: str, end: str) -> list[str]:
+    s = datetime.strptime(start, "%Y-%m-%d").date()
+    e = datetime.strptime(end, "%Y-%m-%d").date()
+    out: list[str] = []
+    d = s
+    while d <= e:
+        out.append(d.strftime("%Y-%m-%d"))
+        d += timedelta(days=1)
+    return out
 
 
-def filter_date_range(pages: list[dict], from_date: str, to_date: str) -> list[dict]:
-    """Filter pages where lastModifiedDate is between from_date and to_date (inclusive)."""
-    return [
-        p for p in pages
-        if from_date <= (p.get("lastModifiedDate") or "")[:10] <= to_date
-    ]
+def _dedupe_pages_by_url(pages: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    out: list[dict] = []
+    for p in pages:
+        u = (p.get("url") or p.get("production_url") or "").strip()
+        if not u:
+            continue
+        if u not in seen:
+            seen.add(u)
+            out.append(p)
+    return out
 
 
 def main():
@@ -67,7 +79,7 @@ def main():
     parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Partner hubs API URL")
     parser.add_argument("--access", help="Access token (overrides env)")
     parser.add_argument("--all-since", action="store_true",
-                        help="Include all pages from date onwards (no end filter)")
+                        help="With --date only: fetch each day from that date through yesterday (one API call per day)")
     args = parser.parse_args()
 
     token = args.access or os.getenv("PARTNERS_HUB_ACCESS_TOKEN")
@@ -96,16 +108,26 @@ def main():
     print(f"Fetching Partner Hubs data for {date_label}...")
     print(f"  API: {args.api_url}")
 
-    pages = fetch_partner_hubs_pages(since_date, args.api_url, token)
-    if args.all_since:
-        filtered = pages
-        print(f"  Fetched {len(pages)} pages (all since {since_date})")
+    # API `since` = exact calendar day; multi-day = one request per day
+    if args.all_since and args.date and not (args.from_date and args.to_date):
+        y = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        days = _date_range_inclusive(since_date, y)
+        merged: list[dict] = []
+        for day in days:
+            merged.extend(fetch_partner_hubs_pages(day, args.api_url, token))
+        filtered = _dedupe_pages_by_url(merged)
+        print(f"  Fetched {len(merged)} row(s) over {len(days)} day(s), {len(filtered)} unique URLs")
     elif to_date:
-        filtered = filter_date_range(pages, since_date, to_date)
-        print(f"  Fetched {len(pages)} pages, {len(filtered)} in range {since_date} to {to_date}")
+        days = _date_range_inclusive(since_date, to_date)
+        merged = []
+        for day in days:
+            merged.extend(fetch_partner_hubs_pages(day, args.api_url, token))
+        filtered = _dedupe_pages_by_url(merged)
+        print(f"  Fetched {len(merged)} row(s) over {len(days)} day(s), {len(filtered)} unique URLs")
     else:
-        filtered = filter_exact_date(pages, since_date)
-        print(f"  Fetched {len(pages)} pages, {len(filtered)} on exact date {since_date}")
+        pages = fetch_partner_hubs_pages(since_date, args.api_url, token)
+        filtered = pages
+        print(f"  Fetched {len(pages)} pages on exact date {since_date}")
 
     if not filtered:
         print("  No pages to export.")

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-Sync sessions data from BigQuery to the database
+Sync sessions data from BigQuery to the database.
+
+Sessions column semantics:
+  - Integer >= 0: path was found in the BigQuery aggregate for the configured window (0 = matched, zero distinct sessions).
+  - NULL: path was not present in the BigQuery result set for that run (unknown / not matched), not the same as 0.
 """
 import sys
 import os
@@ -79,6 +83,7 @@ def sync_sessions(use_cache: bool = False):
     matched_in_bigquery = 0
     with_sessions_gt0 = 0
     with_sessions_eq0 = 0
+    cleared_to_null = 0
     changed_count = 0
     unchanged_count = 0
     processed_count = 0
@@ -87,6 +92,7 @@ def sync_sessions(use_cache: bool = False):
     # Also track base URLs and CMS variant URLs separately
     current_sessions_lookup = {}
     url_to_normalized = {}  # Map original URL to normalized URL (without query params)
+    url_current_sessions = {}  # Per-row url -> last sessions value from DB (for NULL updates)
     base_url_sessions = {}  # Map base URL (normalized, without ?check=b) to sessions value from BigQuery
     cms_variant_urls = []   # List of (original_url, normalized_url) for CMS variants
     
@@ -97,6 +103,7 @@ def sync_sessions(use_cache: bool = False):
         """)).fetchall()
         
         for url, sess in db_urls:
+            url_current_sessions[url] = sess
             # Normalize URL by stripping all query params (including ?check=b) for BigQuery matching
             normalized_url = url.lower().strip().replace('https://', 'http://').rstrip('/')
             if normalized_url.startswith('http://forbes.com'):
@@ -144,6 +151,22 @@ def sync_sessions(use_cache: bool = False):
                         base_url_sessions[normalized_url] = sessions_val
                 else:
                     unchanged_count += 1
+            else:
+                # Not in BigQuery aggregate: store NULL (unknown), not 0
+                prev = url_current_sessions.get(url)
+                if prev is not None:
+                    session.execute(sa.text("""
+                        UPDATE pages_sem_inventory 
+                        SET sessions = NULL 
+                        WHERE url = :url
+                    """), {"url": url})
+                    updated_count += 1
+                    changed_count += 1
+                    cleared_to_null += 1
+                    if '?check=b' not in url.lower():
+                        base_url_sessions[normalized_url] = None
+                else:
+                    unchanged_count += 1
             
             # Log progress every 500 URLs processed (not every update)
             if processed_count % 500 == 0:
@@ -186,7 +209,7 @@ def sync_sessions(use_cache: bool = False):
             if base_record:
                 base_sessions = base_record[0]
                 
-                # Copy sessions if CMS variant doesn't have sessions or has 0
+                # Copy positive sessions from base when CMS row has no usable count (0 or unknown)
                 if current_cms_sessions is None or current_cms_sessions == 0:
                     if base_sessions is not None and base_sessions > 0:
                         session.execute(sa.text("""
@@ -210,7 +233,8 @@ def sync_sessions(use_cache: bool = False):
         status_updated_count = 0
         
         for cms_url, sessions_val, current_status in page_status_updates:
-            s = sessions_val if sessions_val is not None else 0
+            # sessions_val here is always >0 from copy block
+            s = int(sessions_val) if sessions_val is not None else 0
             new_status = None
             
             # Determine new status based on sessions
@@ -253,7 +277,10 @@ def sync_sessions(use_cache: bool = False):
 
     not_in_bigquery = len(db_urls) - matched_in_bigquery
 
-    logger.info(f"✅ Sessions sync complete: {updated_count} URLs updated | matched={matched_in_bigquery} not_in_bq={not_in_bigquery}")
+    logger.info(
+        f"✅ Sessions sync complete: {updated_count} URLs updated | "
+        f"matched={matched_in_bigquery} not_in_bq={not_in_bigquery} cleared_to_null={cleared_to_null}"
+    )
 
     return {
         "bigquery_records": len(df),
@@ -261,6 +288,7 @@ def sync_sessions(use_cache: bool = False):
         "database_urls": len(db_urls),
         "matched_in_bigquery": matched_in_bigquery,
         "not_in_bigquery": not_in_bigquery,
+        "cleared_to_null": cleared_to_null,
         "with_sessions_gt0": with_sessions_gt0,
         "with_sessions_eq0": with_sessions_eq0,
         "remaining_null_sessions_in_db": remaining_null,

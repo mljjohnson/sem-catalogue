@@ -29,8 +29,34 @@ interface BigQueryDataset {
 
 interface BigQueryStatusResponse {
   datasets: BigQueryDataset[];
-  last_partition_dates: { property: string; last_partition_date: string | null }[];
+  last_partition_dates: {
+    property: string;
+    last_partition_date: string | null;
+    date_column?: string;
+  }[];
   error: string | null;
+  query_project_id?: string;
+  sessions_source?: string;
+  service_account_email?: string | null;
+  session_coverage?: {
+    matched_in_bq: number;
+    not_in_bq_na: number;
+    total_airtable_latest: number;
+  };
+}
+
+interface UrlNotInBqRow {
+  page_id: string;
+  url: string;
+  page_status: string | null;
+  first_seen: string | null;
+  last_seen: string | null;
+  status_code: number;
+}
+
+interface UrlsNotInBqResponse {
+  total: number;
+  urls: UrlNotInBqRow[];
 }
 
 interface DailyMetricsResponse {
@@ -88,6 +114,11 @@ export default function DailyTasksDashboard() {
   });
   const [bigqueryStatus, setBigqueryStatus] = useState<BigQueryStatusResponse | null>(null);
   const [bigqueryLoading, setBigqueryLoading] = useState(false);
+  const [naBqModal, setNaBqModal] = useState<{ open: boolean; loading: boolean; data: UrlsNotInBqResponse | null }>({
+    open: false,
+    loading: false,
+    data: null,
+  });
 
   const fetchMetrics = async (d: Dayjs) => {
     setLoading(true);
@@ -111,7 +142,12 @@ export default function DailyTasksDashboard() {
       const res = await axios.get<BigQueryStatusResponse>(`${API_BASE}/metrics/bigquery-status`);
       setBigqueryStatus(res.data);
     } catch (err) {
-      setBigqueryStatus({ datasets: [], last_partition_dates: [], error: "Failed to fetch" });
+      setBigqueryStatus({
+        datasets: [],
+        last_partition_dates: [],
+        error: "Failed to fetch",
+        session_coverage: { matched_in_bq: 0, not_in_bq_na: 0, total_airtable_latest: 0 },
+      });
     } finally {
       setBigqueryLoading(false);
     }
@@ -141,6 +177,17 @@ export default function DailyTasksDashboard() {
   };
 
   const formatTaskName = (name: string) => name.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+
+  const fetchUrlsNotInBq = async () => {
+    setNaBqModal({ open: true, loading: true, data: null });
+    try {
+      const res = await axios.get<UrlsNotInBqResponse>(`${API_BASE}/metrics/urls-not-in-bq`);
+      setNaBqModal({ open: true, loading: false, data: res.data });
+    } catch (e) {
+      console.error("Failed to fetch URLs not in BQ:", e);
+      setNaBqModal({ open: true, loading: false, data: { total: 0, urls: [] } });
+    }
+  };
 
   const fetchZeroBrandsUrls = async (statusCode: number | null = null) => {
     setZeroBrandsModal({ ...zeroBrandsModal, loading: true, statusFilter: statusCode });
@@ -491,7 +538,7 @@ export default function DailyTasksDashboard() {
 
       <Card
         loading={bigqueryLoading}
-        title="BigQuery"
+        title="BigQuery (sessions sync)"
         variant="outlined"
         extra={<Button size="small" icon={<ReloadOutlined />} onClick={fetchBigqueryStatus}>Refresh</Button>}
       >
@@ -499,11 +546,63 @@ export default function DailyTasksDashboard() {
           <Text type="danger" style={{ display: "block", marginBottom: 12 }}>{bigqueryStatus.error}</Text>
         )}
         <Space direction="vertical" size={16} style={{ width: "100%" }}>
+          <Descriptions column={1} size="small" bordered>
+            <Descriptions.Item label="Query project (job location)">
+              <Text code>{bigqueryStatus?.query_project_id ?? "—"}</Text>
+            </Descriptions.Item>
+            <Descriptions.Item label="Sessions source">
+              <Tag color={bigqueryStatus?.sessions_source === "silver" ? "blue" : "purple"}>
+                {(bigqueryStatus?.sessions_source ?? "silver").toUpperCase()}
+              </Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="Service account">
+              {bigqueryStatus?.service_account_email ? (
+                <Text code style={{ fontSize: 12, wordBreak: "break-all" }}>{bigqueryStatus.service_account_email}</Text>
+              ) : (
+                <Text type="secondary">Not set (ADC / user credentials)</Text>
+              )}
+            </Descriptions.Item>
+          </Descriptions>
+
+          <Row gutter={[16, 16]}>
+            <Col xs={12} sm={8} md={6}>
+              <Statistic
+                title="Matched in BQ (latest row)"
+                value={bigqueryStatus?.session_coverage?.matched_in_bq ?? 0}
+              />
+            </Col>
+            <Col xs={12} sm={8} md={6}>
+              <div
+                style={{ cursor: (bigqueryStatus?.session_coverage?.not_in_bq_na ?? 0) > 0 ? "pointer" : "default" }}
+                onClick={() => {
+                  if ((bigqueryStatus?.session_coverage?.not_in_bq_na ?? 0) > 0) {
+                    fetchUrlsNotInBq();
+                  }
+                }}
+              >
+                <Statistic
+                  title="Not in BQ (NA)"
+                  value={bigqueryStatus?.session_coverage?.not_in_bq_na ?? 0}
+                  valueStyle={{ color: (bigqueryStatus?.session_coverage?.not_in_bq_na ?? 0) > 0 ? "#fa8c16" : undefined }}
+                />
+                {(bigqueryStatus?.session_coverage?.not_in_bq_na ?? 0) > 0 && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>Click to list URLs</Text>
+                )}
+              </div>
+            </Col>
+            <Col xs={12} sm={8} md={6}>
+              <Statistic
+                title="Total Airtable-linked (latest)"
+                value={bigqueryStatus?.session_coverage?.total_airtable_latest ?? 0}
+              />
+            </Col>
+          </Row>
+
           <div>
             <Text strong style={{ display: "block", marginBottom: 8 }}>Datasets</Text>
             <Table
               dataSource={bigqueryStatus?.datasets || []}
-              rowKey="property"
+              rowKey={(r) => `${r.property}-${r.dataset}-${r.table}`}
               pagination={false}
               size="small"
               bordered
@@ -511,12 +610,12 @@ export default function DailyTasksDashboard() {
                 { title: "Property", dataIndex: "property", key: "property", width: 120 },
                 { title: "Dataset", dataIndex: "dataset", key: "dataset", width: 200 },
                 { title: "Table", dataIndex: "table", key: "table", width: 220 },
-                { title: "Domain", dataIndex: "domain", key: "domain", width: 140 },
+                { title: "Domain", dataIndex: "domain", key: "domain", width: 200 },
               ]}
             />
           </div>
           <div>
-            <Text strong style={{ display: "block", marginBottom: 8 }}>Last partition date</Text>
+            <Text strong style={{ display: "block", marginBottom: 8 }}>Freshness (max date in table)</Text>
             <Table
               dataSource={bigqueryStatus?.last_partition_dates || []}
               rowKey="property"
@@ -526,10 +625,19 @@ export default function DailyTasksDashboard() {
               columns={[
                 { title: "Property", dataIndex: "property", key: "property", width: 120 },
                 {
-                  title: "Last partition date",
+                  title: "Date column",
+                  dataIndex: "date_column",
+                  key: "date_column",
+                  width: 140,
+                  render: (col: string | undefined) => (
+                    <Text code>{col || "partition_date"}</Text>
+                  ),
+                },
+                {
+                  title: "Latest date",
                   dataIndex: "last_partition_date",
                   key: "last_partition_date",
-                  width: 180,
+                  width: 220,
                   render: (d: string | null) => {
                     if (!d) return <Text type="secondary">—</Text>;
                     const date = new Date(d);
@@ -560,6 +668,81 @@ export default function DailyTasksDashboard() {
         <div style={{ maxHeight: "70vh", overflow: "auto", padding: "8px 0" }}>
           {renderStatsModalContent()}
         </div>
+      </Modal>
+
+      <Modal
+        open={naBqModal.open}
+        title={`URLs not in BigQuery aggregate — NA (${naBqModal.data?.total ?? "…"})`}
+        onCancel={() => setNaBqModal({ open: false, loading: false, data: null })}
+        footer={<Button onClick={() => setNaBqModal({ open: false, loading: false, data: null })}>Close</Button>}
+        width={1100}
+      >
+        <Text type="secondary" style={{ display: "block", marginBottom: 12 }}>
+          Latest inventory row per page with Airtable ID where <Text code>sessions</Text> is NULL (path not matched in the last sync aggregate — not the same as 0 sessions).
+        </Text>
+        {naBqModal.loading ? (
+          <div style={{ textAlign: "center", padding: "40px 0" }}>
+            <Text type="secondary">Loading…</Text>
+          </div>
+        ) : naBqModal.data ? (
+          <Table
+            rowKey="page_id"
+            dataSource={naBqModal.data.urls}
+            pagination={{ pageSize: 50, showSizeChanger: true, showTotal: (t) => `Total ${t} URLs` }}
+            size="small"
+            scroll={{ x: true, y: "60vh" }}
+            columns={[
+              {
+                title: "URL",
+                dataIndex: "url",
+                key: "url",
+                width: 420,
+                render: (url: string) => (
+                  <a href={url} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>
+                    {url}
+                  </a>
+                ),
+              },
+              {
+                title: "Page ID",
+                dataIndex: "page_id",
+                key: "page_id",
+                width: 140,
+                render: (id: string) => <Text code style={{ fontSize: 11 }}>{id}</Text>,
+              },
+              {
+                title: "Page status",
+                dataIndex: "page_status",
+                key: "page_status",
+                width: 100,
+                render: (s: string | null) => {
+                  if (!s) return "—";
+                  const color = s === "Active" ? "green" : s === "Paused" ? "orange" : "default";
+                  return <Tag color={color}>{s}</Tag>;
+                },
+              },
+              {
+                title: "HTTP",
+                dataIndex: "status_code",
+                key: "status_code",
+                width: 80,
+                align: "center",
+                render: (c: number) => <Tag>{c}</Tag>,
+              },
+              {
+                title: "",
+                key: "view",
+                width: 90,
+                align: "center",
+                render: (_: unknown, record: UrlNotInBqRow) => (
+                  <Link href={`/page/${record.page_id}`} target="_blank">
+                    <Button size="small" type="primary" ghost shape="round">View</Button>
+                  </Link>
+                ),
+              },
+            ]}
+          />
+        ) : null}
       </Modal>
 
       <Modal
