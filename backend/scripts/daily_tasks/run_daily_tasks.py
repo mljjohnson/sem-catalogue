@@ -105,8 +105,8 @@ async def main():
             logger.error(f"❌ check=b sync failed: {e}", exc_info=True)
             all_stats["check_b_sync"] = {"error": str(e)}
         
-        # TASK 5: Check for low sessions using DB (no BigQuery/Airtable writes).
-        # Sessions NULL (NA after BQ sync) -> Active becomes Paused if LOW_SESSIONS_PAUSE_ON_NULL=true (default).
+        # TASK 5: Low sessions / NA (DB). Reads Airtable for NA rows when LOW_SESSIONS_NA_USE_AIRTABLE_STATUS=true (default);
+        # no Airtable writes. Fallback: pause Active on NULL if LOW_SESSIONS_PAUSE_ON_NULL=true.
         print("\n" + "=" * 80)
         print("📊 TASK 5/6: LOW SESSIONS CHECK (DB)")
         print("=" * 80)
