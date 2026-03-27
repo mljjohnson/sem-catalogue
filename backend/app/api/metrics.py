@@ -1,7 +1,9 @@
 import json
+import os
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
+import pandas as pd
 import sqlalchemy as sa
 from fastapi import APIRouter, Query
 
@@ -94,9 +96,39 @@ def get_zero_brands_urls(status_code: Optional[int] = Query(default=None, descri
                 "status_code": row[7],
             })
         
+    return {
+        "total": len(urls),
+        "urls": urls,
+    }
+
+
+def _session_coverage_counts() -> Dict[str, int]:
+    """Latest inventory row per page_id (Airtable-linked): BQ matched vs NA (sessions NULL)."""
+    with get_session() as session:
+        row = session.execute(
+            sa.text(
+                """
+                SELECT
+                  SUM(CASE WHEN p1.sessions IS NOT NULL THEN 1 ELSE 0 END) AS matched,
+                  SUM(CASE WHEN p1.sessions IS NULL THEN 1 ELSE 0 END) AS na_count,
+                  COUNT(*) AS total
+                FROM pages_sem_inventory p1
+                INNER JOIN (
+                  SELECT page_id, MAX(id) AS max_id
+                  FROM pages_sem_inventory
+                  WHERE airtable_id IS NOT NULL
+                  GROUP BY page_id
+                ) p2 ON p1.page_id = p2.page_id AND p1.id = p2.max_id
+                WHERE p1.airtable_id IS NOT NULL
+                """
+            )
+        ).first()
+        if not row:
+            return {"matched_in_bq": 0, "not_in_bq_na": 0, "total_airtable_latest": 0}
         return {
-            "total": len(urls),
-            "urls": urls,
+            "matched_in_bq": int(row[0] or 0),
+            "not_in_bq_na": int(row[1] or 0),
+            "total_airtable_latest": int(row[2] or 0),
         }
 
 
@@ -131,28 +163,142 @@ BIGQUERY_DATASETS = [
 
 @router.get("/metrics/bigquery-status")
 def get_bigquery_status() -> Dict[str, Any]:
-    """Return BigQuery dataset mapping and last partition date per property."""
+    """BigQuery status for the same project + credentials as sessions sync (Silver or Gold)."""
+    from app.services.bigquery_page_views import (
+        BigQueryPageViews,
+        bq_sessions_use_gold_source,
+        sessions_bigquery_project_id,
+        sessions_sync_service_account_email,
+    )
+
     last_partition_dates: List[Dict[str, Any]] = []
+    datasets: List[Dict[str, Any]] = []
     error: Optional[str] = None
+    query_project_id = sessions_bigquery_project_id()
+    sessions_source = "gold" if bq_sessions_use_gold_source() else "silver"
+    service_account_email = sessions_sync_service_account_email()
+
     try:
-        from app.services.bigquery_page_views import BigQueryPageViews
-        bq = BigQueryPageViews()
-        for prop in BIGQUERY_DATASETS:
-            table = f"fm-gold-layer.{prop['dataset']}.{prop['table']}"
-            query = f"SELECT MAX(partition_date) AS last_partition_date FROM `{table}`"
+        bq = BigQueryPageViews(
+            project_id=query_project_id,
+            credentials_path=os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),
+        )
+        if bq_sessions_use_gold_source():
+            datasets = [dict(p) for p in BIGQUERY_DATASETS]
+            for prop in BIGQUERY_DATASETS:
+                table = f"fm-gold-layer.{prop['dataset']}.{prop['table']}"
+                query = f"SELECT MAX(partition_date) AS last_partition_date FROM `{table}`"
+                df = bq.run_query(query)
+                last_date = df["last_partition_date"].iloc[0]
+                if last_date is None or pd.isna(last_date):
+                    ld: Optional[str] = None
+                else:
+                    ld = last_date.isoformat() if hasattr(last_date, "isoformat") else str(last_date)
+                last_partition_dates.append({"property": prop["property"], "last_partition_date": ld, "date_column": "partition_date"})
+        else:
+            table = os.getenv("SILVER_PAGE_VIEWS_TABLE", "fm-silver-layer.ga_base.page_views").strip().strip("`")
+            parts = table.split(".")
+            ds_name = parts[1] if len(parts) >= 2 else ""
+            tbl_name = parts[2] if len(parts) >= 3 else table
+            datasets = [
+                {
+                    "property": "silver",
+                    "dataset": ds_name,
+                    "table": tbl_name,
+                    "domain": "sessions sync (event_date window)",
+                }
+            ]
+            query = f"SELECT MAX(event_date) AS last_event_date FROM `{table}`"
             df = bq.run_query(query)
-            last_date = df["last_partition_date"].iloc[0]
-            last_partition_dates.append({"property": prop["property"], "last_partition_date": last_date.isoformat() if last_date else None})
+            v = df["last_event_date"].iloc[0]
+            if v is None or (hasattr(pd, "isna") and pd.isna(v)):
+                ld_silver = None
+            else:
+                ld_silver = v.isoformat() if hasattr(v, "isoformat") else str(v)
+            last_partition_dates.append(
+                {"property": "silver", "last_partition_date": ld_silver, "date_column": "event_date"}
+            )
     except Exception as e:
         error = str(e)
-        # Fallback: use static property list with null dates
-        last_partition_dates = [{"property": p["property"], "last_partition_date": None} for p in BIGQUERY_DATASETS]
+        if bq_sessions_use_gold_source():
+            datasets = [dict(p) for p in BIGQUERY_DATASETS]
+            last_partition_dates = [
+                {"property": p["property"], "last_partition_date": None, "date_column": "partition_date"} for p in BIGQUERY_DATASETS
+            ]
+        else:
+            table = os.getenv("SILVER_PAGE_VIEWS_TABLE", "fm-silver-layer.ga_base.page_views").strip().strip("`")
+            parts = table.split(".")
+            datasets = [
+                {
+                    "property": "silver",
+                    "dataset": parts[1] if len(parts) >= 2 else "",
+                    "table": parts[2] if len(parts) >= 3 else table,
+                    "domain": "sessions sync (event_date window)",
+                }
+            ]
+            last_partition_dates = [{"property": "silver", "last_partition_date": None, "date_column": "event_date"}]
+
+    session_coverage = _session_coverage_counts()
 
     return {
-        "datasets": BIGQUERY_DATASETS,
+        "datasets": datasets,
         "last_partition_dates": last_partition_dates,
         "error": error,
+        "query_project_id": query_project_id,
+        "sessions_source": sessions_source,
+        "service_account_email": service_account_email,
+        "session_coverage": session_coverage,
     }
+
+
+@router.get("/metrics/urls-not-in-bq")
+def get_urls_not_in_bq() -> Dict[str, Any]:
+    """Latest Airtable-linked row per page where sessions is NULL (path not in BQ aggregate / NA)."""
+    with get_session() as session:
+        rows = session.execute(
+            sa.text(
+                """
+                SELECT
+                  p1.page_id,
+                  p1.url,
+                  p1.page_status,
+                  p1.first_seen,
+                  p1.last_seen,
+                  p1.status_code
+                FROM pages_sem_inventory p1
+                INNER JOIN (
+                  SELECT page_id, MAX(id) AS max_id
+                  FROM pages_sem_inventory
+                  WHERE airtable_id IS NOT NULL
+                  GROUP BY page_id
+                ) p2 ON p1.page_id = p2.page_id AND p1.id = p2.max_id
+                WHERE p1.airtable_id IS NOT NULL
+                  AND p1.sessions IS NULL
+                ORDER BY p1.url
+                """
+            )
+        ).fetchall()
+
+    urls: List[Dict[str, Any]] = []
+    for row in rows:
+        first_seen = row[3]
+        if first_seen and hasattr(first_seen, "isoformat"):
+            first_seen = first_seen.isoformat()
+        last_seen = row[4]
+        if last_seen and hasattr(last_seen, "isoformat"):
+            last_seen = last_seen.isoformat()
+        urls.append(
+            {
+                "page_id": row[0],
+                "url": row[1],
+                "page_status": row[2],
+                "first_seen": first_seen if isinstance(first_seen, str) else None,
+                "last_seen": last_seen if isinstance(last_seen, str) else None,
+                "status_code": row[5],
+            }
+        )
+
+    return {"total": len(urls), "urls": urls}
 
 
 @router.get("/metrics/daily")

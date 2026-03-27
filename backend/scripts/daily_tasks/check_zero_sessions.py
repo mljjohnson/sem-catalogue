@@ -95,8 +95,11 @@ def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv
     for row in db_results:
         url, airtable_id, page_status = row
         normalized = normalize_url(url)
-        sessions = bq_sessions.get(normalized, 0)
-        
+        if normalized not in bq_sessions:
+            # No row in BigQuery aggregate for this path: unknown (not the same as 0)
+            continue
+        sessions = bq_sessions[normalized]
+
         if page_status == 'Active' and sessions < session_threshold:
             urls_to_pause.append({
                 "url": url,

@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import os
 import json
 
-from app.services.bigquery_page_views import BigQueryPageViews
+from app.services.bigquery_page_views import BigQueryPageViews, sessions_bigquery_project_id
 from app.services.airtable import airtable_service
 from app.models.db import get_session
 from app.models.tables import PageSEMInventory
@@ -25,9 +25,10 @@ class BigQueryIntegrationService:
     
     def __init__(self):
         # Initialize BigQuery service
+        # Silver session sync runs jobs in fm-silver-layer by default (see sessions_bigquery_project_id).
         self.bq_service = BigQueryPageViews(
-            project_id=settings.google_cloud_project or "fm-gold-layer",
-            credentials_path=settings.google_application_credentials
+            project_id=sessions_bigquery_project_id(),
+            credentials_path=settings.google_application_credentials,
         )
         
         # Cache for BigQuery data to avoid multiple expensive queries

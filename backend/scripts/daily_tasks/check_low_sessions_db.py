@@ -3,8 +3,12 @@
 DB-only low sessions checker.
 
 Reads sessions from pages_sem_inventory and updates page_status in the DB:
- - Active and sessions < threshold (or NULL treated as 0) -> set to Paused
+ - Active and sessions < threshold -> set to Paused
  - Paused and sessions >= threshold -> set to Active
+ - sessions IS NULL (NA: not matched in last BQ sync): Active -> Paused (unknown traffic treated as not eligible to stay Active).
+   Paused + NULL stays Paused (never activate on NA — "paused only" for unknowns).
+
+Override: LOW_SESSIONS_PAUSE_ON_NULL=false restores skipping NULL rows (no status change).
 
 No BigQuery reads and no Airtable writes.
 """
@@ -30,9 +34,13 @@ def check_and_update_low_sessions_db(threshold: int = 60):
     Returns:
         dict stats summarizing the updates
     """
-    logger.info(f"🔍 Checking low sessions from DB (threshold={threshold})...")
+    pause_on_null = os.getenv("LOW_SESSIONS_PAUSE_ON_NULL", "true").lower() in ("1", "true", "yes")
+    logger.info(
+        f"🔍 Checking low sessions from DB (threshold={threshold}, pause_on_null={pause_on_null})..."
+    )
 
     to_pause = []
+    to_pause_from_na = []
     to_activate = []
 
     with get_session() as session:
@@ -48,7 +56,13 @@ def check_and_update_low_sessions_db(threshold: int = 60):
         ).fetchall()
 
         for url, page_status, sessions in rows:
-            s = sessions if sessions is not None else 0
+            if sessions is None:
+                if pause_on_null and page_status == "Active":
+                    to_pause.append(url)
+                    to_pause_from_na.append(url)
+                # Paused + NULL: leave as Paused (do not activate without a session count)
+                continue
+            s = sessions
             if page_status == 'Active' and s < threshold:
                 to_pause.append(url)
             elif page_status == 'Paused' and s >= threshold:
@@ -89,11 +103,13 @@ def check_and_update_low_sessions_db(threshold: int = 60):
     stats = {
         "total_checked": len(rows),
         "urls_to_pause": len(to_pause),
+        "urls_to_pause_from_na": len(to_pause_from_na),
         "urls_to_activate": len(to_activate),
         "paused": paused,
         "activated": activated,
         "updated": updated,
         "threshold": threshold,
+        "pause_on_null": pause_on_null,
     }
     logger.info(f"✅ DB-only low sessions check complete: {stats}")
     return stats

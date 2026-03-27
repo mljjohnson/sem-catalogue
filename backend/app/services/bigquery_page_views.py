@@ -1,8 +1,19 @@
 """
 BigQuery API script to run page views query across Forbes properties.
 Optimized for daily automated execution with service account authentication.
+
+Sessions sync (default): Silver `ga_base.page_views` — `event_date` rolling window + `COUNT(DISTINCT session_id)`.
+Override with env `BQ_SESSIONS_SOURCE=gold` to use legacy Gold unions + `partition_date`.
+
+Env:
+  BQ_SESSIONS_SOURCE=silver|gold   (default silver)
+  SILVER_PAGE_VIEWS_TABLE          (default fm-silver-layer.ga_base.page_views)
+  BQ_SESSIONS_WINDOW_DAYS          (default 30)
+  BQ_SESSIONS_LISTICLE_PATH_ONLY   (default true — `visit_page` path contains /l/, matches old Gold filter)
+  SILVER_BQ_QUERY_PROJECT          (optional; default fm-silver-layer for query jobs)
 """
 
+import json
 import os
 from google.cloud import bigquery
 from google.oauth2 import service_account
@@ -25,6 +36,48 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
+
+# SQL fragments (strip ?/# from visit_page in BigQuery)
+_BQ_STRIP_Q = r"(\?|#).*"
+_BQ_EMPTY = "''"
+
+
+def bq_sessions_use_gold_source() -> bool:
+    """Legacy Gold unions + partition_date."""
+    return os.getenv("BQ_SESSIONS_SOURCE", "silver").lower() in ("gold", "legacy")
+
+
+def sessions_bigquery_project_id() -> str:
+    """Project used to run BigQuery jobs for session sync (must match table access for the service account)."""
+    if bq_sessions_use_gold_source():
+        return os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCP_PROJECT") or "fm-gold-layer"
+    return os.getenv("SILVER_BQ_QUERY_PROJECT") or "fm-silver-layer"
+
+
+def sessions_sync_service_account_email() -> Optional[str]:
+    """Return service account client_email from GOOGLE_APPLICATION_CREDENTIALS (file path or inline JSON)."""
+    creds_val = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+    if not creds_val:
+        return None
+    if isinstance(creds_val, str) and creds_val.strip().startswith("{"):
+        try:
+            info = json.loads(creds_val)
+            return info.get("client_email")
+        except Exception:
+            return None
+    path = creds_val
+    if path and not os.path.isabs(path):
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        path = os.path.join(base_dir, path)
+    if path and os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                info = json.load(f)
+            return info.get("client_email")
+        except Exception:
+            return None
+    return None
+
 
 class BigQueryPageViews:
     def __init__(self, project_id: Optional[str] = None, credentials_path: Optional[str] = None):
@@ -67,6 +120,15 @@ class BigQueryPageViews:
                             gcp_project = credentials.project_id
                         logger.info("BigQuery credentials loaded from file path")
 
+                # Inline JSON in env failed to parse but still starts with '{': do not fall through to
+                # default credentials — google.auth would treat the raw string as a file path ("File { was not found").
+                if credentials is None and isinstance(creds_val, str) and creds_val.strip().startswith("{"):
+                    raise ValueError(
+                        "GOOGLE_APPLICATION_CREDENTIALS looks like JSON but is not valid JSON, or is split across "
+                        "lines (python-dotenv cannot load multiline values). Use a single-line JSON string, or set "
+                        "GOOGLE_APPLICATION_CREDENTIALS to the absolute path of your service account .json file."
+                    )
+
             if credentials is not None:
                 self.client = bigquery.Client(credentials=credentials, project=gcp_project)
                 logger.info(f"BigQuery client initialized with service account for project: {self.client.project}")
@@ -81,9 +143,52 @@ class BigQueryPageViews:
             logger.error("Make sure GOOGLE_APPLICATION_CREDENTIALS points to a valid service account JSON file")
             raise
 
-    def get_page_views_query(self) -> str:
+    def get_silver_page_views_query(self) -> str:
         """
-        Returns the page views query across all Forbes properties including DollarGeek and Expertise.
+        Silver unified table: distinct sessions per (property, path) over rolling event_date window.
+        Aligns with product: active pages use sessions in the last N days (default 30).
+        """
+        table = os.getenv("SILVER_PAGE_VIEWS_TABLE", "fm-silver-layer.ga_base.page_views").strip().strip("`")
+        days = max(1, int(os.getenv("BQ_SESSIONS_WINDOW_DAYS", "30")))
+        listicle_only = os.getenv("BQ_SESSIONS_LISTICLE_PATH_ONLY", "true").lower() in ("1", "true", "yes")
+        listicle_sql = "AND visit_page LIKE '%/l/%'" if listicle_only else ""
+        pat = _BQ_STRIP_Q
+        emp = _BQ_EMPTY
+        return f"""
+        WITH cleaned AS (
+          SELECT
+            property,
+            session_id,
+            LOWER(RTRIM(
+              IF(
+                REGEXP_CONTAINS(REGEXP_REPLACE(visit_page, r'{pat}', {emp}), r'^https?://'),
+                REGEXP_REPLACE(REGEXP_REPLACE(visit_page, r'{pat}', {emp}), r'^https?://[^/]+', {emp}),
+                REGEXP_REPLACE(visit_page, r'{pat}', {emp})
+              ),
+              '/'
+            )) AS visit_page
+          FROM `{table}`
+          WHERE event_date > DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY)
+        ),
+        _agg AS (
+          SELECT
+            property,
+            visit_page,
+            COUNT(DISTINCT session_id) AS sessions
+          FROM cleaned
+          WHERE TRUE {listicle_sql}
+          GROUP BY property, visit_page
+        )
+        SELECT
+          *,
+          CASE WHEN sessions > 0 THEN "Live" ELSE "Dead" END AS live
+        FROM _agg
+        ORDER BY sessions ASC
+        """
+
+    def get_gold_page_views_query(self) -> str:
+        """
+        Legacy: Gold reporting tables + partition_date (last ~30 days) + /l/ filter.
         """
         return """
         WITH _page_views AS (
@@ -205,6 +310,14 @@ class BigQueryPageViews:
         ORDER BY sessions ASC
         """
 
+    def get_page_views_query(self) -> str:
+        """Default: Silver event_date window; set BQ_SESSIONS_SOURCE=gold for legacy Gold query."""
+        if bq_sessions_use_gold_source():
+            logger.info("Page views query: Gold (partition_date, legacy)")
+            return self.get_gold_page_views_query()
+        logger.info("Page views query: Silver ga_base.page_views (event_date, default)")
+        return self.get_silver_page_views_query()
+
     def run_query(self, query: str) -> pd.DataFrame:
         """
         Execute BigQuery SQL and return results as pandas DataFrame.
@@ -281,11 +394,10 @@ def main():
     Main execution function.
     """
     try:
-        # Initialize BigQuery client - use environment variable for credentials
-        # GOOGLE_APPLICATION_CREDENTIALS should be set to path or JSON string
+        # Initialize BigQuery client — project must match session source (Silver vs Gold)
         bq = BigQueryPageViews(
-            project_id=os.getenv("GOOGLE_CLOUD_PROJECT", "fm-gold-layer"),
-            credentials_path=os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+            project_id=sessions_bigquery_project_id(),
+            credentials_path=os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),
         )
         
         # Run page views analysis

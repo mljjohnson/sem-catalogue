@@ -221,7 +221,7 @@ def fetch_old_crawler(date: str, first: int = 500, use_all_sites: bool = True, v
 
 
 def fetch_new_partner_hubs_since(since_date: str, base_url: str) -> list[dict]:
-    """Fetch from new partner hubs API (since date, returns all >= that date)."""
+    """Fetch from new partner hubs API (since = exact calendar day for date_field)."""
     token = os.getenv("PARTNERS_HUB_ACCESS_TOKEN")
     if not token:
         print("[X] PARTNERS_HUB_ACCESS_TOKEN not set")
@@ -313,9 +313,16 @@ def main():
     print("   SEM pages = URL contains /l/")
     print()
 
-    # Fetch new partner hubs once (since earliest date), then filter by date
-    min_date = min(DATES)
-    new_all_pages = fetch_new_partner_hubs_since(min_date, new_url)
+    # Fetch new partner hubs once per date (API: since = exact day only), then merge
+    new_all_pages: list[dict] = []
+    seen_urls: set[str] = set()
+    for d in sorted(DATES):
+        batch = fetch_new_partner_hubs_since(d, new_url)
+        for p in batch:
+            u = (p.get("url") or p.get("production_url") or "").strip()
+            if u and u not in seen_urls:
+                seen_urls.add(u)
+                new_all_pages.append(p)
 
     old_totals = {"total": 0, "sem": 0, "seo": 0}
     new_totals = {"total": 0, "sem": 0, "seo": 0}
@@ -402,7 +409,7 @@ def main():
             print("  No valid URLs found in Excel (check column names: url, URL, landing_page, etc.)")
         print()
 
-    print("Note: lastModifiedDate filter - 'since' includes date and later;")
+    print("Note: Partner Hubs list-pages 'since' matches that calendar day only (date_field);")
     print("      crawler lastModifiedPrefix matches date prefix (e.g. 2026-03-10 matches 2026-03-10T...)")
     print()
 
