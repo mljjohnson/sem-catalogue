@@ -15,6 +15,8 @@
     "antd": "^5.27.3",
     "axios": "^1.12.2",
     "dayjs": "^1.11.18",
+    "globals": "^17.4.0",
+    "lodash": "^4.17.23",
     "next": "^15.5.9",
     "qs": "^6.14.0",
     "react": "19.1.0",
@@ -23,14 +25,14 @@
     "recharts": "^3.7.0"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^0.1.0",
+    "@eslint/eslintrc": "^3.3.5",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/qs": "^6.14.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^10.0.1",
-    "eslint-config-next": "^0.2.4",
+    "eslint": "^9.39.4",
+    "eslint-config-next": "^15.5.14",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
