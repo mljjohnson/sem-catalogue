@@ -2160,9 +2160,11 @@ def export_pages_csv(
             offset=0,
             sort=sort,
         )
-    buf = io.StringIO()
+    buf = io.BytesIO()
+    buf.write(b"\xef\xbb\xbf")  # UTF-8 BOM so Excel opens with correct encoding
+    text_buf = io.StringIO()
     writer = csv.DictWriter(
-        buf,
+        text_buf,
         fieldnames=[
             "url",
             "canonical_url",
@@ -2173,6 +2175,7 @@ def export_pages_csv(
             "brand_positions",
             "product_list",
             "product_positions",
+            "item_ids",
             "status_code",
             "sessions",
         ],
@@ -2180,10 +2183,10 @@ def export_pages_csv(
     writer.writeheader()
     for it in items:
         try:
-            # Ensure brand_list and product_list are lists (handle None)
             brand_list = it.get("brand_list", []) or []
             product_list = it.get("product_list", []) or []
-            
+            item_ids = it.get("item_ids", []) or []
+
             writer.writerow(
                 {
                     "url": it.get("url") or "",
@@ -2195,80 +2198,18 @@ def export_pages_csv(
                     "brand_positions": it.get("brand_positions") or "",
                     "product_list": ",".join(str(p) for p in product_list),
                     "product_positions": it.get("product_positions") or "",
+                    "item_ids": ",".join(str(i) for i in item_ids),
                     "status_code": it.get("status_code") or 0,
                     "sessions": it.get("sessions") or 0,
                 }
             )
         except Exception as e:
-            # Log error but continue with other rows
             import logging
             logger = logging.getLogger(__name__)
             logger.warning(f"Failed to write CSV row for URL {it.get('url', 'unknown')}: {e}")
-            # Still try to write a row with basic info
-            try:
-                writer.writerow(
-                    {
-                        "url": it.get("url") or "",
-                        "canonical_url": it.get("canonical_url") or "",
-                        "primary_category": it.get("primary_category") or "",
-                        "vertical": it.get("vertical") or "",
-                        "has_coupons": "",
-                        "brand_list": "",
-                        "brand_positions": "",
-                        "product_list": "",
-                        "product_positions": "",
-                        "status_code": it.get("status_code") or 0,
-                        "sessions": it.get("sessions") or 0,
-                    }
-                )
-            except Exception:
-                pass  # Skip this row entirely if even basic write fails
-        try:
-            # Ensure brand_list and product_list are lists (handle None)
-            brand_list = it.get("brand_list", []) or []
-            product_list = it.get("product_list", []) or []
-            
-            writer.writerow(
-                {
-                    "url": it.get("url") or "",
-                    "canonical_url": it.get("canonical_url") or "",
-                    "primary_category": it.get("primary_category") or "",
-                    "vertical": it.get("vertical") or "",
-                    "has_coupons": it.get("has_coupons") or 0,
-                    "brand_list": ",".join(str(b) for b in brand_list),
-                    "brand_positions": it.get("brand_positions") or "",
-                    "product_list": ",".join(str(p) for p in product_list),
-                    "product_positions": it.get("product_positions") or "",
-                    "status_code": it.get("status_code") or 0,
-                    "sessions": it.get("sessions") or 0,
-                }
-            )
-        except Exception as e:
-            # Log error but continue with other rows
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.warning(f"Failed to write CSV row for URL {it.get('url', 'unknown')}: {e}")
-            # Still try to write a row with basic info
-            try:
-                writer.writerow(
-                    {
-                        "url": it.get("url") or "",
-                        "canonical_url": it.get("canonical_url") or "",
-                        "primary_category": it.get("primary_category") or "",
-                        "vertical": it.get("vertical") or "",
-                        "has_coupons": "",
-                        "brand_list": "",
-                        "brand_positions": "",
-                        "product_list": "",
-                        "product_positions": "",
-                        "status_code": it.get("status_code") or 0,
-                        "sessions": it.get("sessions") or 0,
-                    }
-                )
-            except Exception:
-                pass  # Skip this row entirely if even basic write fails
+    buf.write(text_buf.getvalue().encode("utf-8"))
     buf.seek(0)
-    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=pages.csv"})
+    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=pages.csv"})
 
 
 @router.get("/brands")
