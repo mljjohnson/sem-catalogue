@@ -219,7 +219,7 @@ export default function DataGapsPage() {
           <div style={{ marginBottom: 16, color: "#666" }}>
             <p style={{ marginBottom: 8 }}>These URLs are in Airtable but have no session data from BigQuery. They may be:</p>
             <ul style={{ marginTop: 0, marginBottom: 0 }}>
-              <li>New URLs that haven't been launched yet</li>
+              <li>New URLs that haven&apos;t been launched yet</li>
               <li>Paused/inactive pages</li>
               <li>URLs that need to be removed from Airtable</li>
             </ul>
@@ -240,7 +240,7 @@ export default function DataGapsPage() {
       children: (
         <Card>
           <div style={{ marginBottom: 16, color: "#666" }}>
-            <p style={{ marginBottom: 8 }}>These URLs have session data from BigQuery but aren't in Airtable. They may be:</p>
+            <p style={{ marginBottom: 8 }}>These URLs have session data from BigQuery but aren&apos;t in Airtable. They may be:</p>
             <ul style={{ marginTop: 0, marginBottom: 0 }}>
               <li>Old URLs that should be archived</li>
               <li>Test pages</li>
