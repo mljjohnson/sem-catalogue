@@ -270,7 +270,7 @@ export default function DataGapsPage() {
   return (
     <div style={{ padding: "60px 24px 24px", maxWidth: 1280, margin: "0 auto" }}>
       <div style={{ marginBottom: 24, display: "flex", alignItems: "center", gap: 16 }}>
-        <Link href="/">
+        <Link href="/sem">
           <Button icon={<ArrowLeftOutlined />}>Back to Catalogue</Button>
         </Link>
         <h1 style={{ margin: 0 }}>Data Source Gaps</h1>

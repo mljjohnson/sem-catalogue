@@ -66,7 +66,7 @@ export default function StagingBanner() {
             }
           </span>
           <a
-            href="https://marketplaceinnovate.co/sem-catalogue"
+            href="https://marketplaceinnovate.co/catalogue"
             target="_blank"
             rel="noopener noreferrer"
             style={{
@@ -83,7 +83,7 @@ export default function StagingBanner() {
             onMouseEnter={(e) => e.currentTarget.style.color = '#854d0e'}
             onMouseLeave={(e) => e.currentTarget.style.color = '#422006'}
           >
-            https://marketplaceinnovate.co/sem-catalogue
+            https://marketplaceinnovate.co/catalogue
             <LinkOutlined style={{ fontSize: '16px' }} />
           </a>
           <button

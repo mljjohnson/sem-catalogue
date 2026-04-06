@@ -5,6 +5,7 @@ from sqlalchemy import inspect, text
 
 from app.core.config import settings
 from app.api.routes import router as api_router
+from app.api.routes_content import router as content_router
 from app.models.db import engine
 from app.models.tables import Base
 
@@ -21,7 +22,10 @@ def check_and_create_tables():
             Product,
             PageProduct,
             PageAIExtract,
-            PageView
+            PageView,
+            ContentPage,
+            ContentPageExtract,
+            ContentListing,
         )
         from app.models.page_groups import PageGroupLink
         from app.models.task_logs import TaskLog
@@ -39,7 +43,10 @@ def check_and_create_tables():
             "page_ai_extracts",
             "page_views",
             "page_group_links",
-            "task_logs"
+            "task_logs",
+            "content_pages",
+            "content_page_extracts",
+            "content_listings",
         }
         
         # Find missing tables
@@ -120,6 +127,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(api_router, prefix="/sem-api")
+    app.include_router(content_router)
     
     # Check and create tables on startup
     @app.on_event("startup")
