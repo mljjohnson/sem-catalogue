@@ -16,8 +16,6 @@ from urllib.parse import urlparse
 
 import sqlalchemy as sa
 from loguru import logger
-from sqlalchemy.dialects.mysql import insert as mysql_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.ai.extract_content import extract_content_with_openai
 from app.crawler.run import extract_canonical
@@ -51,67 +49,64 @@ def _upsert_content_page(
     brand: Optional[str] = None,
     page_status: Optional[str] = None,
 ) -> None:
+    """Update existing row for this page_id, or insert if not found.
+
+    content_pages has no UNIQUE constraint on page_id so we can't rely on
+    ON DUPLICATE KEY UPDATE — instead we SELECT first then UPDATE or INSERT.
+    """
     today = date.today()
-    dialect = engine.dialect.name
 
-    insert_values = dict(
-        page_id=page_id,
-        url=url,
-        canonical_url=canonical_url,
-        status_code=status_code,
-        primary_category=primary_category,
-        vertical=vertical,
-        has_promotions=has_promotions,
-        fpo_count=fpo_count,
-        product_card_count=product_card_count,
-        catalogued=catalogued,
-        first_seen=today,
-        last_seen=today,
-        airtable_id=airtable_id,
-        channel=channel,
-        team=team,
-        brand=brand,
-        page_status=page_status,
-    )
+    existing = session.execute(
+        sa.select(ContentPage)
+        .where(ContentPage.page_id == page_id)
+        .order_by(ContentPage.id.desc())
+        .limit(1)
+    ).scalars().first()
 
-    if dialect == "mysql":
-        stmt = mysql_insert(ContentPage).values(**insert_values)
-        stmt = stmt.on_duplicate_key_update(
+    if existing:
+        existing.url = url
+        existing.canonical_url = canonical_url
+        existing.status_code = status_code
+        existing.has_promotions = has_promotions
+        existing.fpo_count = fpo_count
+        existing.product_card_count = product_card_count
+        existing.catalogued = catalogued
+        existing.last_seen = today
+        # Only overwrite Airtable/metadata fields when explicitly provided
+        if primary_category is not None:
+            existing.primary_category = primary_category
+        if vertical is not None:
+            existing.vertical = vertical
+        if airtable_id is not None:
+            existing.airtable_id = airtable_id
+        if channel is not None:
+            existing.channel = channel
+        if team is not None:
+            existing.team = team
+        if brand is not None:
+            existing.brand = brand
+        if page_status is not None:
+            existing.page_status = page_status
+    else:
+        session.add(ContentPage(
+            page_id=page_id,
             url=url,
             canonical_url=canonical_url,
             status_code=status_code,
+            primary_category=primary_category,
+            vertical=vertical,
             has_promotions=has_promotions,
             fpo_count=fpo_count,
             product_card_count=product_card_count,
             catalogued=catalogued,
+            first_seen=today,
             last_seen=today,
-            # Only update Airtable fields when explicitly provided
-            **({} if airtable_id is None else {"airtable_id": airtable_id}),
-            **({} if channel is None else {"channel": channel}),
-            **({} if team is None else {"team": team}),
-            **({} if brand is None else {"brand": brand}),
-            **({} if page_status is None else {"page_status": page_status}),
-            **({} if primary_category is None else {"primary_category": primary_category}),
-            **({} if vertical is None else {"vertical": vertical}),
-        )
-    else:
-        # SQLite fallback
-        stmt = sqlite_insert(ContentPage).values(**insert_values)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["page_id"],
-            set_=dict(
-                url=url,
-                canonical_url=canonical_url,
-                status_code=status_code,
-                has_promotions=has_promotions,
-                fpo_count=fpo_count,
-                product_card_count=product_card_count,
-                catalogued=catalogued,
-                last_seen=today,
-            ),
-        )
-
-    session.execute(stmt)
+            airtable_id=airtable_id,
+            channel=channel,
+            team=team,
+            brand=brand,
+            page_status=page_status,
+        ))
 
 
 def _save_content_extract(
@@ -170,6 +165,7 @@ def _save_content_listings(session, *, page_id: str, extract_id: int, cards: lis
             name_link_type=name.get("link_type") or "none",
             name_link_nofollow=bool(name.get("nofollow", False)),
             has_promotion=bool(card.get("has_promotion", False)),
+            is_lto="LIMITED TIME OFFER" in (card.get("promotion_text") or "").upper(),
             promotion_text=card.get("promotion_text") or None,
             created_at=datetime.utcnow(),
         )

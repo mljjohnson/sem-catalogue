@@ -35,40 +35,34 @@ function CardTypeTag({ type }: { type: string }) {
   return <Tag color={cfg.color} style={{ fontSize: 11 }}>{cfg.label}</Tag>;
 }
 
-// ── LTO tag — neutral amber style ────────────────────────────────────────────
+// ── Promo tags ────────────────────────────────────────────────────────────────
 
-const LTO_STYLE = {
-  background: "#fffbe6",
-  borderColor: "#ffe58f",
-  color: "#ad6800",
-  fontSize: 11,
-};
+const LTO_STYLE = { background: "#fff7e6", borderColor: "#ffa940", color: "#d46b08", fontSize: 11 };
+const PROMO_STYLE = { background: "#f9f0ff", borderColor: "#d3adf7", color: "#531dab", fontSize: 11 };
 
-function LtoTag({ text }: { text?: string | null }) {
-  const tag = <Tag style={LTO_STYLE}>LTO</Tag>;
+function PromoTag({ isLto, text }: { isLto: boolean; text?: string | null }) {
+  const tag = <Tag style={isLto ? LTO_STYLE : PROMO_STYLE}>{isLto ? "LTO" : "Promo"}</Tag>;
   return text ? <Tooltip title={text}>{tag}</Tooltip> : tag;
 }
 
 // ── Affiliate link cell ───────────────────────────────────────────────────────
 
-function AffiliateLink({ url, nofollow }: { url: string | null | undefined; nofollow: boolean | null | undefined }) {
+function AffiliateLink({ url }: { url: string | null | undefined; nofollow?: boolean | null }) {
   if (!url) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
-  const short = url.length > 55 ? url.slice(0, 52) + "…" : url;
   return (
-    <Tooltip title={url}>
-      <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#1677ff" }}>
-        <LinkOutlined style={{ marginRight: 4 }} />{short}
-      </a>
-      {nofollow === false && (
-        <Tag style={{ marginLeft: 4, fontSize: 10, background: "#fff1f0", borderColor: "#ffa39e", color: "#cf1322" }}>
-          no nofollow!
-        </Tag>
-      )}
-    </Tooltip>
+    <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#1677ff", wordBreak: "break-all" }}>
+      <LinkOutlined style={{ marginRight: 4 }} />{url}
+    </a>
   );
 }
 
 // ── Listings table (used inside modal) ───────────────────────────────────────
+
+function NofollowBadge({ nofollow, type }: { nofollow: boolean | null; type: string | null }) {
+  if (type !== "external") return null;
+  if (!nofollow) return <Tag style={{ fontSize: 10, marginLeft: 3, background: "#fff1f0", borderColor: "#ffa39e", color: "#cf1322" }}>⚠ no nofollow</Tag>;
+  return null;
+}
 
 function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   if (!listings.length) {
@@ -76,6 +70,15 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   }
 
   const cols: ColumnsType<ListingSummary> = [
+    {
+      title: "Pos",
+      dataIndex: "position",
+      width: 55,
+      render: (v: number | null, r: ListingSummary) =>
+        r.card_type === "fpo" || r.card_type === "credit_card_fpo"
+          ? <span style={{ fontSize: 11, fontWeight: 600, color: "#722ed1" }}>FPO</span>
+          : v != null ? <span style={{ fontSize: 12 }}>P{v}</span> : "—",
+    },
     {
       title: "Brand",
       dataIndex: "brand_name",
@@ -85,7 +88,7 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     {
       title: "Product",
       dataIndex: "product_name",
-      width: 210,
+      width: 200,
       render: (v: string | null, r: ListingSummary) => (
         <div>
           <div style={{ fontSize: 12, color: "#1677ff", fontWeight: 500 }}>{v || "—"}</div>
@@ -100,9 +103,10 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     {
       title: "Superlative",
       dataIndex: "superlative",
-      width: 200,
+      width: 190,
       render: (v: string | null) =>
-        v ? <span style={{ fontSize: 11, color: "#595959" }}>{v}</span> : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
+        v ? <span style={{ fontSize: 11, color: "#595959" }}>{v}</span>
+          : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
     },
     {
       title: "Rating",
@@ -110,41 +114,44 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
       width: 65,
       align: "center" as const,
       render: (v: string | null) =>
-        v ? <span style={{ fontSize: 12 }}>⭐ {v}</span> : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
+        v ? <span style={{ fontSize: 12 }}>⭐ {v}</span>
+          : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
     },
     {
-      title: "Affiliate Link",
-      width: 320,
-      render: (_: unknown, r: ListingSummary) => {
-        // Prefer button link (CTA), fall back to image link
-        const url = r.button_link_url || r.image_link_url;
-        const nofollow = r.button_link_url ? r.button_link_nofollow : r.image_link_nofollow;
-        const isExternal = r.button_link_url
-          ? r.button_link_type === "external"
-          : r.image_link_type === "external";
-        if (!url || !isExternal) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
-        return <AffiliateLink url={url} nofollow={nofollow} />;
-      },
+      title: "CTA",
+      width: 110,
+      render: (_: unknown, r: ListingSummary) =>
+        r.has_cta
+          ? <span style={{ fontSize: 11, fontWeight: 500 }}>{r.cta_text || "—"}</span>
+          : <Text type="secondary" style={{ fontSize: 11, fontStyle: "italic" }}>No CTA</Text>,
     },
     {
-      title: "Position",
-      dataIndex: "position",
-      width: 75,
-      align: "center" as const,
-      render: (v: number | null, r: ListingSummary) => {
-        if (r.card_type === "fpo" || r.card_type === "credit_card_fpo") {
-          return <span style={{ fontSize: 11, fontWeight: 600, color: "#722ed1" }}>FPO</span>;
-        }
-        return v != null ? <span style={{ fontSize: 12 }}>P{v}</span> : "—";
-      },
+      title: "Image Link",
+      width: 280,
+      render: (_: unknown, r: ListingSummary) => (
+        <div>
+          <AffiliateLink url={r.image_link_url} nofollow={r.image_link_type === "external" ? r.image_link_nofollow : null} />
+          <NofollowBadge nofollow={r.image_link_nofollow} type={r.image_link_type} />
+        </div>
+      ),
     },
     {
-      title: "Has Promo",
+      title: "Button Link",
+      width: 280,
+      render: (_: unknown, r: ListingSummary) => (
+        <div>
+          <AffiliateLink url={r.button_link_url} nofollow={r.button_link_type === "external" ? r.button_link_nofollow : null} />
+          <NofollowBadge nofollow={r.button_link_nofollow} type={r.button_link_type} />
+        </div>
+      ),
+    },
+    {
+      title: "Promo",
       dataIndex: "has_promotion",
-      width: 85,
-      align: "center" as const,
+      width: 200,
       render: (v: boolean, r: ListingSummary) =>
-        v ? <LtoTag text={r.promotion_text} /> : <Text type="secondary" style={{ fontSize: 11 }}>No</Text>,
+        v ? <PromoTag isLto={r.is_lto} text={r.promotion_text} />
+          : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
     },
   ];
 
@@ -156,7 +163,6 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
       size="small"
       pagination={false}
       scroll={{ x: "max-content" }}
-      style={{ borderRadius: 8 }}
     />
   );
 }
@@ -287,12 +293,14 @@ function ContentDashboard() {
       },
     },
     {
-      title: "Promos",
-      dataIndex: "has_promotions",
-      width: 75,
+      title: "Promo",
+      width: 70,
       align: "center",
-      render: (v: boolean) =>
-        v ? <LtoTag /> : null,
+      render: (_: unknown, r: ContentPage) => {
+        if (!r.has_promotions) return null;
+        const hasLto = r.listings.some((l) => l.is_lto);
+        return <PromoTag isLto={hasLto} />;
+      },
     },
     {
       title: "Page Status",
@@ -385,7 +393,7 @@ function ContentDashboard() {
                 align="center" size={6}
                 style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
               >
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Promos</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Promo</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
                   options={[

@@ -189,6 +189,7 @@ class ContentListing(Base):
 
     # Promotions / LTO
     has_promotion = Column(Boolean, nullable=False, default=False)
+    is_lto = Column(Boolean, nullable=False, default=False)   # True only for explicit Limited Time Offers
     promotion_text = Column(Text, nullable=True)
 
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

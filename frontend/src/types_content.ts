@@ -20,6 +20,7 @@ export type ListingSummary = {
   name_link_type: "internal" | "external" | "none" | null;
   name_link_nofollow: boolean | null;
   has_promotion: boolean;
+  is_lto: boolean;
   promotion_text: string | null;
 };
 

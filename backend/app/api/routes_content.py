@@ -108,11 +108,14 @@ def get_pages(
     the frontend can show which cards on each page matched.
     """
     with get_session() as session:
-        # Base query — always join listings so we can filter/aggregate
-        base = (
-            select(ContentPage)
-            .distinct()
+        # Subquery: latest row id per page_id (prevents duplicates from re-runs)
+        latest_sq = (
+            select(func.max(ContentPage.id).label("max_id"))
+            .group_by(ContentPage.page_id)
+            .subquery()
         )
+
+        base = select(ContentPage).where(ContentPage.id.in_(select(latest_sq.c.max_id)))
 
         if search:
             base = base.where(ContentPage.url.ilike(f"%{search}%"))
@@ -478,6 +481,7 @@ def _listing_summary(listing: ContentListing) -> dict:
         "name_link_type": listing.name_link_type,
         "name_link_nofollow": listing.name_link_nofollow,
         "has_promotion": listing.has_promotion,
+        "is_lto": listing.is_lto,
         "promotion_text": listing.promotion_text,
     }
 
