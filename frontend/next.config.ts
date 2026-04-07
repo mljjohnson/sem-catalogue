@@ -3,7 +3,16 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   eslint: { ignoreDuringBuilds: true },
   typescript: { ignoreBuildErrors: true },
-  basePath: "/sem-catalogue",
+  basePath: "/catalogue",
+  async redirects() {
+    return [
+      // Legacy /sem-catalogue URLs → new location
+      // Note: only effective if the reverse proxy forwards /sem-catalogue/* to this app.
+      // If not, add a matching rule at the ALB/nginx level pointing to /catalogue/sem.
+      { source: "/sem-catalogue", destination: "/catalogue/sem", permanent: true },
+      { source: "/sem-catalogue/:path*", destination: "/catalogue/sem/:path*", permanent: true },
+    ];
+  },
 };
 
 export default nextConfig;

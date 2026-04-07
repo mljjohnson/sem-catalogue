@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     )
     cors_allow_origins: list[str] | str = Field(
         default=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
+            "http://localhost:3009",
+            "http://127.0.0.1:3009",
             "https://staging.marketplaceinnovate.co"
         ],
         validation_alias="CORS_ALLOW_ORIGINS",

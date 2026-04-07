@@ -96,3 +96,100 @@ class PageView(Base):
     user_agent = Column(Text, nullable=True)
 
 
+# ---------------------------------------------------------------------------
+# Content Catalogue tables
+# ---------------------------------------------------------------------------
+
+class ContentPage(Base):
+    """Page-level inventory for the content catalogue (non-SEM pages)."""
+
+    __tablename__ = "content_pages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    page_id = Column(String(64), nullable=False, index=True)
+    url = Column(Text, nullable=False)
+    canonical_url = Column(Text, nullable=False)
+    status_code = Column(Integer, nullable=False)
+    primary_category = Column(String(255))
+    vertical = Column(String(255))
+    first_seen = Column(Date, nullable=False, default=date.today)
+    last_seen = Column(Date, nullable=False, default=date.today)
+    sessions = Column(Integer)
+    catalogued = Column(Integer, nullable=False, default=0)  # 0=pending, 1=done, 2=error
+    fpo_count = Column(Integer, nullable=False, default=0)
+    product_card_count = Column(Integer, nullable=False, default=0)
+    has_promotions = Column(Boolean, nullable=False, default=False)
+    # Airtable sync fields
+    airtable_id = Column(String(255), nullable=True)
+    channel = Column(String(255), nullable=True)
+    team = Column(String(255), nullable=True)
+    brand = Column(String(255), nullable=True)
+    page_status = Column(String(50), nullable=True)
+
+
+class ContentPageExtract(Base):
+    """Raw LLM extraction output for content catalogue pages."""
+
+    __tablename__ = "content_page_extracts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    page_id = Column(String(64), nullable=False, index=True)
+    url = Column(Text, nullable=False)
+    created_at = Column(String(32), nullable=False)
+    html_bytes = Column(Integer, nullable=False, default=0)
+    screenshot_bytes = Column(Integer, nullable=False, default=0)
+    data = Column(JSON, nullable=False, default=dict)
+
+
+class ContentListing(Base):
+    """One row per card (FPO or product card) per extraction run.
+
+    History is preserved — multiple rows per page_id over time, keyed by
+    extract_id so a given run's snapshot can be reconstructed in full.
+    """
+
+    __tablename__ = "content_listings"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    page_id = Column(String(64), nullable=False, index=True)
+    extract_id = Column(Integer, nullable=False, index=True)  # FK to content_page_extracts.id
+
+    # Card classification
+    # Values: fpo | product_card | llm_template_card | credit_card_fpo
+    card_type = Column(String(64), nullable=False)
+    # 0 = FPO, 1–N = non-monetised product cards (derived from DOM order)
+    position = Column(Integer, nullable=True)
+    is_monetised = Column(Boolean, nullable=False, default=False)
+
+    # Product identity
+    brand_name = Column(String(255), nullable=True, index=True)
+    product_name = Column(String(512), nullable=True)
+    superlative = Column(String(512), nullable=True)   # e.g. "BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS"
+    star_rating = Column(String(16), nullable=True)    # e.g. "4.7", stored as string to preserve source format
+    item_id = Column(String(64), nullable=True, index=True)
+
+    # CTA
+    has_cta = Column(Boolean, nullable=False, default=False)
+    cta_text = Column(String(255), nullable=True)      # e.g. "Learn More", "Apply Now"
+
+    # Image/logo link
+    image_link_url = Column(Text, nullable=True)
+    image_link_type = Column(String(16), nullable=True)      # internal | external | none
+    image_link_nofollow = Column(Boolean, nullable=True)
+
+    # CTA button link
+    button_link_url = Column(Text, nullable=True)
+    button_link_type = Column(String(16), nullable=True)     # internal | external | none
+    button_link_nofollow = Column(Boolean, nullable=True)
+
+    # Product name link (LLM template cards only)
+    name_link_url = Column(Text, nullable=True)
+    name_link_type = Column(String(16), nullable=True)       # internal | external | none
+    name_link_nofollow = Column(Boolean, nullable=True)
+
+    # Promotions / LTO
+    has_promotion = Column(Boolean, nullable=False, default=False)
+    is_lto = Column(Boolean, nullable=False, default=False)   # True only for explicit Limited Time Offers
+    promotion_text = Column(Text, nullable=True)
+
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

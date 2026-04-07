@@ -137,7 +137,11 @@ async def _fetch_html_scrapingbee(
                             resolved_url or url,
                             len(text),
                         )
-                    return origin_code or status, text, resolved_url
+                    # Use origin_code only for errors (4xx/5xx). ScrapingBee already
+                    # follows 3xx redirects and returns 200 with the final content,
+                    # so propagating origin_code=301 would incorrectly skip pages.
+                    effective_status = (origin_code if origin_code and origin_code >= 400 else status)
+                    return effective_status, text, resolved_url
         except httpx.ConnectTimeout:
             logger.error(
                 "SCRAPINGBEE CONNECTION TIMEOUT (all 3 retries exhausted) | url={} mode={}",

@@ -1,0 +1,505 @@
+from datetime import date
+from typing import Optional
+import csv
+import io
+
+from fastapi import APIRouter, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select, and_, or_
+import sqlalchemy as sa
+
+from app.models.db import get_session
+from app.models.tables import ContentPage, ContentPageExtract, ContentListing
+from app.utils.canonical import normalize_url, page_id_from_canonical
+
+router = APIRouter(prefix="/content-api")
+
+
+# ---------------------------------------------------------------------------
+# On-demand cataloguing
+# ---------------------------------------------------------------------------
+
+class ContentCatalogueRequest(BaseModel):
+    urls: list[str] = []
+    force: bool = False
+    airtable_id: Optional[str] = None
+    page_status: Optional[str] = None
+    vertical: Optional[str] = None
+    primary_category: Optional[str] = None
+    channel: Optional[str] = None
+    team: Optional[str] = None
+    brand: Optional[str] = None
+
+
+@router.post("/catalogue/on-demand")
+async def catalogue_on_demand(body: ContentCatalogueRequest):
+    """
+    Trigger content catalogue extraction for the given URLs.
+
+    Processes each URL through the full pipeline: fetch HTML, screenshot,
+    LLM extraction, save to content_pages / content_page_extracts / content_listings.
+
+    - force=true re-catalogues even if the URL already exists.
+    - Metadata fields (airtable_id, vertical, etc.) are written to content_pages
+      without a live Airtable lookup.
+    """
+    from app.ai.process_content import process_content_url
+
+    urls = [u.strip() for u in (body.urls or []) if isinstance(u, str) and u.strip()]
+    if not urls:
+        return {"error": "Provide at least one URL", "results": []}
+
+    metadata = {
+        k: v for k, v in {
+            "airtable_id": body.airtable_id,
+            "page_status": body.page_status,
+            "vertical": body.vertical,
+            "primary_category": body.primary_category,
+            "channel": body.channel,
+            "team": body.team,
+            "brand": body.brand,
+        }.items() if v is not None
+    }
+
+    results = []
+    for u in urls:
+        try:
+            res = await process_content_url(u, skip_if_exists=not body.force, **metadata)
+            results.append({"url": u, "ok": True, "result": res})
+        except Exception as e:
+            results.append({"url": u, "ok": False, "error": str(e)})
+
+    return {
+        "total": len(results),
+        "success": sum(1 for r in results if r["ok"]),
+        "failed": sum(1 for r in results if not r["ok"]),
+        "results": results,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+
+@router.get("/healthz")
+def health():
+    return {"status": "ok"}
+
+
+@router.get("/pages")
+def get_pages(
+    search: Optional[str] = Query(None, description="Filter by URL substring"),
+    brand_name: Optional[str] = Query(None, description="Filter pages where any listing matches this brand (partial match)"),
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    card_type: Optional[str] = Query(None, description="fpo | product_card | llm_template_card | credit_card_fpo"),
+    has_promotions: Optional[bool] = Query(None),
+    is_monetised: Optional[bool] = Query(None, description="Filter pages that have at least one monetised (FPO) card"),
+    catalogued: Optional[int] = Query(None, description="0=pending, 1=done, 2=error"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """
+    List content pages with optional filters.
+
+    When `brand_name` is provided, only pages where at least one listing matches
+    that brand are returned. The response includes matched listing summaries so
+    the frontend can show which cards on each page matched.
+    """
+    with get_session() as session:
+        # Subquery: latest row id per page_id (prevents duplicates from re-runs)
+        latest_sq = (
+            select(func.max(ContentPage.id).label("max_id"))
+            .group_by(ContentPage.page_id)
+            .subquery()
+        )
+
+        base = select(ContentPage).where(ContentPage.id.in_(select(latest_sq.c.max_id)))
+
+        if search:
+            base = base.where(ContentPage.url.ilike(f"%{search}%"))
+        if vertical:
+            base = base.where(ContentPage.vertical == vertical)
+        if primary_category:
+            base = base.where(ContentPage.primary_category == primary_category)
+        if has_promotions is not None:
+            base = base.where(ContentPage.has_promotions == has_promotions)
+        if catalogued is not None:
+            base = base.where(ContentPage.catalogued == catalogued)
+
+        # Filters that require joining content_listings
+        needs_listing_join = brand_name or card_type or is_monetised is not None
+        if needs_listing_join:
+            base = base.join(
+                ContentListing,
+                ContentListing.page_id == ContentPage.page_id,
+            )
+            if brand_name:
+                base = base.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+            if card_type:
+                base = base.where(ContentListing.card_type == card_type)
+            if is_monetised is not None:
+                base = base.where(ContentListing.is_monetised == is_monetised)
+
+        # Total count
+        count_q = select(func.count()).select_from(base.subquery())
+        total = session.execute(count_q).scalar() or 0
+
+        # Paginated results
+        pages = (
+            session.execute(
+                base.order_by(ContentPage.last_seen.desc(), ContentPage.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+            .scalars()
+            .all()
+        )
+
+        # For each page, fetch the latest extract's listings (for display)
+        page_ids = [p.page_id for p in pages]
+        listings_by_page: dict[str, list] = {pid: [] for pid in page_ids}
+
+        if page_ids:
+            # Get the latest extract_id per page
+            latest_extract_sq = (
+                select(
+                    ContentListing.page_id,
+                    func.max(ContentListing.extract_id).label("latest_extract_id"),
+                )
+                .where(ContentListing.page_id.in_(page_ids))
+                .group_by(ContentListing.page_id)
+                .subquery()
+            )
+            listings_rows = session.execute(
+                select(ContentListing).join(
+                    latest_extract_sq,
+                    and_(
+                        ContentListing.page_id == latest_extract_sq.c.page_id,
+                        ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+                    ),
+                ).order_by(ContentListing.page_id, ContentListing.position)
+            ).scalars().all()
+
+            for listing in listings_rows:
+                listings_by_page[listing.page_id].append(_listing_summary(listing))
+
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "pages": [_page_row(p, listings_by_page.get(p.page_id, [])) for p in pages],
+        }
+
+
+@router.get("/pages/export.csv")
+def export_pages(
+    search: Optional[str] = Query(None),
+    brand_name: Optional[str] = Query(None),
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    card_type: Optional[str] = Query(None),
+    has_promotions: Optional[bool] = Query(None),
+    is_monetised: Optional[bool] = Query(None),
+    catalogued: Optional[int] = Query(None),
+):
+    """Export filtered content pages + their latest listings as CSV."""
+    with get_session() as session:
+        base = select(ContentPage).distinct()
+
+        if search:
+            base = base.where(ContentPage.url.ilike(f"%{search}%"))
+        if vertical:
+            base = base.where(ContentPage.vertical == vertical)
+        if primary_category:
+            base = base.where(ContentPage.primary_category == primary_category)
+        if has_promotions is not None:
+            base = base.where(ContentPage.has_promotions == has_promotions)
+        if catalogued is not None:
+            base = base.where(ContentPage.catalogued == catalogued)
+
+        if brand_name or card_type or is_monetised is not None:
+            base = base.join(ContentListing, ContentListing.page_id == ContentPage.page_id)
+            if brand_name:
+                base = base.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+            if card_type:
+                base = base.where(ContentListing.card_type == card_type)
+            if is_monetised is not None:
+                base = base.where(ContentListing.is_monetised == is_monetised)
+
+        pages = session.execute(base.order_by(ContentPage.last_seen.desc())).scalars().all()
+
+        # Fetch latest listings for all pages
+        page_ids = [p.page_id for p in pages]
+        listings_by_page: dict[str, list] = {pid: [] for pid in page_ids}
+        if page_ids:
+            latest_extract_sq = (
+                select(
+                    ContentListing.page_id,
+                    func.max(ContentListing.extract_id).label("latest_extract_id"),
+                )
+                .where(ContentListing.page_id.in_(page_ids))
+                .group_by(ContentListing.page_id)
+                .subquery()
+            )
+            listings_rows = session.execute(
+                select(ContentListing).join(
+                    latest_extract_sq,
+                    and_(
+                        ContentListing.page_id == latest_extract_sq.c.page_id,
+                        ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+                    ),
+                ).order_by(ContentListing.page_id, ContentListing.position)
+            ).scalars().all()
+            for listing in listings_rows:
+                listings_by_page[listing.page_id].append(listing)
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([
+            "page_id", "url", "vertical", "primary_category",
+            "fpo_count", "product_card_count", "has_promotions",
+            "sessions", "last_seen", "catalogued",
+            # Listing columns (one row per listing)
+            "listing_position", "card_type", "is_monetised",
+            "brand_name", "product_name", "superlative", "star_rating",
+            "cta_text",
+            "image_link_url", "image_link_type", "image_link_nofollow",
+            "button_link_url", "button_link_type", "button_link_nofollow",
+            "name_link_url", "name_link_type", "name_link_nofollow",
+            "has_promotion", "promotion_text",
+        ])
+
+        for page in pages:
+            listings = listings_by_page.get(page.page_id, [])
+            if listings:
+                for listing in listings:
+                    writer.writerow([
+                        page.page_id, page.url, page.vertical, page.primary_category,
+                        page.fpo_count, page.product_card_count, page.has_promotions,
+                        page.sessions, page.last_seen, page.catalogued,
+                        listing.position, listing.card_type, listing.is_monetised,
+                        listing.brand_name, listing.product_name, listing.superlative, listing.star_rating,
+                        listing.cta_text,
+                        listing.image_link_url, listing.image_link_type, listing.image_link_nofollow,
+                        listing.button_link_url, listing.button_link_type, listing.button_link_nofollow,
+                        listing.name_link_url, listing.name_link_type, listing.name_link_nofollow,
+                        listing.has_promotion, listing.promotion_text,
+                    ])
+            else:
+                # Page with no listings yet
+                writer.writerow([
+                    page.page_id, page.url, page.vertical, page.primary_category,
+                    page.fpo_count, page.product_card_count, page.has_promotions,
+                    page.sessions, page.last_seen, page.catalogued,
+                    *[""] * 20,
+                ])
+
+        output.seek(0)
+        filename = f"content_catalogue_{date.today().isoformat()}.csv"
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+
+
+@router.get("/pages/{page_id}")
+def get_page(page_id: str):
+    """Get a single content page with its full listing history."""
+    with get_session() as session:
+        page = session.execute(
+            select(ContentPage)
+            .where(ContentPage.page_id == page_id)
+            .order_by(ContentPage.last_seen.desc())
+            .limit(1)
+        ).scalars().first()
+
+        if not page:
+            return {"error": "Page not found"}
+
+        # All extracts for this page (newest first)
+        extracts = session.execute(
+            select(ContentPageExtract)
+            .where(ContentPageExtract.page_id == page_id)
+            .order_by(ContentPageExtract.id.desc())
+        ).scalars().all()
+
+        extract_ids = [e.id for e in extracts]
+
+        # All listings across all extracts, grouped by extract_id
+        all_listings = session.execute(
+            select(ContentListing)
+            .where(ContentListing.extract_id.in_(extract_ids))
+            .order_by(ContentListing.extract_id.desc(), ContentListing.position)
+        ).scalars().all() if extract_ids else []
+
+        listings_by_extract: dict[int, list] = {}
+        for listing in all_listings:
+            listings_by_extract.setdefault(listing.extract_id, []).append(_listing_detail(listing))
+
+        return {
+            "page": _page_row(page, listings_by_extract.get(extract_ids[0], []) if extract_ids else []),
+            "extracts": [
+                {
+                    "id": e.id,
+                    "created_at": e.created_at,
+                    "html_bytes": e.html_bytes,
+                    "screenshot_bytes": e.screenshot_bytes,
+                    "listings": listings_by_extract.get(e.id, []),
+                }
+                for e in extracts
+            ],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Listings — cross-page search
+# ---------------------------------------------------------------------------
+
+@router.get("/listings")
+def get_listings(
+    brand_name: Optional[str] = Query(None, description="Partial brand name match"),
+    product_name: Optional[str] = Query(None, description="Partial product name match"),
+    card_type: Optional[str] = Query(None),
+    is_monetised: Optional[bool] = Query(None),
+    has_promotion: Optional[bool] = Query(None),
+    nofollow_missing: Optional[bool] = Query(None, description="True = show listings where an external link is missing nofollow"),
+    vertical: Optional[str] = Query(None, description="Filter by page vertical"),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    """
+    Cross-page listing search.
+
+    The primary use case is brand_name search: find every page and card position
+    where a given brand appears.
+    """
+    with get_session() as session:
+        q = (
+            select(ContentListing, ContentPage.url, ContentPage.vertical, ContentPage.primary_category)
+            .join(ContentPage, ContentPage.page_id == ContentListing.page_id)
+        )
+
+        if brand_name:
+            q = q.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+        if product_name:
+            q = q.where(ContentListing.product_name.ilike(f"%{product_name}%"))
+        if card_type:
+            q = q.where(ContentListing.card_type == card_type)
+        if is_monetised is not None:
+            q = q.where(ContentListing.is_monetised == is_monetised)
+        if has_promotion is not None:
+            q = q.where(ContentListing.has_promotion == has_promotion)
+        if vertical:
+            q = q.where(ContentPage.vertical == vertical)
+
+        # Compliance check: external links without nofollow
+        if nofollow_missing:
+            q = q.where(
+                or_(
+                    and_(ContentListing.image_link_type == "external", ContentListing.image_link_nofollow == False),
+                    and_(ContentListing.button_link_type == "external", ContentListing.button_link_nofollow == False),
+                    and_(ContentListing.name_link_type == "external", ContentListing.name_link_nofollow == False),
+                )
+            )
+
+        total = session.execute(select(func.count()).select_from(q.subquery())).scalar() or 0
+
+        rows = session.execute(
+            q.order_by(ContentListing.created_at.desc(), ContentListing.page_id, ContentListing.position)
+            .limit(limit)
+            .offset(offset)
+        ).all()
+
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "listings": [
+                {
+                    **_listing_detail(row[0]),
+                    "url": row[1],
+                    "vertical": row[2],
+                    "primary_category": row[3],
+                }
+                for row in rows
+            ],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Serialisation helpers
+# ---------------------------------------------------------------------------
+
+def _page_row(page: ContentPage, listings: list) -> dict:
+    return {
+        "page_id": page.page_id,
+        "url": page.url,
+        "canonical_url": page.canonical_url,
+        "status_code": page.status_code,
+        "vertical": page.vertical,
+        "primary_category": page.primary_category,
+        "first_seen": page.first_seen.isoformat() if page.first_seen else None,
+        "last_seen": page.last_seen.isoformat() if page.last_seen else None,
+        "sessions": page.sessions,
+        "catalogued": page.catalogued,
+        "fpo_count": page.fpo_count,
+        "product_card_count": page.product_card_count,
+        "has_promotions": page.has_promotions,
+        "airtable_id": page.airtable_id,
+        "channel": page.channel,
+        "team": page.team,
+        "brand": page.brand,
+        "page_status": page.page_status,
+        "listings": listings,
+    }
+
+
+def _listing_summary(listing: ContentListing) -> dict:
+    """Listing shape returned in the pages list — includes links for modal display."""
+    return {
+        "id": listing.id,
+        "card_type": listing.card_type,
+        "position": listing.position,
+        "is_monetised": listing.is_monetised,
+        "brand_name": listing.brand_name,
+        "product_name": listing.product_name,
+        "superlative": listing.superlative,
+        "star_rating": listing.star_rating,
+        "item_id": listing.item_id,
+        "has_cta": listing.has_cta,
+        "cta_text": listing.cta_text,
+        "image_link_url": listing.image_link_url,
+        "image_link_type": listing.image_link_type,
+        "image_link_nofollow": listing.image_link_nofollow,
+        "button_link_url": listing.button_link_url,
+        "button_link_type": listing.button_link_type,
+        "button_link_nofollow": listing.button_link_nofollow,
+        "name_link_url": listing.name_link_url,
+        "name_link_type": listing.name_link_type,
+        "name_link_nofollow": listing.name_link_nofollow,
+        "has_promotion": listing.has_promotion,
+        "is_lto": listing.is_lto,
+        "promotion_text": listing.promotion_text,
+    }
+
+
+def _listing_detail(listing: ContentListing) -> dict:
+    """Full listing shape including all link fields."""
+    return {
+        **_listing_summary(listing),
+        "extract_id": listing.extract_id,
+        "item_id": listing.item_id,
+        "image_link_url": listing.image_link_url,
+        "image_link_type": listing.image_link_type,
+        "image_link_nofollow": listing.image_link_nofollow,
+        "button_link_url": listing.button_link_url,
+        "button_link_type": listing.button_link_type,
+        "button_link_nofollow": listing.button_link_nofollow,
+        "name_link_url": listing.name_link_url,
+        "name_link_type": listing.name_link_type,
+        "name_link_nofollow": listing.name_link_nofollow,
+        "created_at": listing.created_at.isoformat() if listing.created_at else None,
+    }
