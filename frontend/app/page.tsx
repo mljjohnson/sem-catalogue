@@ -1,23 +1,22 @@
 import Link from "next/link";
-import { Button, Space, Typography } from "antd";
 
 export default function RootPage() {
   return (
     <div style={{ padding: "64px 24px", maxWidth: 1000, margin: "0 auto", textAlign: "center" }}>
-      <Typography.Title level={2} style={{ marginBottom: 8 }}>
-        Catalogue
-      </Typography.Title>
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 24 }}>
-        Choose a dashboard.
-      </Typography.Paragraph>
-      <Space size={12}>
+      <h1 style={{ marginBottom: 8, fontSize: 32, fontWeight: 700 }}>Catalogue</h1>
+      <p style={{ marginBottom: 24, color: "#6b7280" }}>Choose a dashboard.</p>
+      <div style={{ display: "inline-flex", gap: 12 }}>
         <Link href="/sem">
-          <Button type="primary">SEM Catalogue</Button>
+          <span style={{ background: "#ff512f", color: "white", borderRadius: 6, padding: "8px 14px", display: "inline-block" }}>
+            SEM Catalogue
+          </span>
         </Link>
         <Link href="/content">
-          <Button>Content Catalogue</Button>
+          <span style={{ border: "1px solid #d1d5db", borderRadius: 6, padding: "8px 14px", display: "inline-block" }}>
+            Content Catalogue
+          </span>
         </Link>
-      </Space>
+      </div>
     </div>
   );
 }
