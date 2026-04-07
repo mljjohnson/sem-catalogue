@@ -122,13 +122,6 @@ export default function ContentPageDetail() {
                     render: (v: number | null, r: ListingDetail) =>
                       r.card_type === "fpo" || r.card_type === "credit_card_fpo" ? "FPO" : v != null ? `P${v}` : "—",
                   },
-                  {
-                    title: "Type",
-                    dataIndex: "card_type",
-                    key: "card_type",
-                    width: 140,
-                    render: (v: string) => <Tag>{v}</Tag>,
-                  },
                   { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140, render: (v: string | null) => v || "—" },
                   { title: "Product", dataIndex: "product_name", key: "product_name", width: 220, render: (v: string | null, r: ListingDetail) => (
                     <Space direction="vertical" size={0}>
@@ -137,12 +130,41 @@ export default function ContentPageDetail() {
                     </Space>
                   )},
                   {
+                    title: "Superlative",
+                    dataIndex: "superlative",
+                    key: "superlative",
+                    width: 220,
+                    render: (v: string | null) => v || "—",
+                  },
+                  {
+                    title: "Rating",
+                    dataIndex: "star_rating",
+                    key: "star_rating",
+                    width: 90,
+                    align: "center",
+                    render: (v: string | null) => (v ? `⭐ ${v}` : "—"),
+                  },
+                  {
                     title: "CTA",
                     dataIndex: "cta_text",
                     key: "cta_text",
                     width: 120,
                     render: (v: string | null, r: ListingDetail) =>
                       r.has_cta ? (v || "—") : <Typography.Text type="secondary">No CTA</Typography.Text>,
+                  },
+                  {
+                    title: "Image link",
+                    dataIndex: "image_link_url",
+                    key: "image_link_url",
+                    width: 280,
+                    render: (v: string | null) =>
+                      v ? (
+                        <a href={v} target="_blank" rel="noreferrer">
+                          Open image link
+                        </a>
+                      ) : (
+                        "—"
+                      ),
                   },
                   {
                     title: "Button Link",
