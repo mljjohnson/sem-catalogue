@@ -10,7 +10,10 @@ function deriveContentApiBase(): string {
   const semBase = process.env.NEXT_PUBLIC_API_URL;
   if (semBase) {
     if (semBase.includes("/sem-api")) {
-      return semBase.replace(/\/sem-api\/?$/, "/content-api");
+      // TEMP COMPAT: route content through /sem-api until edge/proxy exposes /content-api.
+      // Expected path becomes /sem-api/content-api/*.
+      // TODO: Switch back to /content-api once staging/prod routing is updated.
+      return semBase.replace(/\/sem-api\/?$/, "/sem-api/content-api");
     }
     return `${semBase.replace(/\/$/, "")}/content-api`;
   }
