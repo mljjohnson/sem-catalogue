@@ -128,6 +128,9 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router, prefix="/sem-api")
     app.include_router(content_router)
+    # TEMP COMPAT: expose content routes under /sem-api/content-api/* as well.
+    # TODO: Remove this alias once staging/proxy supports direct /content-api/* routing.
+    app.include_router(content_router, prefix="/sem-api")
     
     # Check and create tables on startup
     @app.on_event("startup")
