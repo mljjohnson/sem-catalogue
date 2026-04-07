@@ -74,6 +74,9 @@ def build_content_schema() -> Dict[str, Any]:
                         "superlative": {"type": "string"},
                         # Numeric string, e.g. "4.7". Empty string when absent.
                         "star_rating": {"type": "string"},
+                        # Stable product identifier from card markup when present
+                        # (e.g. data-ecom-product, data-product-id, item id fields).
+                        "item_id": {"type": "string"},
 
                         # ── CTA ───────────────────────────────────────────────
                         "has_cta": {"type": "boolean"},
@@ -93,7 +96,7 @@ def build_content_schema() -> Dict[str, Any]:
                     },
                     "required": [
                         "card_type", "position", "is_monetised",
-                        "brand_name", "product_name", "superlative", "star_rating",
+                        "brand_name", "product_name", "superlative", "star_rating", "item_id",
                         "has_cta", "cta_text",
                         "image_link", "button_link", "name_link",
                         "has_promotion", "promotion_text",
@@ -138,6 +141,12 @@ def build_content_prompt(url: str) -> str:
         "  Full product name as shown on the card (may include brand, e.g.\n"
         "  'American Express® High Yield Savings Account'). Do not strip brand.\n"
         "  If no distinct product name exists, set equal to brand_name.\n"
+        "\n"
+        "## item_id\n"
+        "  Extract a stable product identifier for each card when present in HTML attributes or embedded JSON.\n"
+        "  Common locations include data-ecom-product, data-product-id, data-item-id, product/item id fields\n"
+        "  in inline JSON, or card dataset attributes. Copy EXACTLY as shown (string), no transformations.\n"
+        "  If no reliable id is visible for a card, set item_id=''. Never invent or derive one.\n"
         "\n"
         "## superlative\n"
         "  The badge/pill text on the card, e.g. 'BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS',\n"
@@ -228,6 +237,15 @@ def _build_hints(raw_html: str) -> str:
         txt = el.get_text(" ", strip=True)
         if txt:
             hints.append(f"rating_candidate: {txt[:60]}")
+
+    # Item/product id candidates from common card attributes
+    id_attrs = ["data-ecom-product", "data-product-id", "data-item-id", "data-productid", "data-itemid"]
+    for attr in id_attrs:
+        for el in soup.select(f"[{attr}]")[:50]:
+            val = (el.get(attr) or "").strip()
+            if val:
+                txt = el.get_text(" ", strip=True)[:60]
+                hints.append(f"item_id_candidate: attr={attr} value={val[:120]} text={txt}")
 
     # External links (affiliate)
     for a in soup.find_all("a", href=True)[:100]:

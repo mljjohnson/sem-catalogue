@@ -10,6 +10,7 @@ import {
   CopyOutlined, ExportOutlined, SearchOutlined, LinkOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
+import Link from "next/link";
 import { useQuery, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fetchContentPages, buildContentExportCsvUrl } from "../../src/lib/api_content";
 import type { ContentPage, ListingSummary, ContentFilters } from "../../src/types_content";
@@ -318,17 +319,9 @@ function ContentDashboard() {
       width: 80,
       align: "center",
       render: (_: unknown, r: ContentPage) => (
-        <Button
-          size="small" type="primary" ghost shape="round"
-          onClick={() =>
-            openModal({
-              title: r.url.replace(/^https?:\/\/(www\.)?/, ""),
-              listings: r.listings,
-            })
-          }
-        >
-          View
-        </Button>
+        <Link href={`/content/${encodeURIComponent(r.page_id)}`} target="_blank">
+          <Button size="small" type="primary" ghost shape="round">View</Button>
+        </Link>
       ),
     },
   ];

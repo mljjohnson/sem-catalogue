@@ -1,8 +1,25 @@
 import axios from "axios";
 import type { ContentFilters, ContentPagesResponse } from "../types_content";
 
-export const CONTENT_API_BASE =
-  process.env.NEXT_PUBLIC_CONTENT_API_URL || "http://localhost:8000/content-api";
+function deriveContentApiBase(): string {
+  // 1) Explicit content API URL wins
+  const explicitContentBase = process.env.NEXT_PUBLIC_CONTENT_API_URL;
+  if (explicitContentBase) return explicitContentBase;
+
+  // 2) Follow SEM app base when available
+  const semBase = process.env.NEXT_PUBLIC_API_URL;
+  if (semBase) {
+    if (semBase.includes("/sem-api")) {
+      return semBase.replace(/\/sem-api\/?$/, "/content-api");
+    }
+    return `${semBase.replace(/\/$/, "")}/content-api`;
+  }
+
+  // 3) Local default
+  return "http://localhost:8081/content-api";
+}
+
+export const CONTENT_API_BASE = deriveContentApiBase();
 
 function buildQuery(params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
