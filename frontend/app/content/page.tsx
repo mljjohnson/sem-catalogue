@@ -280,13 +280,18 @@ function ContentDashboard() {
       align: "center",
       render: (v: number, r: ContentPage) => {
         if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
-        const products = r.listings.filter(
-          (l) => l.card_type === "product_card" || l.card_type === "llm_template_card"
-        );
+        const productNames = [
+          ...new Set(
+            r.listings
+              .filter((l) => l.card_type === "product_card" || l.card_type === "llm_template_card")
+              .map((l) => l.product_name)
+              .filter(Boolean)
+          ),
+        ] as string[];
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Product Listings", listings: products })}
+            onClick={() => openModal({ title: "Products", items: productNames })}
           >
             {v}
           </Button>
