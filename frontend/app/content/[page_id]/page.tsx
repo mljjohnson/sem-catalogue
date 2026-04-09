@@ -49,6 +49,8 @@ export default function ContentPageDetail() {
   const page = data?.page;
   const latestExtract = data?.extracts?.[0];
   const listings = latestExtract?.listings || page?.listings || [];
+  const mainListings = listings.filter((l) => l.card_type !== "carousel_card");
+  const carouselListings = listings.filter((l) => l.card_type === "carousel_card");
   const otherPromos = listings
     .filter((l) => l.has_promotion && !!l.promotion_text)
     .map((l, idx) => ({
@@ -104,10 +106,10 @@ export default function ContentPageDetail() {
         </Card>
       ) : (
         <>
-          <Card className="elevate fade-in" title={`Listings (${listings.length})`} style={{ marginBottom: 16 }}>
+          <Card className="elevate fade-in" title={`Listings (${mainListings.length})`} style={{ marginBottom: 16 }}>
             <Table<ListingDetail>
               rowKey={(r) => `${r.id}-${r.extract_id}`}
-                dataSource={listings}
+                dataSource={mainListings}
                 pagination={false}
                 size="small"
                 tableLayout="fixed"
@@ -122,11 +124,26 @@ export default function ContentPageDetail() {
                     render: (v: number | null, r: ListingDetail) =>
                       r.card_type === "fpo" || r.card_type === "credit_card_fpo" ? "FPO" : v != null ? `P${v}` : "—",
                   },
+                  {
+                    title: "Type",
+                    dataIndex: "card_type",
+                    key: "card_type",
+                    width: 130,
+                    render: (v: ListingDetail["card_type"]) => {
+                      if (v === "fpo" || v === "credit_card_fpo") return <Tag color="purple">FPO</Tag>;
+                      if (v === "llm_template_card") return <Tag color="cyan">LLM Template</Tag>;
+                      return <Tag color="blue">Product Card</Tag>;
+                    },
+                  },
                   { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140, render: (v: string | null) => v || "—" },
                   { title: "Product", dataIndex: "product_name", key: "product_name", width: 220, render: (v: string | null, r: ListingDetail) => (
                     <Space direction="vertical" size={0}>
                       <span>{v || "—"}</span>
-                      {r.item_id && <Typography.Text code copyable style={{ fontSize: 12 }}>{r.item_id}</Typography.Text>}
+                      {r.item_id && (
+                        <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>
+                          Product ID: {r.item_id}
+                        </Typography.Text>
+                      )}
                     </Space>
                   )},
                   {
@@ -183,6 +200,69 @@ export default function ContentPageDetail() {
                   },
                 ]}
               />
+          </Card>
+
+          <Card className="elevate fade-in" title={`Carousel listings (${carouselListings.length})`} style={{ marginBottom: 16 }}>
+            <Table<ListingDetail>
+              rowKey={(r) => `carousel-${r.id}-${r.extract_id}`}
+              dataSource={carouselListings}
+              pagination={false}
+              size="small"
+              tableLayout="fixed"
+              scroll={{ x: true }}
+              columns={[
+                {
+                  title: "Carousel Pos",
+                  dataIndex: "position",
+                  key: "position",
+                  width: 110,
+                  align: "center",
+                  render: (v: number | null) => (v != null ? `C${v}` : "—"),
+                },
+                { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 160, render: (v: string | null) => v || "—" },
+                {
+                  title: "Product",
+                  dataIndex: "product_name",
+                  key: "product_name",
+                  width: 260,
+                  render: (v: string | null, r: ListingDetail) => (
+                    <Space direction="vertical" size={0}>
+                      <span>{v || "—"}</span>
+                      {r.item_id ? (
+                        <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>
+                          Product ID: {r.item_id}
+                        </Typography.Text>
+                      ) : (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          Product ID: —
+                        </Typography.Text>
+                      )}
+                    </Space>
+                  ),
+                },
+                {
+                  title: "Image link",
+                  dataIndex: "image_link_url",
+                  key: "image_link_url",
+                  width: 280,
+                  render: (v: string | null) =>
+                    v ? (
+                      <a href={v} target="_blank" rel="noreferrer">
+                        Open image link
+                      </a>
+                    ) : (
+                      "—"
+                    ),
+                },
+                {
+                  title: "Button Link",
+                  dataIndex: "button_link_url",
+                  key: "button_link_url",
+                  width: 300,
+                  render: (v: string | null) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>{v}</a> : "—"),
+                },
+              ]}
+            />
           </Card>
 
           <Card className="elevate fade-in" title={`Other promotions (${otherPromos.length})`} style={{ marginBottom: 16 }}>

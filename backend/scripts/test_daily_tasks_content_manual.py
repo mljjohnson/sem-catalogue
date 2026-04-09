@@ -16,6 +16,7 @@ Usage:
 
 import sys
 import asyncio
+import csv
 from pathlib import Path
 from typing import List
 
@@ -35,8 +36,34 @@ def print_section(title: str, char: str = "="):
     print(char * 80)
 
 
-def _collect_urls(urls_positional: List[str], urls_csv: str | None) -> List[str]:
+def _collect_urls(urls_positional: List[str], urls_csv: str | None, file_path: str | None) -> List[str]:
     urls: List[str] = []
+    if file_path:
+        fp = Path(file_path)
+        if not fp.exists():
+            raise FileNotFoundError(f"URL file not found: {file_path}")
+        if fp.suffix.lower() == ".csv":
+            with fp.open("r", encoding="utf-8", newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    if not row:
+                        continue
+                    raw = (
+                        row.get("URL")
+                        or row.get("url")
+                        or row.get("Url")
+                        or next(iter(row.values()), "")
+                    )
+                    u = (raw or "").strip()
+                    if u:
+                        urls.append(u)
+        else:
+            with fp.open("r", encoding="utf-8") as f:
+                for line in f:
+                    u = line.strip()
+                    if u:
+                        urls.append(u)
+
     if urls_csv:
         urls.extend([u.strip() for u in urls_csv.split(",") if u.strip()])
     if urls_positional:
@@ -52,9 +79,24 @@ def _collect_urls(urls_positional: List[str], urls_csv: str | None) -> List[str]
     return deduped
 
 
-async def _run_one(url: str, index: int, skip_if_exists: bool) -> dict:
+async def _run_one(
+    url: str,
+    index: int,
+    skip_if_exists: bool,
+    primary_model: str | None,
+    fallback_model: str | None,
+    fallback_on_context_error: bool,
+    timeout_seconds: int | None,
+) -> dict:
     print_section(f"PROCESSING URL {index}: {url}")
-    result = await process_content_url(url, skip_if_exists=skip_if_exists)
+    result = await process_content_url(
+        url,
+        skip_if_exists=skip_if_exists,
+        primary_model=primary_model,
+        fallback_model=fallback_model,
+        fallback_on_context_error=fallback_on_context_error,
+        extraction_timeout_seconds=timeout_seconds,
+    )
 
     status = result.get("status")
     page_id = result.get("page_id")
@@ -63,12 +105,16 @@ async def _run_one(url: str, index: int, skip_if_exists: bool) -> dict:
     fpo_count = int(result.get("fpo_count") or 0)
     product_count = int(result.get("product_card_count") or 0)
     has_promotions = bool(result.get("has_promotions"))
+    model_used = result.get("model_used")
+    extraction_source = result.get("extraction_source")
 
     print(f"\n  Status: {status}")
     print(f"  Page ID: {page_id}")
     print(f"  Skipped: {skipped}")
     print(f"  Cards: {cards} (FPO={fpo_count}, Product={product_count})")
     print(f"  Has Promotions: {has_promotions}")
+    if model_used:
+        print(f"  Model Used: {model_used} ({extraction_source})")
 
     if page_id:
         with get_session() as session:
@@ -117,14 +163,44 @@ async def main():
     )
     parser.add_argument("urls_positional", nargs="*", help="URLs to process (space-separated)")
     parser.add_argument("--urls", type=str, help="Comma-separated list of URLs")
+    parser.add_argument("--file", type=str, help="Path to CSV/TXT containing URLs")
     parser.add_argument(
         "--skip-if-exists",
         action="store_true",
         help="Skip URLs already catalogued in content_pages (default recatalogues/writes).",
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="Concurrent workers (default: 1)",
+    )
+    parser.add_argument(
+        "--primary-model",
+        type=str,
+        default=None,
+        help="Primary model for extraction (e.g. gpt-5-nano)",
+    )
+    parser.add_argument(
+        "--fallback-model",
+        type=str,
+        default=None,
+        help="Fallback model used on context/token/timeout errors (e.g. gpt-4.1)",
+    )
+    parser.add_argument(
+        "--fallback-on-context-error",
+        action="store_true",
+        help="Enable fallback when primary fails with context/token/timeout errors",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=None,
+        help="Per-URL extraction timeout in seconds",
+    )
     args = parser.parse_args()
 
-    urls = _collect_urls(args.urls_positional, args.urls)
+    urls = _collect_urls(args.urls_positional, args.urls, args.file)
     if not urls:
         parser.print_help()
         print("\nError: No URLs provided")
@@ -135,18 +211,60 @@ async def main():
     print("  Writes: content_pages, content_page_extracts, content_listings")
     print("  SEM tables are not used by this script.")
     print(f"  Mode: {'skip existing' if args.skip_if_exists else 'force process/write'}")
+    print(f"  Concurrency: {args.concurrency}")
+    if args.primary_model:
+        print(f"  Primary model: {args.primary_model}")
+    if args.fallback_model:
+        print(f"  Fallback model: {args.fallback_model}")
+    if args.timeout_seconds:
+        print(f"  Timeout per extraction: {args.timeout_seconds}s")
     print(f"\n  URLs to process ({len(urls)}):")
     for i, u in enumerate(urls, 1):
         print(f"    {i}. {u}")
 
     results: List[dict] = []
-    for i, url in enumerate(urls, 1):
-        try:
-            res = await _run_one(url, i, skip_if_exists=args.skip_if_exists)
-            results.append({"url": url, "ok": True, "result": res})
-        except Exception as e:
-            print(f"\n  ERROR: {e}")
-            results.append({"url": url, "ok": False, "error": str(e)})
+    fallback_flag = bool(args.fallback_on_context_error or args.fallback_model)
+    concurrency = max(1, int(args.concurrency))
+
+    if concurrency == 1:
+        for i, url in enumerate(urls, 1):
+            try:
+                res = await _run_one(
+                    url,
+                    i,
+                    skip_if_exists=args.skip_if_exists,
+                    primary_model=args.primary_model,
+                    fallback_model=args.fallback_model,
+                    fallback_on_context_error=fallback_flag,
+                    timeout_seconds=args.timeout_seconds,
+                )
+                results.append({"url": url, "ok": True, "result": res})
+            except Exception as e:
+                print(f"\n  ERROR: {e}")
+                results.append({"url": url, "ok": False, "error": str(e)})
+    else:
+        semaphore = asyncio.Semaphore(concurrency)
+        result_slots: list[dict | None] = [None] * len(urls)
+
+        async def run_indexed(i: int, url: str) -> None:
+            async with semaphore:
+                try:
+                    res = await _run_one(
+                        url,
+                        i + 1,
+                        skip_if_exists=args.skip_if_exists,
+                        primary_model=args.primary_model,
+                        fallback_model=args.fallback_model,
+                        fallback_on_context_error=fallback_flag,
+                        timeout_seconds=args.timeout_seconds,
+                    )
+                    result_slots[i] = {"url": url, "ok": True, "result": res}
+                except Exception as e:
+                    print(f"\n  ERROR: {e}")
+                    result_slots[i] = {"url": url, "ok": False, "error": str(e)}
+
+        await asyncio.gather(*(run_indexed(i, u) for i, u in enumerate(urls)))
+        results = [r for r in result_slots if r is not None]
 
     print_section("SUMMARY")
     success = sum(1 for r in results if r["ok"])
