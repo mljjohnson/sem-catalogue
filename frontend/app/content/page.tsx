@@ -29,6 +29,7 @@ const CARD_TYPE_LABELS: Record<string, { label: string; color: string }> = {
   credit_card_fpo:   { label: "CC FPO",       color: "magenta" },
   product_card:      { label: "Product Card", color: "blue" },
   llm_template_card: { label: "LLM Template", color: "cyan" },
+  carousel_card:     { label: "Carousel",     color: "geekblue" },
 };
 
 function CardTypeTag({ type }: { type: string }) {
@@ -168,6 +169,10 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   );
 }
 
+function isCarouselListing(listing: ListingSummary): boolean {
+  return listing.card_type === "carousel_card";
+}
+
 // ── Main dashboard ─────────────────────────────────────────────────────────────
 
 type ListModal = { open: boolean; title: string; items?: string[]; listings?: ListingSummary[] };
@@ -241,7 +246,9 @@ function ContentDashboard() {
       width: 80,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
-        const brands = [...new Set(r.listings.map((l) => l.brand_name).filter(Boolean))] as string[];
+        const brands = [...new Set(
+          r.listings.filter((l) => !isCarouselListing(l)).map((l) => l.brand_name).filter(Boolean)
+        )] as string[];
         if (!brands.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
@@ -260,13 +267,18 @@ function ContentDashboard() {
       align: "center",
       render: (v: number, r: ContentPage) => {
         if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
-        const fpos = r.listings.filter(
-          (l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo"
-        );
+        const fpoPartners = [
+          ...new Set(
+            r.listings
+              .filter((l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo")
+              .map((l) => l.brand_name)
+              .filter(Boolean)
+          ),
+        ] as string[];
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "FPO Listings", listings: fpos })}
+            onClick={() => openModal({ title: "FPO", items: fpoPartners })}
           >
             {v}
           </Button>
@@ -294,6 +306,25 @@ function ContentDashboard() {
             onClick={() => openModal({ title: "Products", items: productNames })}
           >
             {v}
+          </Button>
+        );
+      },
+    },
+    {
+      title: "Item IDs",
+      width: 90,
+      align: "center",
+      render: (_: unknown, r: ContentPage) => {
+        const itemIds = [...new Set(
+          r.listings.filter((l) => !isCarouselListing(l)).map((l) => l.item_id).filter(Boolean)
+        )] as string[];
+        if (!itemIds.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        return (
+          <Button
+            size="small" type="primary" ghost shape="round"
+            onClick={() => openModal({ title: "Item IDs", items: itemIds })}
+          >
+            {itemIds.length}
           </Button>
         );
       },

@@ -1,6 +1,6 @@
 export type ListingSummary = {
   id: number;
-  card_type: "fpo" | "product_card" | "llm_template_card" | "credit_card_fpo";
+  card_type: "fpo" | "product_card" | "llm_template_card" | "credit_card_fpo" | "carousel_card";
   position: number | null;
   is_monetised: boolean;
   brand_name: string | null;

@@ -9,6 +9,7 @@ Entry point: process_content_url(url)
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import date, datetime
 from typing import Any, Dict, Optional
@@ -20,7 +21,7 @@ from loguru import logger
 from app.ai.extract_content import extract_content_with_openai
 from app.crawler.run import extract_canonical
 from app.crawler.scrape import fetch_html, fetch_screenshot
-from app.models.db import get_session, engine
+from app.models.db import get_session
 from app.models.tables import ContentListing, ContentPage, ContentPageExtract
 from app.utils.canonical import normalize_url, page_id_from_canonical
 
@@ -188,6 +189,20 @@ def _find_existing(session, url: str) -> Optional[ContentPage]:
     ).scalars().first()
 
 
+def _is_context_or_token_error(err: Exception) -> bool:
+    msg = str(err or "").lower()
+    hints = (
+        "context_length_exceeded",
+        "maximum context length",
+        "max context length",
+        "too many tokens",
+        "token limit",
+        "input is too long",
+        "prompt is too long",
+    )
+    return any(h in msg for h in hints)
+
+
 # ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
@@ -195,6 +210,10 @@ def _find_existing(session, url: str) -> Optional[ContentPage]:
 async def process_content_url(
     url: str,
     skip_if_exists: bool = True,
+    primary_model: Optional[str] = None,
+    fallback_model: Optional[str] = None,
+    fallback_on_context_error: bool = False,
+    extraction_timeout_seconds: Optional[int] = None,
     # Optional Airtable metadata
     airtable_id: Optional[str] = None,
     channel: Optional[str] = None,
@@ -276,7 +295,41 @@ async def process_content_url(
     # ── LLM extraction ─────────────────────────────────────────────────────
     logger.info("[content] Sending to OpenAI")
     t0 = time.perf_counter()
-    data = await extract_content_with_openai(url, html or "", screenshot or None)
+    model_used = primary_model
+    extraction_source = "primary"
+
+    async def _extract_with_model(model_name: Optional[str]) -> Dict[str, Any]:
+        coro = extract_content_with_openai(
+            url,
+            html or "",
+            screenshot or None,
+            model_override=model_name,
+        )
+        if extraction_timeout_seconds and extraction_timeout_seconds > 0:
+            return await asyncio.wait_for(coro, timeout=extraction_timeout_seconds)
+        return await coro
+
+    try:
+        data = await _extract_with_model(primary_model)
+    except Exception as e:
+        can_fallback = (
+            fallback_on_context_error
+            and bool(fallback_model)
+            and (fallback_model != primary_model)
+            and (isinstance(e, asyncio.TimeoutError) or _is_context_or_token_error(e))
+        )
+        if not can_fallback:
+            raise
+        logger.warning(
+            "[content] Primary model failed for {} with {}. Retrying with fallback model={}",
+            url,
+            type(e).__name__,
+            fallback_model,
+        )
+        data = await _extract_with_model(fallback_model)
+        model_used = fallback_model
+        extraction_source = "fallback"
+
     logger.info("[content] OpenAI done in {:.2f}s", time.perf_counter() - t0)
 
     cards: list[dict] = data.get("cards", []) if isinstance(data, dict) else []
@@ -338,6 +391,8 @@ async def process_content_url(
         "url": url,
         "page_id": page_id,
         "status": html_status,
+        "model_used": model_used,
+        "extraction_source": extraction_source,
         "cards": len(cards),
         "fpo_count": fpo_count,
         "product_card_count": product_card_count,

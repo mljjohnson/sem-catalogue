@@ -6,6 +6,7 @@ Extracts structured card-level data from Forbes Advisor content pages:
   - Standard product cards           → card_type=product_card, position=1-N
   - LLM-template product cards       → card_type=llm_template_card, position=1-N
   - Credit card FPOs                 → card_type=credit_card_fpo, position=0
+  - Carousel cards                   → card_type=carousel_card, position=1-N (carousel-local)
 
 For each card the model extracts brand, superlative badge, star rating,
 all three link variants (image / button / name), link type
@@ -61,7 +62,7 @@ def build_content_schema() -> Dict[str, Any]:
                         # ── Classification ────────────────────────────────────
                         "card_type": {
                             "type": "string",
-                            "enum": ["fpo", "product_card", "llm_template_card", "credit_card_fpo"],
+                            "enum": ["fpo", "product_card", "llm_template_card", "credit_card_fpo", "carousel_card"],
                         },
                         # 0 = FPO; 1, 2, 3 … = non-monetised product cards in DOM order
                         "position": {"type": "integer"},
@@ -121,32 +122,45 @@ def build_content_prompt(url: str) -> str:
         "                     Even if it has an affiliate/external link, it is product_card if there is no 'FEATURED PARTNER OFFER' label.\n"
         "  - llm_template_card → LLM-template product card (different visual layout, brand name appears\n"
         "                       as a text link at the top rather than a logo block).\n"
+        "  - carousel_card  → A card rendered inside a carousel/swiper rail (e.g. classes/id contain 'swiper' or 'carousel').\n"
+        "                     Extract carousel cards separately from main ranked list cards.\n"
         "\n"
         "IMPORTANT: Having an affiliate link or an 'Apply Now' button does NOT make a card an FPO.\n"
         "Only cards with a visible 'FEATURED PARTNER OFFER' (or 'Featured Partner') label are fpo/credit_card_fpo.\n"
         "All other ranked cards — even those with affiliate links — are product_card or llm_template_card.\n"
+        "If the same product appears in both carousel and non-carousel sections, keep BOTH rows.\n"
+        "Never merge, deduplicate, or transfer fields between rows from different sections.\n"
         "\n"
         "## Position\n"
         "  - FPO cards (fpo / credit_card_fpo): always position=0.\n"
-        "  - Non-monetised cards (product_card / llm_template_card): number them 1, 2, 3 … in the\n"
-        "    order they appear in the DOM. Position is NOT in source code — derive it from visual/DOM order.\n"
+        "  - Main list cards (product_card / llm_template_card): number them 1, 2, 3 … in the main ranked list order.\n"
+        "  - Carousel cards: number 1, 2, 3 … globally across all carousel sections on the page,\n"
+        "    following left-to-right / top-to-bottom DOM order.\n"
+        "  - Do NOT reuse main-list positions for carousel cards.\n"
+        "  - Do NOT infer position from analytics attributes like itemCategory/quantity if visible card order disagrees.\n"
         "\n"
         "## brand_name\n"
-        "  The product/provider brand shown to users. Extract from:\n"
+        "  The product/provider brand shown to users. Extract from provider-facing card text/logo, not affiliate tracking labels.\n"
+        "  Extract from:\n"
         "    - Logo alt text or data-brand attribute\n"
         "    - Heading text immediately above or inside the card\n"
         "    - For llm_template_card: the text link at the top of the card\n"
+        "  Do NOT use journey/network labels as brand_name (examples to ignore: 'Compare Coverage - Travel Insurance Journey',\n"
+        "  generic widget labels, partnerNetwork telemetry labels).\n"
         "\n"
         "## product_name\n"
         "  Full product name as shown on the card (may include brand, e.g.\n"
         "  'American Express® High Yield Savings Account'). Do not strip brand.\n"
         "  If no distinct product name exists, set equal to brand_name.\n"
+        "  In many Forbes data-ecom-product payloads, itemName/title maps to product_name and itemBrand/data-brand maps to brand_name.\n"
         "\n"
         "## item_id\n"
         "  Extract a stable product identifier for each card when present in HTML attributes or embedded JSON.\n"
         "  Common locations include data-ecom-product, data-product-id, data-item-id, product/item id fields\n"
         "  in inline JSON, or card dataset attributes. Copy EXACTLY as shown (string), no transformations.\n"
         "  If no reliable id is visible for a card, set item_id=''. Never invent or derive one.\n"
+        "  CRITICAL: item_id is row-local. If a carousel row has no id, keep item_id='' even if the same product has an id elsewhere on page.\n"
+        "  Never copy item_id from a different card.\n"
         "\n"
         "## superlative\n"
         "  The badge/pill text on the card, e.g. 'BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS',\n"
@@ -171,6 +185,7 @@ def build_content_prompt(url: str) -> str:
         "    - url: the href attribute value (absolute URL). Use '' if no <a> wraps that element.\n"
         "      IMPORTANT: Never use an <img src> as a link URL. Only use href attributes from <a> tags.\n"
         "      IMPORTANT: When both href and data-url exist on the same element, always use href.\n"
+        "      IMPORTANT: data-* URL attributes are metadata; URL must come from clickable anchor href.\n"
         "    - link_type:\n"
         "        'internal' if the URL is on forbes.com/advisor, forbes.com/health,\n"
         "                   or forbes.com/home-improvement\n"
@@ -209,6 +224,8 @@ def build_content_prompt(url: str) -> str:
         "## Strictness\n"
         "  - Do not hallucinate URLs, ratings, or badge text.\n"
         "  - Use '' for missing strings and false for missing booleans.\n"
+        "  - Ignore telemetry-only/generic click widgets with no meaningful product card content (e.g., empty itemId + generic CTA-only row)\n"
+        "    unless they clearly render a visible product card for users.\n"
         "  - Extract primary_category and vertical from page metadata if visible\n"
         "    (dataLayer, pageLevelData, breadcrumbs, URL structure).\n"
         "  - cards may be empty [] if no recognisable product cards exist on the page.\n"
@@ -259,8 +276,12 @@ def _build_hints(raw_html: str) -> str:
 
 
 async def extract_content_with_openai(
-    url: str, html: str, screenshot_bytes: bytes | None = None
-) -> Dict[str, Any]:
+    url: str,
+    html: str,
+    screenshot_bytes: bytes | None = None,
+    include_meta: bool = False,
+    model_override: str | None = None,
+) -> Dict[str, Any] | tuple[Dict[str, Any], Dict[str, Any]]:
     if not settings.openai_api_key:
         raise RuntimeError("OPENAI_API_KEY not configured")
 
@@ -283,8 +304,9 @@ async def extract_content_with_openai(
             "detail": "high",
         })
 
+    model_name = model_override or settings.openai_model
     resp = await client.responses.create(
-        model=settings.openai_model,
+        model=model_name,
         input=[
             {"role": "system", "content": [{"type": "input_text", "text": system_msg}]},
             {"role": "user", "content": content_parts},
@@ -302,6 +324,18 @@ async def extract_content_with_openai(
         resp.output[0].content[0].text if getattr(resp, "output", None) else "{}"
     )
     try:
-        return json.loads(text)
+        data = json.loads(text)
     except Exception:
-        return {"raw": text}
+        data = {"raw": text}
+
+    if not include_meta:
+        return data
+
+    usage = getattr(resp, "usage", None)
+    usage_dump = usage.model_dump() if hasattr(usage, "model_dump") else (usage or {})
+    response_meta = {
+        "model": getattr(resp, "model", model_name),
+        "id": getattr(resp, "id", None),
+        "usage": usage_dump,
+    }
+    return data, response_meta
