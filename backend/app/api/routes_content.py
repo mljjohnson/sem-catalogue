@@ -62,12 +62,33 @@ def _latest_extract_has_promoted_listing_exists():
     return q.exists()
 
 
+def _latest_extract_has_lto_listing_exists():
+    """True if the latest extract for this page has at least one card with is_lto."""
+    latest_extract_sq = _latest_extract_sq()
+    q = (
+        select(sa.literal(1))
+        .select_from(ContentListing)
+        .join(
+            latest_extract_sq,
+            and_(
+                ContentListing.page_id == latest_extract_sq.c.page_id,
+                ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+            ),
+        )
+        .where(ContentListing.page_id == ContentPage.page_id)
+        .where(ContentListing.is_lto == True)  # noqa: E712
+    )
+    return q.exists()
+
+
 def _latest_listing_match_exists_condition(
     *,
     brand_name: Optional[str],
     card_type: Optional[str],
     is_monetised: Optional[bool],
+    item_id: Optional[str] = None,
     require_listing_has_promotion: bool = False,
+    require_listing_is_lto: bool = False,
 ):
     """
     Build an EXISTS condition that checks listing filters against the latest
@@ -75,6 +96,7 @@ def _latest_listing_match_exists_condition(
 
     When require_listing_has_promotion is True, only rows with has_promotion=True match
     (so brand + “Promos: Yes” means a matching brand card that actually has a promo).
+    When require_listing_is_lto is True, only rows with is_lto=True match.
     """
     latest_extract_sq = _latest_extract_sq()
 
@@ -93,12 +115,16 @@ def _latest_listing_match_exists_condition(
 
     if brand_name:
         listing_exists_q = listing_exists_q.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+    if item_id:
+        listing_exists_q = listing_exists_q.where(ContentListing.item_id.ilike(f"%{item_id}%"))
     if card_type:
         listing_exists_q = listing_exists_q.where(ContentListing.card_type == card_type)
     if is_monetised is not None:
         listing_exists_q = listing_exists_q.where(ContentListing.is_monetised == is_monetised)
     if require_listing_has_promotion:
         listing_exists_q = listing_exists_q.where(ContentListing.has_promotion == True)  # noqa: E712
+    if require_listing_is_lto:
+        listing_exists_q = listing_exists_q.where(ContentListing.is_lto == True)  # noqa: E712
 
     return listing_exists_q.exists()
 
@@ -210,7 +236,15 @@ def get_pages(
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
     card_type: Optional[str] = Query(None, description="fpo | product_card | credit_card_fpo | carousel_card"),
+    product_id: Optional[str] = Query(
+        None,
+        description="Filter pages where any listing (latest extract) has item_id containing this substring",
+    ),
     has_promotions: Optional[bool] = Query(None),
+    has_lto: Optional[bool] = Query(
+        None,
+        description="Filter by Limited Time Offer cards on latest extract: yes = at least one is_lto, no = none",
+    ),
     is_monetised: Optional[bool] = Query(None, description="Filter pages that have at least one monetised (FPO) card"),
     is_llm_template: Optional[bool] = Query(
         None,
@@ -228,6 +262,8 @@ def get_pages(
     the frontend can show which cards on each page matched.
     """
     with get_session() as session:
+        product_id_norm = (product_id or "").strip() or None
+
         # Subquery: latest row id per page_id (prevents duplicates from re-runs)
         latest_sq = (
             select(func.max(ContentPage.id).label("max_id"))
@@ -252,14 +288,18 @@ def get_pages(
         # Otherwise brand + "Promos: Yes" could return pages where another brand's card has the promo.
         if has_promotions is False:
             base = base.where(~_latest_extract_has_promoted_listing_exists())
+        if has_lto is False:
+            base = base.where(~_latest_extract_has_lto_listing_exists())
 
         # Listing filters should match only the latest extract per page and
         # must not duplicate pages in the result set.
         needs_listing_join = (
             bool(brand_name)
             or bool(card_type)
+            or bool(product_id_norm)
             or is_monetised is not None
             or has_promotions is True
+            or has_lto is True
         )
         if needs_listing_join:
             base = base.where(
@@ -267,7 +307,9 @@ def get_pages(
                     brand_name=brand_name,
                     card_type=card_type,
                     is_monetised=is_monetised,
+                    item_id=product_id_norm,
                     require_listing_has_promotion=(has_promotions is True),
+                    require_listing_is_lto=(has_lto is True),
                 )
             )
 
@@ -366,13 +408,17 @@ def export_pages(
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
     card_type: Optional[str] = Query(None),
+    product_id: Optional[str] = Query(None),
     has_promotions: Optional[bool] = Query(None),
+    has_lto: Optional[bool] = Query(None),
     is_monetised: Optional[bool] = Query(None),
     is_llm_template: Optional[bool] = Query(None),
     catalogued: Optional[int] = Query(None),
 ):
     """Export filtered content pages + their latest listings as CSV."""
     with get_session() as session:
+        product_id_norm = (product_id or "").strip() or None
+
         base = select(ContentPage).distinct()
 
         if search:
@@ -388,12 +434,16 @@ def export_pages(
 
         if has_promotions is False:
             base = base.where(~_latest_extract_has_promoted_listing_exists())
+        if has_lto is False:
+            base = base.where(~_latest_extract_has_lto_listing_exists())
 
         export_needs_listing = (
             bool(brand_name)
             or bool(card_type)
+            or bool(product_id_norm)
             or is_monetised is not None
             or has_promotions is True
+            or has_lto is True
         )
         if export_needs_listing:
             base = base.where(
@@ -401,7 +451,9 @@ def export_pages(
                     brand_name=brand_name,
                     card_type=card_type,
                     is_monetised=is_monetised,
+                    item_id=product_id_norm,
                     require_listing_has_promotion=(has_promotions is True),
+                    require_listing_is_lto=(has_lto is True),
                 )
             )
 
@@ -442,9 +494,9 @@ def export_pages(
             "listing_section", "carousel_rail_index", "listing_position", "card_type", "is_monetised",
             "brand_name", "product_name", "superlative", "star_rating",
             "cta_text",
-            "image_link_url", "image_link_type", "image_link_nofollow",
-            "button_link_url", "button_link_type", "button_link_nofollow",
-            "name_link_url", "name_link_type", "name_link_nofollow",
+            "image_link_url", "image_link_type", "image_link_nofollow", "image_link_follow",
+            "button_link_url", "button_link_type", "button_link_nofollow", "button_link_follow",
+            "name_link_url", "name_link_type", "name_link_nofollow", "name_link_follow",
             "has_promotion", "promotion_text",
         ])
 
@@ -463,9 +515,9 @@ def export_pages(
                         listing.position, listing.card_type, listing.is_monetised,
                         listing.brand_name, listing.product_name, listing.superlative, listing.star_rating,
                         listing.cta_text,
-                        listing.image_link_url, listing.image_link_type, listing.image_link_nofollow,
-                        listing.button_link_url, listing.button_link_type, listing.button_link_nofollow,
-                        listing.name_link_url, listing.name_link_type, listing.name_link_nofollow,
+                        listing.image_link_url, listing.image_link_type, listing.image_link_nofollow, listing.image_link_follow,
+                        listing.button_link_url, listing.button_link_type, listing.button_link_nofollow, listing.button_link_follow,
+                        listing.name_link_url, listing.name_link_type, listing.name_link_nofollow, listing.name_link_follow,
                         listing.has_promotion, listing.promotion_text,
                     ])
             else:
@@ -678,12 +730,15 @@ def _listing_summary(listing: ContentListing) -> dict:
         "image_link_url": listing.image_link_url,
         "image_link_type": listing.image_link_type,
         "image_link_nofollow": listing.image_link_nofollow,
+        "image_link_follow": listing.image_link_follow,
         "button_link_url": listing.button_link_url,
         "button_link_type": listing.button_link_type,
         "button_link_nofollow": listing.button_link_nofollow,
+        "button_link_follow": listing.button_link_follow,
         "name_link_url": listing.name_link_url,
         "name_link_type": listing.name_link_type,
         "name_link_nofollow": listing.name_link_nofollow,
+        "name_link_follow": listing.name_link_follow,
         "has_promotion": listing.has_promotion,
         "is_lto": listing.is_lto,
         "promotion_text": listing.promotion_text,
@@ -699,11 +754,14 @@ def _listing_detail(listing: ContentListing) -> dict:
         "image_link_url": listing.image_link_url,
         "image_link_type": listing.image_link_type,
         "image_link_nofollow": listing.image_link_nofollow,
+        "image_link_follow": listing.image_link_follow,
         "button_link_url": listing.button_link_url,
         "button_link_type": listing.button_link_type,
         "button_link_nofollow": listing.button_link_nofollow,
+        "button_link_follow": listing.button_link_follow,
         "name_link_url": listing.name_link_url,
         "name_link_type": listing.name_link_type,
         "name_link_nofollow": listing.name_link_nofollow,
+        "name_link_follow": listing.name_link_follow,
         "created_at": listing.created_at.isoformat() if listing.created_at else None,
     }

@@ -30,12 +30,15 @@ CARD_COLUMNS = [
     "image_link.url",
     "image_link.link_type",
     "image_link.nofollow",
+    "image_link.follow",
     "button_link.url",
     "button_link.link_type",
     "button_link.nofollow",
+    "button_link.follow",
     "name_link.url",
     "name_link.link_type",
     "name_link.nofollow",
+    "name_link.follow",
 ]
 
 TOP_LEVEL_COLUMNS = [

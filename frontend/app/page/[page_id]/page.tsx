@@ -99,12 +99,19 @@ export default function PageDetail() {
                 scroll={{ x: true }}
                 columns={[
                   { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140 },
-                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 200, render: (v: string, r: any) => (
-                    <Space direction="vertical" size={0}>
-                      <span>{v || r.product_offer_name}</span>
-                      {r.item_id && <Typography.Text code copyable style={{ fontSize: 12 }}>{r.item_id}</Typography.Text>}
-                    </Space>
-                  )},
+                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string, r: any) => v || r.product_offer_name || "—" },
+                  {
+                    title: "Product ID",
+                    dataIndex: "item_id",
+                    key: "item_id",
+                    width: 130,
+                    render: (v: string) =>
+                      v ? (
+                        <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+                      ) : (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+                      ),
+                  },
                   { title: "Description", dataIndex: "description", key: "description" },
                   { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <span />) },
                   { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
@@ -124,12 +131,19 @@ export default function PageDetail() {
               tableLayout="fixed"
               scroll={{ x: true }}
               columns={[
-                { title: "Description", dataIndex: "description", key: "description", render: (v: string, r: any) => (
-                  <Space direction="vertical" size={0}>
-                    {v ? <span>{v}</span> : null}
-                    {r.item_id && <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>Product ID: {r.item_id}</Typography.Text>}
-                  </Space>
-                )},
+                { title: "Description", dataIndex: "description", key: "description", render: (v: string) => (v ? <span>{v}</span> : <Typography.Text type="secondary">—</Typography.Text>) },
+                {
+                  title: "Product ID",
+                  dataIndex: "item_id",
+                  key: "item_id",
+                  width: 130,
+                  render: (v: string) =>
+                    v ? (
+                      <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+                    ) : (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+                    ),
+                },
                 { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <span />) },
                 { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
               ]}

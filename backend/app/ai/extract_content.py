@@ -9,7 +9,7 @@ Extracts structured card-level data from Forbes Advisor content pages:
 
 For each card the model extracts brand, superlative badge, star rating,
 all three link variants (image / button / name), link type
-(internal | external | none), nofollow flag, and any LTO/promotion.
+(internal | external | none), nofollow and follow flags, and any LTO/promotion.
 """
 
 from __future__ import annotations
@@ -41,8 +41,9 @@ def build_content_schema() -> Dict[str, Any]:
             "url": {"type": "string"},
             "link_type": {"type": "string", "enum": ["internal", "external", "none"]},
             "nofollow": {"type": "boolean"},
+            "follow": {"type": "boolean"},
         },
-        "required": ["url", "link_type", "nofollow"],
+        "required": ["url", "link_type", "nofollow", "follow"],
     }
 
     return {
@@ -237,6 +238,9 @@ def build_content_prompt(url: str) -> str:
         "        'none'     if url is '' (no link present)\n"
         "    - nofollow: true if the link element has rel='nofollow' (or rel contains 'nofollow');\n"
         "                false otherwise. ALL external links should have nofollow — flag any that don't.\n"
+        "    - follow: true if the same anchor has a non-empty href AND rel does NOT contain 'nofollow'\n"
+        "              (case-insensitive), including when rel is absent or empty. false when rel contains 'nofollow'.\n"
+        "              false when url is '' or link_type is 'none'. Must match: follow == (not nofollow) when url is non-empty.\n"
         "\n"
         "## has_cta / cta_text\n"
         "  has_cta=true if a CTA button is present on the card.\n"

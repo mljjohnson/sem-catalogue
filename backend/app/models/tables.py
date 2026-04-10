@@ -183,16 +183,20 @@ class ContentListing(Base):
     image_link_url = Column(Text, nullable=True)
     image_link_type = Column(String(16), nullable=True)      # internal | external | none
     image_link_nofollow = Column(Boolean, nullable=True)
+    # True when rel does not contain nofollow (same anchor as image_link_nofollow); false when none link
+    image_link_follow = Column(Boolean, nullable=True)
 
     # CTA button link
     button_link_url = Column(Text, nullable=True)
     button_link_type = Column(String(16), nullable=True)     # internal | external | none
     button_link_nofollow = Column(Boolean, nullable=True)
+    button_link_follow = Column(Boolean, nullable=True)
 
     # Product name link when present
     name_link_url = Column(Text, nullable=True)
     name_link_type = Column(String(16), nullable=True)       # internal | external | none
     name_link_nofollow = Column(Boolean, nullable=True)
+    name_link_follow = Column(Boolean, nullable=True)
 
     # Promotions / LTO
     has_promotion = Column(Boolean, nullable=False, default=False)

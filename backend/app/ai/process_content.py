@@ -13,6 +13,7 @@ import asyncio
 import re
 import time
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -26,6 +27,9 @@ from app.models.db import get_session
 from app.models.tables import ContentListing, ContentPage, ContentPageExtract
 from app.utils.canonical import normalize_url, page_id_from_canonical
 from app.utils.forbes_dates import extract_audited_verified_from_html
+
+# Local HTML cache files smaller than this are treated as missing (same order of magnitude as fetch retry threshold).
+MIN_LOCAL_HTML_CACHE_BYTES = 1000
 
 
 # ---------------------------------------------------------------------------
@@ -146,7 +150,20 @@ def _save_content_listings(session, *, page_id: str, extract_id: int, cards: lis
     """Insert one ContentListing row per card returned by the LLM."""
     for card in cards:
         def _link(key: str) -> dict:
-            return card.get(key) or {"url": "", "link_type": "none", "nofollow": False}
+            raw = card.get(key) or {}
+            url = (raw.get("url") or "").strip()
+            lt = (raw.get("link_type") or "none").strip().lower()
+            if lt not in ("internal", "external", "none"):
+                lt = "none"
+            if not url:
+                lt = "none"
+            nf = bool(raw.get("nofollow", False))
+            fw_raw = raw.get("follow")
+            if fw_raw is None:
+                fw = bool(url and lt != "none" and not nf)
+            else:
+                fw = bool(fw_raw)
+            return {"url": url, "link_type": lt, "nofollow": nf, "follow": fw}
 
         img = _link("image_link")
         btn = _link("button_link")
@@ -187,12 +204,15 @@ def _save_content_listings(session, *, page_id: str, extract_id: int, cards: lis
             image_link_url=img.get("url") or None,
             image_link_type=img.get("link_type") or "none",
             image_link_nofollow=bool(img.get("nofollow", False)),
+            image_link_follow=bool(img.get("follow", False)),
             button_link_url=btn.get("url") or None,
             button_link_type=btn.get("link_type") or "none",
             button_link_nofollow=bool(btn.get("nofollow", False)),
+            button_link_follow=bool(btn.get("follow", False)),
             name_link_url=name.get("url") or None,
             name_link_type=name.get("link_type") or "none",
             name_link_nofollow=bool(name.get("nofollow", False)),
+            name_link_follow=bool(name.get("follow", False)),
             has_promotion=bool(card.get("has_promotion", False)),
             is_lto="LIMITED TIME OFFER" in (card.get("promotion_text") or "").upper(),
             promotion_text=card.get("promotion_text") or None,
@@ -338,6 +358,7 @@ async def process_content_url(
     page_status: Optional[str] = None,
     vertical: Optional[str] = None,
     primary_category: Optional[str] = None,
+    html_cache_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     url = url.strip().strip('"').strip("'")
     if not url.startswith("http://") and not url.startswith("https://"):
@@ -357,8 +378,32 @@ async def process_content_url(
             logger.info("[content] Skipping already-catalogued {}", url)
             return {"url": url, "skipped": True, "page_id": existing.page_id}
 
-    # ── Fetch HTML ─────────────────────────────────────────────────────────
-    html_status, html, resolved_url = await fetch_html(url, render_js=True)
+    # ── Fetch HTML (optional local cache: {page_id}.html written by download_content_html_cache.py) ──
+    html_status: int = 0
+    html: str = ""
+    resolved_url: Optional[str] = None
+    cache_path: Optional[Path] = None
+    if html_cache_dir:
+        pid = page_id_from_canonical(url)
+        cache_path = Path(html_cache_dir) / f"{pid}.html"
+        if cache_path.is_file() and cache_path.stat().st_size >= MIN_LOCAL_HTML_CACHE_BYTES:
+            html = cache_path.read_text(encoding="utf-8", errors="ignore")
+            html_status = 200
+            resolved_url = url
+            logger.info(
+                "[content] Loaded HTML from local cache {} ({} bytes)",
+                cache_path,
+                len(html or ""),
+            )
+        else:
+            if cache_path.is_file():
+                logger.info(
+                    "[content] Local cache too small or empty, refetching | {}",
+                    cache_path,
+                )
+            html_status, html, resolved_url = await fetch_html(url, render_js=True)
+    else:
+        html_status, html, resolved_url = await fetch_html(url, render_js=True)
 
     if html_status == 599:
         raise RuntimeError(f"[content] Network error fetching {url} (status 599)")

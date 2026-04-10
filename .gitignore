@@ -1,4 +1,4 @@
-﻿# Node / Next.js
+# Node / Next.js
 frontend/.next/
 frontend/node_modules/
 frontend/.turbo/
@@ -45,6 +45,7 @@ backend/sem-pages.csv
 backend/sem-missing.csv
 backend/data/latest/
 backend/data/html_downloads/
+backend/data/html_cache/
 backend/data/exports/
 
 # Temporary test/analysis files

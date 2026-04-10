@@ -25,12 +25,15 @@ export type ListingSummary = {
   image_link_url: string | null;
   image_link_type: "internal" | "external" | "none" | null;
   image_link_nofollow: boolean | null;
+  image_link_follow: boolean | null;
   button_link_url: string | null;
   button_link_type: "internal" | "external" | "none" | null;
   button_link_nofollow: boolean | null;
+  button_link_follow: boolean | null;
   name_link_url: string | null;
   name_link_type: "internal" | "external" | "none" | null;
   name_link_nofollow: boolean | null;
+  name_link_follow: boolean | null;
   has_promotion: boolean;
   is_lto: boolean;
   promotion_text: string | null;
@@ -42,12 +45,15 @@ export type ListingDetail = ListingSummary & {
   image_link_url: string | null;
   image_link_type: "internal" | "external" | "none" | null;
   image_link_nofollow: boolean | null;
+  image_link_follow: boolean | null;
   button_link_url: string | null;
   button_link_type: "internal" | "external" | "none" | null;
   button_link_nofollow: boolean | null;
+  button_link_follow: boolean | null;
   name_link_url: string | null;
   name_link_type: "internal" | "external" | "none" | null;
   name_link_nofollow: boolean | null;
+  name_link_follow: boolean | null;
   created_at: string | null;
 };
 
@@ -87,12 +93,17 @@ export type ContentPagesResponse = {
 export type ContentFilters = {
   search?: string;
   brand_name?: string;
+  /** Substring match on listing item_id (Product ID) from the latest extract */
+  product_id?: string;
   vertical?: string;
   primary_category?: string;
+  /** Listing card kind: fpo, credit_card_fpo, product_card, carousel_card (widget component type). */
   card_type?: string;
-  /** Page type (Best Listing V2), not widget type. */
+  /** Page template: Best Listing V2 vs standard (not the same as card_type). */
   is_llm_template?: boolean | null;
   has_promotions?: boolean | null;
+  /** Latest extract: at least one listing with is_lto (Limited Time Offer) */
+  has_lto?: boolean | null;
   is_monetised?: boolean | null;
   catalogued?: number | null;
   limit?: number;

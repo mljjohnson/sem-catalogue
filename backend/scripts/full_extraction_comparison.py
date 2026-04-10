@@ -28,7 +28,7 @@ CARD_FIELDS = [
     "has_promotion",
     "promotion_text",
 ]
-LINK_FIELDS = ["url", "link_type", "nofollow"]
+LINK_FIELDS = ["url", "link_type", "nofollow", "follow"]
 LINK_KEYS = ["image_link", "button_link", "name_link"]
 
 

@@ -12,13 +12,19 @@ Usage:
   python scripts/test_daily_tasks_content_manual.py "https://url1.com" "https://url2.com"
   python scripts/test_daily_tasks_content_manual.py --urls "https://url1.com,https://url2.com"
   python scripts/test_daily_tasks_content_manual.py --urls "https://url.com" --skip-if-exists
+  # Same Excel each time — first 100 not yet in DB (catalogued=1), then run again for the next 100:
+  python scripts/test_daily_tasks_content_manual.py --file "C:/path/urls-content-cat-sample-2000-excl-uk-au-ca.xlsx" \\
+    --next-uncatalogued 100 --skip-if-exists --concurrency 10
+  # Use pre-downloaded HTML (see scripts/download_content_html_cache.py):
+  python scripts/test_daily_tasks_content_manual.py --file "C:/path/urls.xlsx" \\
+    --html-cache-dir "data/html_cache" --skip-if-exists
 """
 
 import sys
 import asyncio
 import csv
 from pathlib import Path
-from typing import List
+from typing import List, Set
 
 # Add backend to path
 backend_dir = Path(__file__).parent.parent
@@ -27,6 +33,7 @@ sys.path.insert(0, str(backend_dir))
 from app.ai.process_content import process_content_url
 from app.models.db import get_session
 from app.models.tables import ContentPage, ContentPageExtract, ContentListing
+from app.utils.canonical import normalize_url
 from sqlalchemy import select, func
 
 
@@ -34,6 +41,28 @@ def print_section(title: str, char: str = "="):
     print("\n" + char * 80)
     print(f" {title}")
     print(char * 80)
+
+
+def _load_urls_from_excel(fp: Path) -> List[str]:
+    import pandas as pd
+
+    xl = pd.ExcelFile(fp)
+    sheet = "urls" if "urls" in xl.sheet_names else xl.sheet_names[0]
+    df = pd.read_excel(fp, sheet_name=sheet)
+    col = "Visit" if "Visit" in df.columns else df.columns[0]
+    out: List[str] = []
+    for v in df[col].dropna():
+        u = str(v).strip()
+        if u:
+            out.append(u)
+    return out
+
+
+def _catalogued_normalized_urls() -> Set[str]:
+    """Normalized URLs that already have content_pages.catalogued == 1."""
+    with get_session() as session:
+        rows = session.execute(select(ContentPage.url).where(ContentPage.catalogued == 1)).scalars().all()
+    return {normalize_url(u) for u in rows if u}
 
 
 def _collect_urls(urls_positional: List[str], urls_csv: str | None, file_path: str | None) -> List[str]:
@@ -57,6 +86,8 @@ def _collect_urls(urls_positional: List[str], urls_csv: str | None, file_path: s
                     u = (raw or "").strip()
                     if u:
                         urls.append(u)
+        elif fp.suffix.lower() in (".xlsx", ".xls"):
+            urls.extend(_load_urls_from_excel(fp))
         else:
             with fp.open("r", encoding="utf-8") as f:
                 for line in f:
@@ -87,6 +118,7 @@ async def _run_one(
     fallback_model: str | None,
     fallback_on_context_error: bool,
     timeout_seconds: int | None,
+    html_cache_dir: str | None,
 ) -> dict:
     print_section(f"PROCESSING URL {index}: {url}")
     result = await process_content_url(
@@ -96,6 +128,7 @@ async def _run_one(
         fallback_model=fallback_model,
         fallback_on_context_error=fallback_on_context_error,
         extraction_timeout_seconds=timeout_seconds,
+        html_cache_dir=html_cache_dir,
     )
 
     status = result.get("status")
@@ -172,8 +205,8 @@ async def main():
     parser.add_argument(
         "--concurrency",
         type=int,
-        default=1,
-        help="Concurrent workers (default: 1)",
+        default=10,
+        help="Concurrent workers (default: 10)",
     )
     parser.add_argument(
         "--primary-model",
@@ -198,6 +231,22 @@ async def main():
         default=None,
         help="Per-URL extraction timeout in seconds",
     )
+    parser.add_argument(
+        "--next-uncatalogued",
+        type=int,
+        metavar="N",
+        default=None,
+        help=(
+            "After loading --file (Excel order), keep only URLs not yet catalogued (content_pages.catalogued=1), "
+            "then take the first N. Re-run the same command after each batch to process the next N."
+        ),
+    )
+    parser.add_argument(
+        "--html-cache-dir",
+        type=str,
+        default=None,
+        help="Folder with {page_id}.html from download_content_html_cache.py; uses local HTML when present.",
+    )
     args = parser.parse_args()
 
     urls = _collect_urls(args.urls_positional, args.urls, args.file)
@@ -206,10 +255,27 @@ async def main():
         print("\nError: No URLs provided")
         sys.exit(1)
 
+    batch_note = ""
+    if args.next_uncatalogued is not None:
+        catalogued = _catalogued_normalized_urls()
+        filtered: List[str] = []
+        for u in urls:
+            if normalize_url(u) not in catalogued:
+                filtered.append(u)
+                if len(filtered) >= args.next_uncatalogued:
+                    break
+        urls = filtered
+        batch_note = (
+            f"  Next uncatalogued: first {args.next_uncatalogued} not in DB (catalogued=1), "
+            f"selected {len(urls)} URL(s).\n"
+        )
+
     print_section("CONTENT DAILY TASKS MANUAL TEST")
     print("  Pipeline: app.ai.process_content.process_content_url")
     print("  Writes: content_pages, content_page_extracts, content_listings")
     print("  SEM tables are not used by this script.")
+    if batch_note:
+        print(batch_note, end="")
     print(f"  Mode: {'skip existing' if args.skip_if_exists else 'force process/write'}")
     print(f"  Concurrency: {args.concurrency}")
     if args.primary_model:
@@ -218,6 +284,8 @@ async def main():
         print(f"  Fallback model: {args.fallback_model}")
     if args.timeout_seconds:
         print(f"  Timeout per extraction: {args.timeout_seconds}s")
+    if args.html_cache_dir:
+        print(f"  HTML cache dir: {args.html_cache_dir}")
     print(f"\n  URLs to process ({len(urls)}):")
     for i, u in enumerate(urls, 1):
         print(f"    {i}. {u}")
@@ -237,6 +305,7 @@ async def main():
                     fallback_model=args.fallback_model,
                     fallback_on_context_error=fallback_flag,
                     timeout_seconds=args.timeout_seconds,
+                    html_cache_dir=args.html_cache_dir,
                 )
                 results.append({"url": url, "ok": True, "result": res})
             except Exception as e:
@@ -257,6 +326,7 @@ async def main():
                         fallback_model=args.fallback_model,
                         fallback_on_context_error=fallback_flag,
                         timeout_seconds=args.timeout_seconds,
+                        html_cache_dir=args.html_cache_dir,
                     )
                     result_slots[i] = {"url": url, "ok": True, "result": res}
                 except Exception as e:
