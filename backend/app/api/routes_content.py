@@ -2,6 +2,7 @@ from datetime import date
 from typing import Optional
 import csv
 import io
+import json
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
@@ -14,6 +15,121 @@ from app.models.tables import ContentPage, ContentPageExtract, ContentListing
 from app.utils.canonical import normalize_url, page_id_from_canonical
 
 router = APIRouter(prefix="/content-api")
+
+
+def _parse_extract_json_blob(raw) -> dict:
+    """content_page_extracts.data may be dict or JSON string."""
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {}
+    return {}
+
+
+def _latest_extract_sq():
+    """Latest extract_id per content page (for listing snapshots)."""
+    return (
+        select(
+            ContentListing.page_id.label("page_id"),
+            func.max(ContentListing.extract_id).label("latest_extract_id"),
+        )
+        .group_by(ContentListing.page_id)
+        .subquery()
+    )
+
+
+def _latest_extract_has_promoted_listing_exists():
+    """True if the latest extract for this page has at least one card with has_promotion."""
+    latest_extract_sq = _latest_extract_sq()
+    q = (
+        select(sa.literal(1))
+        .select_from(ContentListing)
+        .join(
+            latest_extract_sq,
+            and_(
+                ContentListing.page_id == latest_extract_sq.c.page_id,
+                ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+            ),
+        )
+        .where(ContentListing.page_id == ContentPage.page_id)
+        .where(ContentListing.has_promotion == True)  # noqa: E712
+    )
+    return q.exists()
+
+
+def _latest_listing_match_exists_condition(
+    *,
+    brand_name: Optional[str],
+    card_type: Optional[str],
+    is_monetised: Optional[bool],
+    require_listing_has_promotion: bool = False,
+):
+    """
+    Build an EXISTS condition that checks listing filters against the latest
+    extract snapshot for each page_id.
+
+    When require_listing_has_promotion is True, only rows with has_promotion=True match
+    (so brand + “Promos: Yes” means a matching brand card that actually has a promo).
+    """
+    latest_extract_sq = _latest_extract_sq()
+
+    listing_exists_q = (
+        select(sa.literal(1))
+        .select_from(ContentListing)
+        .join(
+            latest_extract_sq,
+            and_(
+                ContentListing.page_id == latest_extract_sq.c.page_id,
+                ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+            ),
+        )
+        .where(ContentListing.page_id == ContentPage.page_id)
+    )
+
+    if brand_name:
+        listing_exists_q = listing_exists_q.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+    if card_type:
+        listing_exists_q = listing_exists_q.where(ContentListing.card_type == card_type)
+    if is_monetised is not None:
+        listing_exists_q = listing_exists_q.where(ContentListing.is_monetised == is_monetised)
+    if require_listing_has_promotion:
+        listing_exists_q = listing_exists_q.where(ContentListing.has_promotion == True)  # noqa: E712
+
+    return listing_exists_q.exists()
+
+
+def _latest_extract_is_llm_template_exists(want: bool):
+    """True when the latest raw extract for this page has is_llm_template == want."""
+    latest_sq = (
+        select(
+            ContentPageExtract.page_id.label("page_id"),
+            func.max(ContentPageExtract.id).label("latest_id"),
+        )
+        .group_by(ContentPageExtract.page_id)
+        .subquery()
+    )
+    q = (
+        select(sa.literal(1))
+        .select_from(ContentPageExtract)
+        .join(
+            latest_sq,
+            and_(
+                ContentPageExtract.page_id == latest_sq.c.page_id,
+                ContentPageExtract.id == latest_sq.c.latest_id,
+            ),
+        )
+        .where(ContentPageExtract.page_id == ContentPage.page_id)
+    )
+    flag = ContentPageExtract.data["is_llm_template"]
+    if want:
+        return q.where(flag == True).exists()  # noqa: E712
+    # Treat missing JSON key as non–LLM-template (legacy extracts).
+    return q.where(or_(flag == False, flag.is_(None))).exists()  # noqa: E712
 
 
 # ---------------------------------------------------------------------------
@@ -93,9 +209,13 @@ def get_pages(
     brand_name: Optional[str] = Query(None, description="Filter pages where any listing matches this brand (partial match)"),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
-    card_type: Optional[str] = Query(None, description="fpo | product_card | llm_template_card | credit_card_fpo"),
+    card_type: Optional[str] = Query(None, description="fpo | product_card | credit_card_fpo | carousel_card"),
     has_promotions: Optional[bool] = Query(None),
     is_monetised: Optional[bool] = Query(None, description="Filter pages that have at least one monetised (FPO) card"),
+    is_llm_template: Optional[bool] = Query(
+        None,
+        description="Page type: true = Best Listing V2 (from extract), false = not LLM template page",
+    ),
     catalogued: Optional[int] = Query(None, description="0=pending, 1=done, 2=error"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -123,24 +243,33 @@ def get_pages(
             base = base.where(ContentPage.vertical == vertical)
         if primary_category:
             base = base.where(ContentPage.primary_category == primary_category)
-        if has_promotions is not None:
-            base = base.where(ContentPage.has_promotions == has_promotions)
         if catalogued is not None:
             base = base.where(ContentPage.catalogued == catalogued)
+        if is_llm_template is not None:
+            base = base.where(_latest_extract_is_llm_template_exists(is_llm_template))
 
-        # Filters that require joining content_listings
-        needs_listing_join = brand_name or card_type or is_monetised is not None
+        # Promos: use latest-extract listing rows, not ContentPage.has_promotions alone.
+        # Otherwise brand + "Promos: Yes" could return pages where another brand's card has the promo.
+        if has_promotions is False:
+            base = base.where(~_latest_extract_has_promoted_listing_exists())
+
+        # Listing filters should match only the latest extract per page and
+        # must not duplicate pages in the result set.
+        needs_listing_join = (
+            bool(brand_name)
+            or bool(card_type)
+            or is_monetised is not None
+            or has_promotions is True
+        )
         if needs_listing_join:
-            base = base.join(
-                ContentListing,
-                ContentListing.page_id == ContentPage.page_id,
+            base = base.where(
+                _latest_listing_match_exists_condition(
+                    brand_name=brand_name,
+                    card_type=card_type,
+                    is_monetised=is_monetised,
+                    require_listing_has_promotion=(has_promotions is True),
+                )
             )
-            if brand_name:
-                base = base.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
-            if card_type:
-                base = base.where(ContentListing.card_type == card_type)
-            if is_monetised is not None:
-                base = base.where(ContentListing.is_monetised == is_monetised)
 
         # Total count
         count_q = select(func.count()).select_from(base.subquery())
@@ -160,6 +289,7 @@ def get_pages(
         # For each page, fetch the latest extract's listings (for display)
         page_ids = [p.page_id for p in pages]
         listings_by_page: dict[str, list] = {pid: [] for pid in page_ids}
+        is_llm_template_by_page: dict[str, bool] = {pid: False for pid in page_ids}
 
         if page_ids:
             # Get the latest extract_id per page
@@ -185,11 +315,47 @@ def get_pages(
             for listing in listings_rows:
                 listings_by_page[listing.page_id].append(_listing_summary(listing))
 
+            # Pull is_llm_template from the latest raw extract payload.
+            latest_extracts_sq = (
+                select(
+                    ContentPageExtract.page_id.label("page_id"),
+                    func.max(ContentPageExtract.id).label("latest_extract_id"),
+                )
+                .where(ContentPageExtract.page_id.in_(page_ids))
+                .group_by(ContentPageExtract.page_id)
+                .subquery()
+            )
+            latest_extract_rows = session.execute(
+                select(ContentPageExtract).join(
+                    latest_extracts_sq,
+                    and_(
+                        ContentPageExtract.page_id == latest_extracts_sq.c.page_id,
+                        ContentPageExtract.id == latest_extracts_sq.c.latest_extract_id,
+                    ),
+                )
+            ).scalars().all()
+            for extract in latest_extract_rows:
+                payload = extract.data
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except Exception:
+                        payload = {}
+                if isinstance(payload, dict):
+                    is_llm_template_by_page[extract.page_id] = bool(payload.get("is_llm_template", False))
+
         return {
             "total": total,
             "limit": limit,
             "offset": offset,
-            "pages": [_page_row(p, listings_by_page.get(p.page_id, [])) for p in pages],
+            "pages": [
+                _page_row(
+                    p,
+                    listings_by_page.get(p.page_id, []),
+                    is_llm_template=is_llm_template_by_page.get(p.page_id, False),
+                )
+                for p in pages
+            ],
         }
 
 
@@ -202,6 +368,7 @@ def export_pages(
     card_type: Optional[str] = Query(None),
     has_promotions: Optional[bool] = Query(None),
     is_monetised: Optional[bool] = Query(None),
+    is_llm_template: Optional[bool] = Query(None),
     catalogued: Optional[int] = Query(None),
 ):
     """Export filtered content pages + their latest listings as CSV."""
@@ -214,19 +381,29 @@ def export_pages(
             base = base.where(ContentPage.vertical == vertical)
         if primary_category:
             base = base.where(ContentPage.primary_category == primary_category)
-        if has_promotions is not None:
-            base = base.where(ContentPage.has_promotions == has_promotions)
         if catalogued is not None:
             base = base.where(ContentPage.catalogued == catalogued)
+        if is_llm_template is not None:
+            base = base.where(_latest_extract_is_llm_template_exists(is_llm_template))
 
-        if brand_name or card_type or is_monetised is not None:
-            base = base.join(ContentListing, ContentListing.page_id == ContentPage.page_id)
-            if brand_name:
-                base = base.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
-            if card_type:
-                base = base.where(ContentListing.card_type == card_type)
-            if is_monetised is not None:
-                base = base.where(ContentListing.is_monetised == is_monetised)
+        if has_promotions is False:
+            base = base.where(~_latest_extract_has_promoted_listing_exists())
+
+        export_needs_listing = (
+            bool(brand_name)
+            or bool(card_type)
+            or is_monetised is not None
+            or has_promotions is True
+        )
+        if export_needs_listing:
+            base = base.where(
+                _latest_listing_match_exists_condition(
+                    brand_name=brand_name,
+                    card_type=card_type,
+                    is_monetised=is_monetised,
+                    require_listing_has_promotion=(has_promotions is True),
+                )
+            )
 
         pages = session.execute(base.order_by(ContentPage.last_seen.desc())).scalars().all()
 
@@ -259,10 +436,10 @@ def export_pages(
         writer = csv.writer(output)
         writer.writerow([
             "page_id", "url", "vertical", "primary_category",
-            "fpo_count", "product_card_count", "has_promotions",
-            "sessions", "last_seen", "catalogued",
+            "fpo_count", "product_card_count", "carousel_card_count", "has_promotions",
+            "sessions", "last_seen", "audited_verified_at", "catalogued",
             # Listing columns (one row per listing)
-            "listing_position", "card_type", "is_monetised",
+            "listing_section", "carousel_rail_index", "listing_position", "card_type", "is_monetised",
             "brand_name", "product_name", "superlative", "star_rating",
             "cta_text",
             "image_link_url", "image_link_type", "image_link_nofollow",
@@ -277,8 +454,12 @@ def export_pages(
                 for listing in listings:
                     writer.writerow([
                         page.page_id, page.url, page.vertical, page.primary_category,
-                        page.fpo_count, page.product_card_count, page.has_promotions,
-                        page.sessions, page.last_seen, page.catalogued,
+                        page.fpo_count, page.product_card_count, getattr(page, "carousel_card_count", 0), page.has_promotions,
+                        page.sessions, page.last_seen,
+                        page.audited_verified_at.isoformat() if getattr(page, "audited_verified_at", None) else "",
+                        page.catalogued,
+                        getattr(listing, "listing_section", "main"),
+                        listing.carousel_rail_index,
                         listing.position, listing.card_type, listing.is_monetised,
                         listing.brand_name, listing.product_name, listing.superlative, listing.star_rating,
                         listing.cta_text,
@@ -291,9 +472,11 @@ def export_pages(
                 # Page with no listings yet
                 writer.writerow([
                     page.page_id, page.url, page.vertical, page.primary_category,
-                    page.fpo_count, page.product_card_count, page.has_promotions,
-                    page.sessions, page.last_seen, page.catalogued,
-                    *[""] * 20,
+                    page.fpo_count, page.product_card_count, getattr(page, "carousel_card_count", 0), page.has_promotions,
+                    page.sessions, page.last_seen,
+                    page.audited_verified_at.isoformat() if getattr(page, "audited_verified_at", None) else "",
+                    page.catalogued,
+                    *[""] * 21,
                 ])
 
         output.seek(0)
@@ -339,8 +522,21 @@ def get_page(page_id: str):
         for listing in all_listings:
             listings_by_extract.setdefault(listing.extract_id, []).append(_listing_detail(listing))
 
+        page_is_llm_template = False
+        standalone_promotions: list = []
+        if extracts:
+            latest_payload = _parse_extract_json_blob(extracts[0].data)
+            page_is_llm_template = bool(latest_payload.get("is_llm_template", False))
+            raw_other = latest_payload.get("other_promotions")
+            if isinstance(raw_other, list):
+                standalone_promotions = [x for x in raw_other if isinstance(x, dict)]
+
         return {
-            "page": _page_row(page, listings_by_extract.get(extract_ids[0], []) if extract_ids else []),
+            "page": _page_row(
+                page,
+                listings_by_extract.get(extract_ids[0], []) if extract_ids else [],
+                is_llm_template=page_is_llm_template,
+            ),
             "extracts": [
                 {
                     "id": e.id,
@@ -351,6 +547,7 @@ def get_page(page_id: str):
                 }
                 for e in extracts
             ],
+            "standalone_promotions": standalone_promotions,
         }
 
 
@@ -433,7 +630,7 @@ def get_listings(
 # Serialisation helpers
 # ---------------------------------------------------------------------------
 
-def _page_row(page: ContentPage, listings: list) -> dict:
+def _page_row(page: ContentPage, listings: list, *, is_llm_template: bool = False) -> dict:
     return {
         "page_id": page.page_id,
         "url": page.url,
@@ -447,12 +644,17 @@ def _page_row(page: ContentPage, listings: list) -> dict:
         "catalogued": page.catalogued,
         "fpo_count": page.fpo_count,
         "product_card_count": page.product_card_count,
+        "carousel_card_count": getattr(page, "carousel_card_count", 0),
         "has_promotions": page.has_promotions,
         "airtable_id": page.airtable_id,
         "channel": page.channel,
         "team": page.team,
         "brand": page.brand,
         "page_status": page.page_status,
+        "is_llm_template": is_llm_template,
+        "audited_verified_at": page.audited_verified_at.isoformat()
+        if getattr(page, "audited_verified_at", None)
+        else None,
         "listings": listings,
     }
 
@@ -462,6 +664,8 @@ def _listing_summary(listing: ContentListing) -> dict:
     return {
         "id": listing.id,
         "card_type": listing.card_type,
+        "listing_section": getattr(listing, "listing_section", None) or "main",
+        "carousel_rail_index": getattr(listing, "carousel_rail_index", None),
         "position": listing.position,
         "is_monetised": listing.is_monetised,
         "brand_name": listing.brand_name,

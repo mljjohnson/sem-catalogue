@@ -6,7 +6,8 @@ import { useParams } from "next/navigation";
 import axios from "axios";
 import { Card, Typography, Tag, Table, Skeleton, Space } from "antd";
 import { CONTENT_API_BASE } from "../../../src/lib/api_content";
-import type { ContentPage, ListingDetail } from "../../../src/types_content";
+import { formatListingPositionText, isCarouselSection } from "../../../src/lib/content_listing";
+import type { ContentPage, ListingDetail, StandalonePromotion } from "../../../src/types_content";
 
 type ContentExtract = {
   id: number;
@@ -19,8 +20,21 @@ type ContentExtract = {
 type ContentPageResponse = {
   page: ContentPage;
   extracts: ContentExtract[];
+  standalone_promotions?: StandalonePromotion[];
   error?: string;
 };
+
+function ListingPromoCell({ r }: { r: ListingDetail }) {
+  if (!r.has_promotion) return <>—</>;
+  return (
+    <Space direction="vertical" size={2} style={{ maxWidth: 280 }}>
+      <Tag color={r.is_lto ? "orange" : "purple"}>{r.is_lto ? "LTO" : "Promo"}</Tag>
+      {r.promotion_text ? (
+        <Typography.Text style={{ fontSize: 12, whiteSpace: "normal" }}>{r.promotion_text}</Typography.Text>
+      ) : null}
+    </Space>
+  );
+}
 
 export default function ContentPageDetail() {
   const params = useParams<{ page_id: string }>();
@@ -49,17 +63,17 @@ export default function ContentPageDetail() {
   const page = data?.page;
   const latestExtract = data?.extracts?.[0];
   const listings = latestExtract?.listings || page?.listings || [];
-  const mainListings = listings.filter((l) => l.card_type !== "carousel_card");
-  const carouselListings = listings.filter((l) => l.card_type === "carousel_card");
-  const otherPromos = listings
-    .filter((l) => l.has_promotion && !!l.promotion_text)
-    .map((l, idx) => ({
-      description: l.promotion_text || "",
-      code: l.is_lto ? "LTO" : "",
-      affiliate_link: l.button_link_url || l.name_link_url || l.image_link_url || "",
-      item_id: l.item_id || "",
-      _uniqueKey: `promo-${idx}-${l.brand_name || ""}-${l.product_name || ""}`,
-    }));
+  const mainListings = listings.filter((l) => !isCarouselSection(l));
+  const carouselListings = [...listings.filter((l) => isCarouselSection(l))].sort((a, b) => {
+    const ra = a.carousel_rail_index ?? 1;
+    const rb = b.carousel_rail_index ?? 1;
+    if (ra !== rb) return ra - rb;
+    return (a.position ?? 0) - (b.position ?? 0);
+  });
+  const standalonePromos = (data?.standalone_promotions ?? []).map((p, idx) => ({
+    ...p,
+    _uniqueKey: `standalone-${idx}-${p.description || ""}-${p.code || ""}`,
+  }));
 
   return (
     <div style={{ padding: "40px 24px 24px", maxWidth: 1200, margin: "0 auto" }}>
@@ -75,6 +89,15 @@ export default function ContentPageDetail() {
           {page?.last_seen && (
             <Typography.Text type="secondary" style={{ fontSize: 14 }}>
               Last seen: {new Date(page.last_seen).toLocaleDateString()}
+            </Typography.Text>
+          )}
+          {page?.audited_verified_at && (
+            <Typography.Text type="secondary" style={{ fontSize: 14 }}>
+              Audited & Verified:{" "}
+              {new Date(page.audited_verified_at).toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
             </Typography.Text>
           )}
         </Space>
@@ -119,19 +142,25 @@ export default function ContentPageDetail() {
                     title: "Position",
                     dataIndex: "position",
                     key: "position",
-                    width: 90,
+                    width: 120,
                     align: "center",
-                    render: (v: number | null, r: ListingDetail) =>
-                      r.card_type === "fpo" || r.card_type === "credit_card_fpo" ? "FPO" : v != null ? `P${v}` : "—",
+                    render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
                   },
                   {
-                    title: "Type",
+                    title: "Widget type",
                     dataIndex: "card_type",
                     key: "card_type",
-                    width: 130,
-                    render: (v: ListingDetail["card_type"]) => {
-                      if (v === "fpo" || v === "credit_card_fpo") return <Tag color="purple">FPO</Tag>;
-                      if (v === "llm_template_card") return <Tag color="cyan">LLM Template</Tag>;
+                    width: 150,
+                    render: (v: ListingDetail["card_type"], r: ListingDetail) => {
+                      if (v === "fpo" || v === "credit_card_fpo") {
+                        return (
+                          <Space size={4} wrap>
+                            <Tag color="purple">FPO</Tag>
+                            {isCarouselSection(r) ? <Tag color="geekblue">In carousel</Tag> : null}
+                          </Space>
+                        );
+                      }
+                      if (v === "carousel_card") return <Tag color="geekblue">Carousel</Tag>;
                       return <Tag color="blue">Product Card</Tag>;
                     },
                   },
@@ -194,9 +223,8 @@ export default function ContentPageDetail() {
                     title: "Promo",
                     dataIndex: "has_promotion",
                     key: "has_promotion",
-                    width: 150,
-                    render: (v: boolean, r: ListingDetail) =>
-                      v ? <Tag color={r.is_lto ? "orange" : "purple"}>{r.is_lto ? "LTO" : "Promo"}</Tag> : "—",
+                    width: 280,
+                    render: (_v: boolean, r: ListingDetail) => <ListingPromoCell r={r} />,
                   },
                 ]}
               />
@@ -212,12 +240,29 @@ export default function ContentPageDetail() {
               scroll={{ x: true }}
               columns={[
                 {
-                  title: "Carousel Pos",
+                  title: "Position",
                   dataIndex: "position",
                   key: "position",
-                  width: 110,
+                  width: 120,
                   align: "center",
-                  render: (v: number | null) => (v != null ? `C${v}` : "—"),
+                  render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
+                },
+                {
+                  title: "Widget type",
+                  dataIndex: "card_type",
+                  key: "card_type",
+                  width: 150,
+                  render: (v: ListingDetail["card_type"]) => {
+                    if (v === "fpo" || v === "credit_card_fpo") {
+                      return (
+                        <Space size={4} wrap>
+                          <Tag color="purple">FPO</Tag>
+                          <Tag color="geekblue">Carousel FPO</Tag>
+                        </Space>
+                      );
+                    }
+                    return <Tag color="geekblue">Carousel</Tag>;
+                  },
                 },
                 { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 160, render: (v: string | null) => v || "—" },
                 {
@@ -261,14 +306,29 @@ export default function ContentPageDetail() {
                   width: 300,
                   render: (v: string | null) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>{v}</a> : "—"),
                 },
+                {
+                  title: "Promo",
+                  dataIndex: "has_promotion",
+                  key: "has_promotion",
+                  width: 280,
+                  render: (_v: boolean, r: ListingDetail) => <ListingPromoCell r={r} />,
+                },
               ]}
             />
           </Card>
 
-          <Card className="elevate fade-in" title={`Other promotions (${otherPromos.length})`} style={{ marginBottom: 16 }}>
+          {standalonePromos.length > 0 ? (
+          <Card
+            className="elevate fade-in"
+            title={`Other promotions — not on a product card (${standalonePromos.length})`}
+            style={{ marginBottom: 16 }}
+          >
+            <Typography.Paragraph type="secondary" style={{ marginTop: 0, marginBottom: 12, fontSize: 13 }}>
+              Page-level or editorial callouts from extraction (sticky bars, headers, etc.) — not duplicated on FPO, main list, or carousel rows above.
+            </Typography.Paragraph>
             <Table
-              rowKey={(r: any) => r._uniqueKey}
-              dataSource={otherPromos}
+              rowKey={(r: StandalonePromotion & { _uniqueKey: string }) => r._uniqueKey}
+              dataSource={standalonePromos}
               pagination={false}
               size="small"
               tableLayout="fixed"
@@ -278,7 +338,7 @@ export default function ContentPageDetail() {
                   title: "Description",
                   dataIndex: "description",
                   key: "description",
-                  render: (v: string, r: any) => (
+                  render: (v: string, r: StandalonePromotion) => (
                     <Space direction="vertical" size={0}>
                       {v ? <span>{v}</span> : null}
                       {r.item_id ? (
@@ -294,6 +354,7 @@ export default function ContentPageDetail() {
               ]}
             />
           </Card>
+          ) : null}
         </>
       )}
     </div>

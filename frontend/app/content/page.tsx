@@ -13,6 +13,7 @@ import type { ColumnsType } from "antd/es/table";
 import Link from "next/link";
 import { useQuery, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fetchContentPages, buildContentExportCsvUrl } from "../../src/lib/api_content";
+import { formatListingPositionText, isCarouselSection } from "../../src/lib/content_listing";
 import type { ContentPage, ListingSummary, ContentFilters } from "../../src/types_content";
 
 const { Text, Paragraph } = Typography;
@@ -21,21 +22,6 @@ const { Text, Paragraph } = Typography;
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 5 * 60 * 1000 } },
 });
-
-// ── Card type label map ───────────────────────────────────────────────────────
-
-const CARD_TYPE_LABELS: Record<string, { label: string; color: string }> = {
-  fpo:               { label: "FPO",          color: "purple" },
-  credit_card_fpo:   { label: "CC FPO",       color: "magenta" },
-  product_card:      { label: "Product Card", color: "blue" },
-  llm_template_card: { label: "LLM Template", color: "cyan" },
-  carousel_card:     { label: "Carousel",     color: "geekblue" },
-};
-
-function CardTypeTag({ type }: { type: string }) {
-  const cfg = CARD_TYPE_LABELS[type] ?? { label: type, color: "default" };
-  return <Tag color={cfg.color} style={{ fontSize: 11 }}>{cfg.label}</Tag>;
-}
 
 // ── Promo tags ────────────────────────────────────────────────────────────────
 
@@ -75,11 +61,22 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     {
       title: "Pos",
       dataIndex: "position",
-      width: 55,
-      render: (v: number | null, r: ListingSummary) =>
-        r.card_type === "fpo" || r.card_type === "credit_card_fpo"
-          ? <span style={{ fontSize: 11, fontWeight: 600, color: "#722ed1" }}>FPO</span>
-          : v != null ? <span style={{ fontSize: 12 }}>P{v}</span> : "—",
+      width: 120,
+      render: (_: number | null, r: ListingSummary) => {
+        const text = formatListingPositionText(r);
+        const fpoInCarousel =
+          isCarouselSection(r) && (r.card_type === "fpo" || r.card_type === "credit_card_fpo");
+        return (
+          <span style={{ fontSize: 11 }}>
+            <span style={{ fontWeight: r.card_type === "fpo" || r.card_type === "credit_card_fpo" ? 600 : 400, color: fpoInCarousel ? "#722ed1" : undefined }}>
+              {text}
+            </span>
+            {fpoInCarousel ? (
+              <Tag color="purple" style={{ marginLeft: 6, fontSize: 10, lineHeight: "16px" }}>Carousel FPO</Tag>
+            ) : null}
+          </span>
+        );
+      },
     },
     {
       title: "Brand",
@@ -169,10 +166,6 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   );
 }
 
-function isCarouselListing(listing: ListingSummary): boolean {
-  return listing.card_type === "carousel_card";
-}
-
 // ── Main dashboard ─────────────────────────────────────────────────────────────
 
 type ListModal = { open: boolean; title: string; items?: string[]; listings?: ListingSummary[] };
@@ -197,6 +190,15 @@ function ContentDashboard() {
   const openModal = (modal: Omit<ListModal, "open">) =>
     setListModal({ open: true, ...modal });
   const closeModal = () => setListModal({ open: false, title: "" });
+
+  const getFpoListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo");
+
+  const getProductListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.card_type === "product_card" && !isCarouselSection(l));
+
+  const getCarouselListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => isCarouselSection(l));
 
   const columns: ColumnsType<ContentPage> = [
     {
@@ -247,7 +249,7 @@ function ContentDashboard() {
       align: "center",
       render: (_: unknown, r: ContentPage) => {
         const brands = [...new Set(
-          r.listings.filter((l) => !isCarouselListing(l)).map((l) => l.brand_name).filter(Boolean)
+          r.listings.filter((l) => !isCarouselSection(l)).map((l) => l.brand_name).filter(Boolean)
         )] as string[];
         if (!brands.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
@@ -267,10 +269,10 @@ function ContentDashboard() {
       align: "center",
       render: (v: number, r: ContentPage) => {
         if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        const fpoListings = getFpoListings(r);
         const fpoPartners = [
           ...new Set(
-            r.listings
-              .filter((l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo")
+            fpoListings
               .map((l) => l.brand_name)
               .filter(Boolean)
           ),
@@ -278,7 +280,7 @@ function ContentDashboard() {
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "FPO", items: fpoPartners })}
+            onClick={() => openModal({ title: "FPO", items: fpoPartners, listings: fpoListings })}
           >
             {v}
           </Button>
@@ -292,10 +294,10 @@ function ContentDashboard() {
       align: "center",
       render: (v: number, r: ContentPage) => {
         if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        const productListings = getProductListings(r);
         const productNames = [
           ...new Set(
-            r.listings
-              .filter((l) => l.card_type === "product_card" || l.card_type === "llm_template_card")
+            productListings
               .map((l) => l.product_name)
               .filter(Boolean)
           ),
@@ -303,9 +305,29 @@ function ContentDashboard() {
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Products", items: productNames })}
+            onClick={() => openModal({ title: "Main list products", items: productNames, listings: productListings })}
           >
             {v}
+          </Button>
+        );
+      },
+    },
+    {
+      title: "Carousel",
+      dataIndex: "carousel_card_count",
+      width: 78,
+      align: "center",
+      render: (_: number, r: ContentPage) => {
+        const n = r.carousel_card_count ?? 0;
+        if (!n) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        const carouselListings = getCarouselListings(r).filter((l) => l.card_type === "carousel_card");
+        const names = [...new Set(carouselListings.map((l) => l.product_name).filter(Boolean))] as string[];
+        return (
+          <Button
+            size="small" type="primary" ghost shape="round"
+            onClick={() => openModal({ title: "Carousel cards", items: names, listings: carouselListings })}
+          >
+            {n}
           </Button>
         );
       },
@@ -316,7 +338,7 @@ function ContentDashboard() {
       align: "center",
       render: (_: unknown, r: ContentPage) => {
         const itemIds = [...new Set(
-          r.listings.filter((l) => !isCarouselListing(l)).map((l) => l.item_id).filter(Boolean)
+          r.listings.filter((l) => !isCarouselSection(l)).map((l) => l.item_id).filter(Boolean)
         )] as string[];
         if (!itemIds.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
@@ -444,14 +466,16 @@ function ContentDashboard() {
               <div style={{ gridColumn: "span 4" }}>
                 <Select
                   allowClear
-                  placeholder="Card type…"
+                  placeholder="Widget type…"
                   style={{ width: "100%" }}
+                  value={filters.card_type ?? undefined}
                   onChange={(v) => setFilter("card_type", v)}
                 >
+                  <Select.Option value="">All</Select.Option>
                   <Select.Option value="fpo">FPO</Select.Option>
                   <Select.Option value="credit_card_fpo">Credit Card FPO</Select.Option>
                   <Select.Option value="product_card">Product Card</Select.Option>
-                  <Select.Option value="llm_template_card">LLM Template</Select.Option>
+                  <Select.Option value="carousel_card">Carousel</Select.Option>
                 </Select>
               </div>
             </div>
@@ -489,7 +513,29 @@ function ContentDashboard() {
                   ))}
                 </Select>
               </div>
-              <div style={{ gridColumn: "span 4" }} />
+              <div style={{ gridColumn: "span 3" }}>
+                <Select
+                  allowClear
+                  placeholder="Page type…"
+                  style={{ width: "100%" }}
+                  value={
+                    filters.is_llm_template === true
+                      ? "true"
+                      : filters.is_llm_template === false
+                        ? "false"
+                        : undefined
+                  }
+                  onChange={(v) => {
+                    if (v === "" || v === undefined) setFilter("is_llm_template", undefined);
+                    else setFilter("is_llm_template", v === "true");
+                  }}
+                >
+                  <Select.Option value="">All</Select.Option>
+                  <Select.Option value="true">LLM template (Best Listing V2)</Select.Option>
+                  <Select.Option value="false">Standard</Select.Option>
+                </Select>
+              </div>
+              <div style={{ gridColumn: "span 1" }} />
               <Space size={8} style={{ gridColumn: "span 2", justifySelf: "end" }}>
                 <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">
                   Copy URLs
@@ -518,7 +564,7 @@ function ContentDashboard() {
             size="small"
             bordered
             sticky
-            scroll={{ x: 1100 }}
+            scroll={{ x: 1220 }}
           />
           <Divider style={{ margin: "12px 0" }} />
           <Pagination
