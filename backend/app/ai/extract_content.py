@@ -4,9 +4,8 @@ Content catalogue LLM extraction — schema, prompt, and OpenAI call.
 Extracts structured card-level data from Forbes Advisor content pages:
   - Featured Partner Offers (FPOs)  → card_type=fpo, position=0, is_monetised=true
   - Standard product cards           → card_type=product_card, position=1-N
-  - LLM-template product cards       → card_type=llm_template_card, position=1-N
   - Credit card FPOs                 → card_type=credit_card_fpo, position=0
-  - Carousel cards                   → card_type=carousel_card, position=1-N (carousel-local)
+  - Carousel cards                   → card_type=carousel_card, listing_section=carousel, per-rail positions 1–N
 
 For each card the model extracts brand, superlative badge, star rating,
 all three link variants (image / button / name), link type
@@ -17,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from typing import Any, Dict
 
 from bs4 import BeautifulSoup
@@ -52,7 +52,23 @@ def build_content_schema() -> Dict[str, Any]:
             "url": {"type": "string"},
             "primary_category": {"type": "string"},
             "vertical": {"type": "string"},
+            "is_llm_template": {"type": "boolean"},
             "has_promotions": {"type": "boolean"},
+            # Page-level or non-card promos (sticky bars, headers, editorial callouts) — not tied to a cards[] row
+            "other_promotions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "description": {"type": "string"},
+                        "code": {"type": "string"},
+                        "affiliate_link": {"type": "string"},
+                        "item_id": {"type": "string"},
+                    },
+                    "required": ["description", "code", "affiliate_link", "item_id"],
+                },
+            },
             "cards": {
                 "type": "array",
                 "items": {
@@ -62,9 +78,13 @@ def build_content_schema() -> Dict[str, Any]:
                         # ── Classification ────────────────────────────────────
                         "card_type": {
                             "type": "string",
-                            "enum": ["fpo", "product_card", "llm_template_card", "credit_card_fpo", "carousel_card"],
+                            "enum": ["fpo", "product_card", "credit_card_fpo", "carousel_card"],
                         },
-                        # 0 = FPO; 1, 2, 3 … = non-monetised product cards in DOM order
+                        # main = page hero + main ranked list; carousel = inside a swiper/carousel rail
+                        "listing_section": {"type": "string", "enum": ["main", "carousel"]},
+                        # When listing_section=carousel: which rail (1,2,3…) in top-to-bottom / DOM order. Use 0 when main.
+                        "carousel_rail_index": {"type": "integer"},
+                        # main: 0 for FPO; 1..N for product_card. carousel: 1..M per rail (restart at 1 for each rail).
                         "position": {"type": "integer"},
                         "is_monetised": {"type": "boolean"},
 
@@ -88,7 +108,7 @@ def build_content_schema() -> Dict[str, Any]:
                         "image_link": link_obj,
                         # Primary CTA button link
                         "button_link": link_obj,
-                        # Product name link (LLM template cards only; leave url="" otherwise)
+                        # Product name link when present; leave url="" otherwise
                         "name_link": link_obj,
 
                         # ── Promotion / LTO ───────────────────────────────────
@@ -96,7 +116,7 @@ def build_content_schema() -> Dict[str, Any]:
                         "promotion_text": {"type": "string"},
                     },
                     "required": [
-                        "card_type", "position", "is_monetised",
+                        "card_type", "listing_section", "carousel_rail_index", "position", "is_monetised",
                         "brand_name", "product_name", "superlative", "star_rating", "item_id",
                         "has_cta", "cta_text",
                         "image_link", "button_link", "name_link",
@@ -105,7 +125,15 @@ def build_content_schema() -> Dict[str, Any]:
                 },
             },
         },
-        "required": ["url", "primary_category", "vertical", "has_promotions", "cards"],
+        "required": [
+            "url",
+            "primary_category",
+            "vertical",
+            "is_llm_template",
+            "has_promotions",
+            "other_promotions",
+            "cards",
+        ],
     }
 
 
@@ -116,27 +144,43 @@ def build_content_prompt(url: str) -> str:
         "\n"
         "## Card types\n"
         "Identify every product/offer card on the page and classify it as one of:\n"
-        "  - fpo            → Card with an explicit 'FEATURED PARTNER OFFER' label/banner. Always is_monetised=true, position=0.\n"
+        "  - fpo            → Card with an explicit 'FEATURED PARTNER OFFER' label/banner. Always is_monetised=true.\n"
+        "                     On listing_section=main use position=0. Inside a carousel rail use listing_section=carousel,\n"
+        "                     set carousel_rail_index, and position = slot order within that rail (often 1 if first).\n"
         "  - credit_card_fpo → Same as fpo but on a credit-card page — must have the explicit 'FEATURED PARTNER OFFER' label.\n"
+        "                     Same position rules as fpo (main: 0; carousel: per-rail order).\n"
         "  - product_card   → Standard ranked product card (classic Forbes Advisor layout with logo, rating, superlative badge).\n"
         "                     Even if it has an affiliate/external link, it is product_card if there is no 'FEATURED PARTNER OFFER' label.\n"
-        "  - llm_template_card → LLM-template product card (different visual layout, brand name appears\n"
-        "                       as a text link at the top rather than a logo block).\n"
-        "  - carousel_card  → A card rendered inside a carousel/swiper rail (e.g. classes/id contain 'swiper' or 'carousel').\n"
-        "                     Extract carousel cards separately from main ranked list cards.\n"
+        "  - carousel_card  → Non-FPO product card inside a carousel/swiper rail.\n"
+        "                     Use listing_section=carousel and carousel_rail_index>=1.\n"
         "\n"
         "IMPORTANT: Having an affiliate link or an 'Apply Now' button does NOT make a card an FPO.\n"
         "Only cards with a visible 'FEATURED PARTNER OFFER' (or 'Featured Partner') label are fpo/credit_card_fpo.\n"
-        "All other ranked cards — even those with affiliate links — are product_card or llm_template_card.\n"
+        "All other ranked cards — even those with affiliate links — are product_card (main list) or carousel_card (carousel).\n"
+        "FPO inside a carousel: still use fpo or credit_card_fpo (NOT carousel_card), listing_section=carousel,\n"
+        "carousel_rail_index set, is_monetised=true, and position = order within THAT rail (usually 1 if first slot).\n"
         "If the same product appears in both carousel and non-carousel sections, keep BOTH rows.\n"
         "Never merge, deduplicate, or transfer fields between rows from different sections.\n"
         "\n"
-        "## Position\n"
-        "  - FPO cards (fpo / credit_card_fpo): always position=0.\n"
-        "  - Main list cards (product_card / llm_template_card): number them 1, 2, 3 … in the main ranked list order.\n"
-        "  - Carousel cards: number 1, 2, 3 … globally across all carousel sections on the page,\n"
-        "    following left-to-right / top-to-bottom DOM order.\n"
-        "  - Do NOT reuse main-list positions for carousel cards.\n"
+        "## Page template flag\n"
+        "  Set is_llm_template=true ONLY when page template metadata indicates Best Listing V2\n"
+        "  (e.g. hints include template_name='Best Listing V2'). Otherwise set false.\n"
+        "\n"
+        "## listing_section / carousel_rail_index / position\n"
+        "  - listing_section=main for the page hero area and the main ranked product list (non-carousel).\n"
+        "  - listing_section=carousel for any card inside a carousel/swiper rail.\n"
+        "  - carousel_rail_index: use 0 when listing_section=main. When listing_section=carousel, number distinct rails\n"
+        "    1, 2, 3 … in page order (top-to-bottom, then left-to-right within a row of rails).\n"
+        "  - Main section positions:\n"
+        "      • fpo / credit_card_fpo on the main page: position=0.\n"
+        "      • product_card in the main list: position=1, 2, 3 … in main list order only.\n"
+        "  - Carousel section positions (CRITICAL):\n"
+        "      • Within EACH carousel rail, positions restart at 1, 2, 3 … in slide order.\n"
+        "      • Never continue main-list numbering into a carousel (e.g. if main list ends at 10, the first card in\n"
+        "        carousel rail 1 is position=1, NOT 11).\n"
+        "      • Multiple rails: rail 1 has its own 1..N, rail 2 has its own 1..M, etc.\n"
+        "      • FPO inside a carousel uses fpo/credit_card_fpo + listing_section=carousel; position is still the\n"
+        "        slot order within that rail (often 1 if it is the first slide).\n"
         "  - Do NOT infer position from analytics attributes like itemCategory/quantity if visible card order disagrees.\n"
         "\n"
         "## brand_name\n"
@@ -144,7 +188,7 @@ def build_content_prompt(url: str) -> str:
         "  Extract from:\n"
         "    - Logo alt text or data-brand attribute\n"
         "    - Heading text immediately above or inside the card\n"
-        "    - For llm_template_card: the text link at the top of the card\n"
+        "    - Product title link text when present\n"
         "  Do NOT use journey/network labels as brand_name (examples to ignore: 'Compare Coverage - Travel Insurance Journey',\n"
         "  generic widget labels, partnerNetwork telemetry labels).\n"
         "\n"
@@ -178,8 +222,7 @@ def build_content_prompt(url: str) -> str:
         "                   This is NOT the src of the <img> tag — it is the href of the clickable anchor\n"
         "                   around the image. On most Forbes Advisor cards the logo/image is a hyperlink.\n"
         "    - button_link: the href on the primary CTA button (e.g. 'Learn More', 'Apply Now')\n"
-        "    - name_link:   the href on the product name text (llm_template_card only;\n"
-        "                   set url='' for other card types)\n"
+        "    - name_link:   the href on the product name text (if present; else url='')\n"
         "\n"
         "  For each link, set:\n"
         "    - url: the href attribute value (absolute URL). Use '' if no <a> wraps that element.\n"
@@ -215,7 +258,17 @@ def build_content_prompt(url: str) -> str:
         "    - General product descriptions or feature lists\n"
         "  Set has_promotion=true and populate promotion_text with the exact visible promo text.\n"
         "  Set has_promotion=false and promotion_text='' if no genuine promo present.\n"
-        "  Set page-level has_promotions=true if ANY card has has_promotion=true.\n"
+        "  Set page-level has_promotions=true if ANY card has has_promotion=true OR other_promotions is non-empty.\n"
+        "\n"
+        "## other_promotions (page-level / non-card promos)\n"
+        "  Use the other_promotions array ONLY for genuine promotional offers that are NOT tied to a specific\n"
+        "  product card row in cards[] — e.g. site-wide sticky banners, newsletter signup bonuses in the header,\n"
+        "  or editorial coupon callouts that are not duplicated on any FPO/product/carousel card.\n"
+        "  Do NOT duplicate a promo that already appears on a card: card promos belong in that card's\n"
+        "  has_promotion / promotion_text only.\n"
+        "  Each item: description (visible offer text), code (coupon code or ''), affiliate_link (destination URL or ''),\n"
+        "  item_id (product id if the promo references one, else '').\n"
+        "  If there are no such standalone promos, set other_promotions to [].\n"
         "\n"
         "## Credit cards\n"
         "  Credit card pages are built differently — source code structure differs from banking/insurance.\n"
@@ -237,6 +290,22 @@ def _build_hints(raw_html: str) -> str:
     """Surface FPO banners, superlative badges, and star-rating elements to help the model."""
     soup = BeautifulSoup(raw_html, "lxml")
     hints: list[str] = []
+
+    # TemplateName is usually present in script data and gets stripped by clean_html().
+    # Surface it here from raw HTML so the model can still classify card types correctly.
+    for pattern in (r'"TemplateName"\s*:\s*"([^"]+)"', r'"templateName"\s*:\s*"([^"]+)"'):
+        match = re.search(pattern, raw_html, flags=re.IGNORECASE)
+        if not match:
+            continue
+        template_name = (match.group(1) or "").strip()
+        if not template_name:
+            continue
+        hints.append(f"template_name: {template_name}")
+        if template_name.lower() == "best listing v2":
+            hints.append(
+                "template_hint: Best Listing V2 detected."
+            )
+        break
 
     # FPO / partner offer containers
     for el in soup.select("[class*='featured'], [class*='partner'], [class*='fpo'], [class*='sponsored']")[:10]:

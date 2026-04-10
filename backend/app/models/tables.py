@@ -115,9 +115,12 @@ class ContentPage(Base):
     first_seen = Column(Date, nullable=False, default=date.today)
     last_seen = Column(Date, nullable=False, default=date.today)
     sessions = Column(Integer)
+    # On-page editorial stamp (DOM / Audited & Verified), not article:modified_time alone
+    audited_verified_at = Column(DateTime, nullable=True)
     catalogued = Column(Integer, nullable=False, default=0)  # 0=pending, 1=done, 2=error
     fpo_count = Column(Integer, nullable=False, default=0)
     product_card_count = Column(Integer, nullable=False, default=0)
+    carousel_card_count = Column(Integer, nullable=False, default=0)
     has_promotions = Column(Boolean, nullable=False, default=False)
     # Airtable sync fields
     airtable_id = Column(String(255), nullable=True)
@@ -155,9 +158,13 @@ class ContentListing(Base):
     extract_id = Column(Integer, nullable=False, index=True)  # FK to content_page_extracts.id
 
     # Card classification
-    # Values: fpo | product_card | llm_template_card | credit_card_fpo
+    # Values: fpo | product_card | credit_card_fpo | carousel_card
     card_type = Column(String(64), nullable=False)
-    # 0 = FPO, 1–N = non-monetised product cards (derived from DOM order)
+    # main = hero + main ranked list; carousel = inside a swiper/carousel rail (includes FPO-in-carousel)
+    listing_section = Column(String(16), nullable=False, default="main")
+    # 1-based rail index when listing_section=carousel; NULL when main
+    carousel_rail_index = Column(Integer, nullable=True)
+    # Position within section: main FPO=0, main products 1..N; each carousel rail restarts at 1..M
     position = Column(Integer, nullable=True)
     is_monetised = Column(Boolean, nullable=False, default=False)
 
@@ -182,7 +189,7 @@ class ContentListing(Base):
     button_link_type = Column(String(16), nullable=True)     # internal | external | none
     button_link_nofollow = Column(Boolean, nullable=True)
 
-    # Product name link (LLM template cards only)
+    # Product name link when present
     name_link_url = Column(Text, nullable=True)
     name_link_type = Column(String(16), nullable=True)       # internal | external | none
     name_link_nofollow = Column(Boolean, nullable=True)

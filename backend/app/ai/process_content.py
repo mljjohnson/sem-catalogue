@@ -10,6 +10,7 @@ Entry point: process_content_url(url)
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import date, datetime
 from typing import Any, Dict, Optional
@@ -24,6 +25,7 @@ from app.crawler.scrape import fetch_html, fetch_screenshot
 from app.models.db import get_session
 from app.models.tables import ContentListing, ContentPage, ContentPageExtract
 from app.utils.canonical import normalize_url, page_id_from_canonical
+from app.utils.forbes_dates import extract_audited_verified_from_html
 
 
 # ---------------------------------------------------------------------------
@@ -42,6 +44,7 @@ def _upsert_content_page(
     has_promotions: bool = False,
     fpo_count: int = 0,
     product_card_count: int = 0,
+    carousel_card_count: int = 0,
     catalogued: int = 1,
     # Airtable fields — only set when provided, never overwrite with None
     airtable_id: Optional[str] = None,
@@ -49,6 +52,7 @@ def _upsert_content_page(
     team: Optional[str] = None,
     brand: Optional[str] = None,
     page_status: Optional[str] = None,
+    audited_verified_at: Optional[datetime] = None,
 ) -> None:
     """Update existing row for this page_id, or insert if not found.
 
@@ -71,6 +75,7 @@ def _upsert_content_page(
         existing.has_promotions = has_promotions
         existing.fpo_count = fpo_count
         existing.product_card_count = product_card_count
+        existing.carousel_card_count = carousel_card_count
         existing.catalogued = catalogued
         existing.last_seen = today
         # Only overwrite Airtable/metadata fields when explicitly provided
@@ -88,6 +93,8 @@ def _upsert_content_page(
             existing.brand = brand
         if page_status is not None:
             existing.page_status = page_status
+        if audited_verified_at is not None:
+            existing.audited_verified_at = audited_verified_at
     else:
         session.add(ContentPage(
             page_id=page_id,
@@ -99,6 +106,7 @@ def _upsert_content_page(
             has_promotions=has_promotions,
             fpo_count=fpo_count,
             product_card_count=product_card_count,
+            carousel_card_count=carousel_card_count,
             catalogued=catalogued,
             first_seen=today,
             last_seen=today,
@@ -107,6 +115,7 @@ def _upsert_content_page(
             team=team,
             brand=brand,
             page_status=page_status,
+            audited_verified_at=audited_verified_at,
         ))
 
 
@@ -143,12 +152,31 @@ def _save_content_listings(session, *, page_id: str, extract_id: int, cards: lis
         btn = _link("button_link")
         name = _link("name_link")
 
+        card_type = card.get("card_type", "product_card")
+        # Business rule: only explicit FPO placements are monetised.
+        is_monetised = card_type in ("fpo", "credit_card_fpo")
+
+        section = (card.get("listing_section") or "main").strip().lower()
+        if section not in ("main", "carousel"):
+            section = "main"
+        rail_raw = card.get("carousel_rail_index")
+        try:
+            rail_idx = int(rail_raw) if rail_raw is not None else 0
+        except (TypeError, ValueError):
+            rail_idx = 0
+        if section == "main":
+            rail_idx = None
+        elif rail_idx < 1:
+            rail_idx = 1
+
         listing = ContentListing(
             page_id=page_id,
             extract_id=extract_id,
-            card_type=card.get("card_type", "product_card"),
+            card_type=card_type,
+            listing_section=section,
+            carousel_rail_index=rail_idx,
             position=card.get("position"),
-            is_monetised=bool(card.get("is_monetised", False)),
+            is_monetised=is_monetised,
             brand_name=card.get("brand_name") or None,
             product_name=card.get("product_name") or None,
             superlative=card.get("superlative") or None,
@@ -173,11 +201,16 @@ def _save_content_listings(session, *, page_id: str, extract_id: int, cards: lis
         session.add(listing)
 
 
-def _count_cards(cards: list[dict]) -> tuple[int, int]:
-    """Return (fpo_count, product_card_count)."""
+def _count_cards(cards: list[dict]) -> tuple[int, int, int]:
+    """Return (fpo_count, main product_card_count, carousel_card_count)."""
     fpo = sum(1 for c in cards if c.get("card_type") in ("fpo", "credit_card_fpo"))
-    product = sum(1 for c in cards if c.get("card_type") in ("product_card", "llm_template_card"))
-    return fpo, product
+    product = sum(
+        1 for c in cards
+        if c.get("card_type") == "product_card"
+        and (c.get("listing_section") or "main") == "main"
+    )
+    carousel = sum(1 for c in cards if c.get("card_type") == "carousel_card")
+    return fpo, product, carousel
 
 
 def _find_existing(session, url: str) -> Optional[ContentPage]:
@@ -201,6 +234,89 @@ def _is_context_or_token_error(err: Exception) -> bool:
         "prompt is too long",
     )
     return any(h in msg for h in hints)
+
+
+def _normalise_cards(cards: list[dict]) -> list[dict]:
+    """
+    Normalize model output to match current contract:
+    - llm_template_card is folded into product_card
+    - only FPO variants are monetised
+    - listing_section / carousel_rail_index defaults
+    """
+    normalised: list[dict] = []
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        item = dict(card)
+        card_type = item.get("card_type", "product_card")
+        if card_type == "llm_template_card":
+            card_type = "product_card"
+        item["card_type"] = card_type
+
+        section = (item.get("listing_section") or "").strip().lower()
+        if section not in ("main", "carousel"):
+            section = "carousel" if card_type == "carousel_card" else "main"
+        item["listing_section"] = section
+
+        # Non-FPO cards in a carousel rail should be carousel_card for counts/filters.
+        if section == "carousel" and card_type == "product_card":
+            card_type = "carousel_card"
+            item["card_type"] = card_type
+
+        rail_raw = item.get("carousel_rail_index")
+        try:
+            rail_idx = int(rail_raw) if rail_raw is not None else 0
+        except (TypeError, ValueError):
+            rail_idx = 0
+        if section == "main":
+            item["carousel_rail_index"] = 0
+        else:
+            item["carousel_rail_index"] = rail_idx if rail_idx >= 1 else 1
+
+        # Main FPO placement uses position 0; carousel FPOs keep per-rail positions from the model.
+        if section == "main" and card_type in ("fpo", "credit_card_fpo"):
+            item["position"] = 0
+
+        item["is_monetised"] = card_type in ("fpo", "credit_card_fpo")
+        normalised.append(item)
+    return normalised
+
+
+def _normalize_other_promotions_and_flags(data: dict, cards: list[dict]) -> None:
+    """Ensure other_promotions is well-formed; set has_promotions from cards + standalone promos."""
+    raw = data.get("other_promotions")
+    if not isinstance(raw, list):
+        data["other_promotions"] = []
+    else:
+        cleaned: list[dict] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            cleaned.append(
+                {
+                    "description": str(item.get("description") or ""),
+                    "code": str(item.get("code") or ""),
+                    "affiliate_link": str(item.get("affiliate_link") or ""),
+                    "item_id": str(item.get("item_id") or ""),
+                }
+            )
+        data["other_promotions"] = cleaned
+    any_card_promo = any(bool(c.get("has_promotion")) for c in cards)
+    any_standalone = len(data["other_promotions"]) > 0
+    data["has_promotions"] = bool(data.get("has_promotions")) or any_card_promo or any_standalone
+
+
+def _detect_llm_template(raw_html: str) -> bool:
+    """Detect Best Listing V2 template marker from raw HTML/script payloads."""
+    if not raw_html:
+        return False
+    for pattern in (r'"TemplateName"\s*:\s*"([^"]+)"', r'"templateName"\s*:\s*"([^"]+)"'):
+        match = re.search(pattern, raw_html, flags=re.IGNORECASE)
+        if not match:
+            continue
+        template_name = (match.group(1) or "").strip().lower()
+        return template_name == "best listing v2"
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +372,17 @@ async def process_content_url(
         raise RuntimeError(f"[content] Network error fetching {url} after retry (status 599)")
 
     logger.info("[content] HTML fetched status={} bytes={}", html_status, len(html or ""))
+
+    av_meta = extract_audited_verified_from_html(html or "")
+    audited_verified_at: Optional[datetime] = av_meta.get("parsed_dt")
+    if audited_verified_at:
+        logger.info(
+            "[content] Audited & Verified: {} (selector={})",
+            audited_verified_at.isoformat(),
+            av_meta.get("selector"),
+        )
+    elif av_meta.get("parse_error"):
+        logger.debug("[content] Audited & Verified not parsed: {}", av_meta.get("parse_error"))
 
     # ── Redirects / 404 ────────────────────────────────────────────────────
     if int(html_status or 0) in (301, 302, 303, 307, 308):
@@ -333,8 +460,13 @@ async def process_content_url(
     logger.info("[content] OpenAI done in {:.2f}s", time.perf_counter() - t0)
 
     cards: list[dict] = data.get("cards", []) if isinstance(data, dict) else []
+    cards = _normalise_cards(cards)
+    if isinstance(data, dict):
+        data["cards"] = cards
+        data["is_llm_template"] = _detect_llm_template(html or "")
+        _normalize_other_promotions_and_flags(data, cards)
     has_promotions = bool(data.get("has_promotions")) if isinstance(data, dict) else False
-    fpo_count, product_card_count = _count_cards(cards)
+    fpo_count, product_card_count, carousel_card_count = _count_cards(cards)
 
     # Determine canonical
     canonical = extract_canonical(html or "", url)
@@ -373,18 +505,20 @@ async def process_content_url(
             has_promotions=has_promotions,
             fpo_count=fpo_count,
             product_card_count=product_card_count,
+            carousel_card_count=carousel_card_count,
             catalogued=1,
             airtable_id=airtable_id,
             channel=channel,
             team=team,
             brand=brand,
             page_status=page_status,
+            audited_verified_at=audited_verified_at,
         )
         session.commit()
 
     logger.info(
-        "[content] Saved {} — {} cards ({} FPO, {} product), has_promotions={}",
-        url, len(cards), fpo_count, product_card_count, has_promotions,
+        "[content] Saved {} — {} cards ({} FPO, {} main products, {} carousel cards), has_promotions={}",
+        url, len(cards), fpo_count, product_card_count, carousel_card_count, has_promotions,
     )
 
     return {
@@ -396,5 +530,7 @@ async def process_content_url(
         "cards": len(cards),
         "fpo_count": fpo_count,
         "product_card_count": product_card_count,
+        "carousel_card_count": carousel_card_count,
         "has_promotions": has_promotions,
+        "audited_verified_at": audited_verified_at.isoformat() if audited_verified_at else None,
     }

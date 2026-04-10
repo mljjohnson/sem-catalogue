@@ -1,6 +1,18 @@
+/** From extract JSON — offers not duplicated on any FPO/product/carousel card */
+export type StandalonePromotion = {
+  description?: string;
+  code?: string;
+  affiliate_link?: string;
+  item_id?: string;
+};
+
 export type ListingSummary = {
   id: number;
-  card_type: "fpo" | "product_card" | "llm_template_card" | "credit_card_fpo" | "carousel_card";
+  card_type: "fpo" | "product_card" | "credit_card_fpo" | "carousel_card";
+  /** main = hero + ranked list; carousel = swiper rail (includes FPO-in-carousel). */
+  listing_section?: "main" | "carousel" | null;
+  /** 1-based rail index when listing_section is carousel. */
+  carousel_rail_index?: number | null;
   position: number | null;
   is_monetised: boolean;
   brand_name: string | null;
@@ -48,16 +60,20 @@ export type ContentPage = {
   primary_category: string | null;
   first_seen: string | null;
   last_seen: string | null;
+  /** Editorial on-page stamp (Audited & Verified), ISO string; not article modified time */
+  audited_verified_at: string | null;
   sessions: number | null;
   catalogued: number;
   fpo_count: number;
   product_card_count: number;
+  carousel_card_count: number;
   has_promotions: boolean;
   airtable_id: string | null;
   channel: string | null;
   team: string | null;
   brand: string | null;
   page_status: string | null;
+  is_llm_template: boolean;
   listings: ListingSummary[];
 };
 
@@ -74,6 +90,8 @@ export type ContentFilters = {
   vertical?: string;
   primary_category?: string;
   card_type?: string;
+  /** Page type (Best Listing V2), not widget type. */
+  is_llm_template?: boolean | null;
   has_promotions?: boolean | null;
   is_monetised?: boolean | null;
   catalogued?: number | null;
