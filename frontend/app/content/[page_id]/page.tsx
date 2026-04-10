@@ -4,7 +4,7 @@ import React from "react";
 import "@ant-design/v5-patch-for-react-19";
 import { useParams } from "next/navigation";
 import axios from "axios";
-import { Card, Typography, Tag, Table, Skeleton, Space } from "antd";
+import { Card, Typography, Tag, Table, Skeleton, Space, Tooltip } from "antd";
 import { CONTENT_API_BASE } from "../../../src/lib/api_content";
 import { formatListingPositionText, isCarouselSection } from "../../../src/lib/content_listing";
 import type { ContentPage, ListingDetail, StandalonePromotion } from "../../../src/types_content";
@@ -23,6 +23,17 @@ type ContentPageResponse = {
   standalone_promotions?: StandalonePromotion[];
   error?: string;
 };
+
+function AffiliateUrlCell({ url, label }: { url: string | null | undefined; label: string }) {
+  if (!url) return <>—</>;
+  return (
+    <Tooltip title={<span style={{ wordBreak: "break-all", display: "block", maxWidth: 480 }}>{url}</span>}>
+      <a href={url} target="_blank" rel="noreferrer" style={{ whiteSpace: "nowrap" }}>
+        {label}
+      </a>
+    </Tooltip>
+  );
+}
 
 function ListingPromoCell({ r }: { r: ListingDetail }) {
   if (!r.has_promotion) return <>—</>;
@@ -147,10 +158,10 @@ export default function ContentPageDetail() {
                     render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
                   },
                   {
-                    title: "Widget type",
+                    title: "Widget component type",
                     dataIndex: "card_type",
                     key: "card_type",
-                    width: 150,
+                    width: 170,
                     render: (v: ListingDetail["card_type"], r: ListingDetail) => {
                       if (v === "fpo" || v === "credit_card_fpo") {
                         return (
@@ -165,16 +176,19 @@ export default function ContentPageDetail() {
                     },
                   },
                   { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140, render: (v: string | null) => v || "—" },
-                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 220, render: (v: string | null, r: ListingDetail) => (
-                    <Space direction="vertical" size={0}>
-                      <span>{v || "—"}</span>
-                      {r.item_id && (
-                        <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>
-                          Product ID: {r.item_id}
-                        </Typography.Text>
-                      )}
-                    </Space>
-                  )},
+                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string | null) => v || "—" },
+                  {
+                    title: "Product ID",
+                    dataIndex: "item_id",
+                    key: "item_id",
+                    width: 130,
+                    render: (v: string | null) =>
+                      v ? (
+                        <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+                      ) : (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+                      ),
+                  },
                   {
                     title: "Superlative",
                     dataIndex: "superlative",
@@ -202,22 +216,15 @@ export default function ContentPageDetail() {
                     title: "Image link",
                     dataIndex: "image_link_url",
                     key: "image_link_url",
-                    width: 280,
-                    render: (v: string | null) =>
-                      v ? (
-                        <a href={v} target="_blank" rel="noreferrer">
-                          Open image link
-                        </a>
-                      ) : (
-                        "—"
-                      ),
+                    width: 200,
+                    render: (v: string | null) => <AffiliateUrlCell url={v} label="Open image link" />,
                   },
                   {
                     title: "Button Link",
                     dataIndex: "button_link_url",
                     key: "button_link_url",
-                    width: 280,
-                    render: (v: string | null) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>{v}</a> : "—"),
+                    width: 200,
+                    render: (v: string | null) => <AffiliateUrlCell url={v} label="Open button link" />,
                   },
                   {
                     title: "Promo",
@@ -248,10 +255,10 @@ export default function ContentPageDetail() {
                   render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
                 },
                 {
-                  title: "Widget type",
+                  title: "Widget component type",
                   dataIndex: "card_type",
                   key: "card_type",
-                  width: 150,
+                  width: 170,
                   render: (v: ListingDetail["card_type"]) => {
                     if (v === "fpo" || v === "credit_card_fpo") {
                       return (
@@ -265,46 +272,32 @@ export default function ContentPageDetail() {
                   },
                 },
                 { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 160, render: (v: string | null) => v || "—" },
+                { title: "Product", dataIndex: "product_name", key: "product_name", width: 200, render: (v: string | null) => v || "—" },
                 {
-                  title: "Product",
-                  dataIndex: "product_name",
-                  key: "product_name",
-                  width: 260,
-                  render: (v: string | null, r: ListingDetail) => (
-                    <Space direction="vertical" size={0}>
-                      <span>{v || "—"}</span>
-                      {r.item_id ? (
-                        <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>
-                          Product ID: {r.item_id}
-                        </Typography.Text>
-                      ) : (
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          Product ID: —
-                        </Typography.Text>
-                      )}
-                    </Space>
-                  ),
+                  title: "Product ID",
+                  dataIndex: "item_id",
+                  key: "item_id",
+                  width: 130,
+                  render: (v: string | null) =>
+                    v ? (
+                      <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+                    ) : (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+                    ),
                 },
                 {
                   title: "Image link",
                   dataIndex: "image_link_url",
                   key: "image_link_url",
-                  width: 280,
-                  render: (v: string | null) =>
-                    v ? (
-                      <a href={v} target="_blank" rel="noreferrer">
-                        Open image link
-                      </a>
-                    ) : (
-                      "—"
-                    ),
+                  width: 200,
+                  render: (v: string | null) => <AffiliateUrlCell url={v} label="Open image link" />,
                 },
                 {
                   title: "Button Link",
                   dataIndex: "button_link_url",
                   key: "button_link_url",
-                  width: 300,
-                  render: (v: string | null) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>{v}</a> : "—"),
+                  width: 200,
+                  render: (v: string | null) => <AffiliateUrlCell url={v} label="Open button link" />,
                 },
                 {
                   title: "Promo",
@@ -338,16 +331,19 @@ export default function ContentPageDetail() {
                   title: "Description",
                   dataIndex: "description",
                   key: "description",
-                  render: (v: string, r: StandalonePromotion) => (
-                    <Space direction="vertical" size={0}>
-                      {v ? <span>{v}</span> : null}
-                      {r.item_id ? (
-                        <Typography.Text type="secondary" code copyable style={{ fontSize: 12 }}>
-                          Product ID: {r.item_id}
-                        </Typography.Text>
-                      ) : null}
-                    </Space>
-                  ),
+                  render: (v: string) => (v ? <span>{v}</span> : <Typography.Text type="secondary">—</Typography.Text>),
+                },
+                {
+                  title: "Product ID",
+                  dataIndex: "item_id",
+                  key: "item_id",
+                  width: 130,
+                  render: (v: string | undefined) =>
+                    v ? (
+                      <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+                    ) : (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+                    ),
                 },
                 { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : <span />) },
                 { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },

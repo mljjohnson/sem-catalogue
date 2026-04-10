@@ -37,11 +37,13 @@ export async function fetchContentPages(filters: ContentFilters): Promise<Conten
   const query = buildQuery({
     search: filters.search,
     brand_name: filters.brand_name,
+    product_id: filters.product_id,
     vertical: filters.vertical,
     primary_category: filters.primary_category,
     card_type: filters.card_type,
     is_llm_template: filters.is_llm_template ?? undefined,
     has_promotions: filters.has_promotions ?? undefined,
+    has_lto: filters.has_lto ?? undefined,
     is_monetised: filters.is_monetised ?? undefined,
     catalogued: filters.catalogued ?? undefined,
     limit: filters.limit ?? 50,
@@ -55,11 +57,13 @@ export function buildContentExportCsvUrl(filters: ContentFilters): string {
   const query = buildQuery({
     search: filters.search,
     brand_name: filters.brand_name,
+    product_id: filters.product_id,
     vertical: filters.vertical,
     primary_category: filters.primary_category,
     card_type: filters.card_type,
     is_llm_template: filters.is_llm_template ?? undefined,
     has_promotions: filters.has_promotions ?? undefined,
+    has_lto: filters.has_lto ?? undefined,
     is_monetised: filters.is_monetised ?? undefined,
     catalogued: filters.catalogued ?? undefined,
   });

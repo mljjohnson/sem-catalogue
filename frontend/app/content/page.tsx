@@ -35,12 +35,22 @@ function PromoTag({ isLto, text }: { isLto: boolean; text?: string | null }) {
 
 // ── Affiliate link cell ───────────────────────────────────────────────────────
 
-function AffiliateLink({ url }: { url: string | null | undefined; nofollow?: boolean | null }) {
+function AffiliateLink({
+  url,
+  label,
+}: {
+  url: string | null | undefined;
+  /** Short label in the cell; full URL shown in tooltip on hover */
+  label: string;
+}) {
   if (!url) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
   return (
-    <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#1677ff", wordBreak: "break-all" }}>
-      <LinkOutlined style={{ marginRight: 4 }} />{url}
-    </a>
+    <Tooltip title={<span style={{ wordBreak: "break-all", display: "block", maxWidth: 480 }}>{url}</span>}>
+      <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#1677ff", whiteSpace: "nowrap" }}>
+        <LinkOutlined style={{ marginRight: 4 }} />
+        {label}
+      </a>
+    </Tooltip>
   );
 }
 
@@ -87,17 +97,21 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     {
       title: "Product",
       dataIndex: "product_name",
-      width: 200,
-      render: (v: string | null, r: ListingSummary) => (
-        <div>
-          <div style={{ fontSize: 12, color: "#1677ff", fontWeight: 500 }}>{v || "—"}</div>
-          {r.item_id && (
-            <Tag style={{ marginTop: 3, fontSize: 10, fontFamily: "monospace", background: "#f5f5f5", borderColor: "#d9d9d9", color: "#595959" }}>
-              {r.item_id}
-            </Tag>
-          )}
-        </div>
+      width: 180,
+      render: (v: string | null) => (
+        <span style={{ fontSize: 12, color: "#1677ff", fontWeight: 500 }}>{v || "—"}</span>
       ),
+    },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      width: 130,
+      render: (v: string | null) =>
+        v ? (
+          <Text copyable style={{ fontSize: 11, fontFamily: "monospace" }}>{v}</Text>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
     },
     {
       title: "Superlative",
@@ -126,20 +140,20 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     },
     {
       title: "Image Link",
-      width: 280,
+      width: 200,
       render: (_: unknown, r: ListingSummary) => (
         <div>
-          <AffiliateLink url={r.image_link_url} nofollow={r.image_link_type === "external" ? r.image_link_nofollow : null} />
+          <AffiliateLink url={r.image_link_url} label="Open image link" />
           <NofollowBadge nofollow={r.image_link_nofollow} type={r.image_link_type} />
         </div>
       ),
     },
     {
       title: "Button Link",
-      width: 280,
+      width: 200,
       render: (_: unknown, r: ListingSummary) => (
         <div>
-          <AffiliateLink url={r.button_link_url} nofollow={r.button_link_type === "external" ? r.button_link_nofollow : null} />
+          <AffiliateLink url={r.button_link_url} label="Open button link" />
           <NofollowBadge nofollow={r.button_link_nofollow} type={r.button_link_type} />
         </div>
       ),
@@ -166,9 +180,90 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   );
 }
 
+/** Modal table: promo / LTO rows only — position, product, type, full promo copy */
+function PromoListingsTable({ listings }: { listings: ListingSummary[] }) {
+  if (!listings.length) {
+    return (
+      <Text type="secondary" style={{ padding: "8px 0", display: "block" }}>
+        No card-level promotions in the latest extract. The page may still have site-wide or editorial promos
+        (see “Other promotions” on the detail page).
+      </Text>
+    );
+  }
+
+  const cols: ColumnsType<ListingSummary> = [
+    {
+      title: "Pos",
+      width: 120,
+      render: (_: unknown, r: ListingSummary) => (
+        <span style={{ fontSize: 11 }}>{formatListingPositionText(r)}</span>
+      ),
+    },
+    {
+      title: "Brand",
+      dataIndex: "brand_name",
+      width: 130,
+      render: (v: string | null) => <span style={{ fontWeight: 500, fontSize: 12 }}>{v || "—"}</span>,
+    },
+    {
+      title: "Product",
+      dataIndex: "product_name",
+      width: 160,
+      render: (v: string | null) => <span style={{ fontSize: 12 }}>{v || "—"}</span>,
+    },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      width: 120,
+      render: (v: string | null) =>
+        v ? (
+          <Text copyable style={{ fontSize: 11, fontFamily: "monospace" }}>{v}</Text>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
+    },
+    {
+      title: "Type",
+      width: 88,
+      align: "center" as const,
+      render: (_: unknown, r: ListingSummary) =>
+        r.is_lto ? <Tag style={LTO_STYLE}>LTO</Tag> : <Tag style={PROMO_STYLE}>Promo</Tag>,
+    },
+    {
+      title: "Promotion text",
+      dataIndex: "promotion_text",
+      ellipsis: true,
+      render: (v: string | null) =>
+        v ? (
+          <span style={{ fontSize: 12, whiteSpace: "normal" }}>{v}</span>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
+    },
+  ];
+
+  return (
+    <Table
+      dataSource={listings}
+      columns={cols}
+      rowKey="id"
+      size="small"
+      pagination={false}
+      scroll={{ x: "max-content" }}
+    />
+  );
+}
+
 // ── Main dashboard ─────────────────────────────────────────────────────────────
 
-type ListModal = { open: boolean; title: string; items?: string[]; listings?: ListingSummary[] };
+type ListModal = {
+  open: boolean;
+  title: string;
+  items?: string[];
+  listings?: ListingSummary[];
+  /** 'promo' = compact promo/LTO table; default = full listings table */
+  variant?: "listings" | "promo";
+};
 
 function ContentDashboard() {
   const [filters, setFilters] = React.useState<ContentFilters>({ limit: 50, offset: 0 });
@@ -189,7 +284,7 @@ function ContentDashboard() {
 
   const openModal = (modal: Omit<ListModal, "open">) =>
     setListModal({ open: true, ...modal });
-  const closeModal = () => setListModal({ open: false, title: "" });
+  const closeModal = () => setListModal({ open: false, title: "", variant: undefined });
 
   const getFpoListings = (page: ContentPage): ListingSummary[] =>
     page.listings.filter((l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo");
@@ -270,17 +365,10 @@ function ContentDashboard() {
       render: (v: number, r: ContentPage) => {
         if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         const fpoListings = getFpoListings(r);
-        const fpoPartners = [
-          ...new Set(
-            fpoListings
-              .map((l) => l.brand_name)
-              .filter(Boolean)
-          ),
-        ] as string[];
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "FPO", items: fpoPartners, listings: fpoListings })}
+            onClick={() => openModal({ title: "FPO", listings: fpoListings })}
           >
             {v}
           </Button>
@@ -321,11 +409,10 @@ function ContentDashboard() {
         const n = r.carousel_card_count ?? 0;
         if (!n) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         const carouselListings = getCarouselListings(r).filter((l) => l.card_type === "carousel_card");
-        const names = [...new Set(carouselListings.map((l) => l.product_name).filter(Boolean))] as string[];
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Carousel cards", items: names, listings: carouselListings })}
+            onClick={() => openModal({ title: "Carousel cards", listings: carouselListings })}
           >
             {n}
           </Button>
@@ -333,32 +420,49 @@ function ContentDashboard() {
       },
     },
     {
-      title: "Item IDs",
+      title: "Product IDs",
       width: 90,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
-        const itemIds = [...new Set(
-          r.listings.filter((l) => !isCarouselSection(l)).map((l) => l.item_id).filter(Boolean)
+        const productIds = [...new Set(
+          r.listings.map((l) => l.item_id).filter(Boolean)
         )] as string[];
-        if (!itemIds.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        if (!productIds.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Item IDs", items: itemIds })}
+            onClick={() => openModal({ title: "Product IDs", items: productIds })}
           >
-            {itemIds.length}
+            {productIds.length}
           </Button>
         );
       },
     },
     {
       title: "Promo",
-      width: 70,
+      width: 72,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
         if (!r.has_promotions) return null;
+        const promoListings = r.listings.filter((l) => l.has_promotion || l.is_lto);
         const hasLto = r.listings.some((l) => l.is_lto);
-        return <PromoTag isLto={hasLto} />;
+        return (
+          <Button
+            type="text"
+            size="small"
+            aria-label="View promotions and LTOs"
+            onClick={() =>
+              openModal({
+                title: "Promotions & LTOs",
+                listings: promoListings,
+                variant: "promo",
+              })
+            }
+            style={{ padding: 0, height: "auto", lineHeight: "inherit" }}
+          >
+            <PromoTag isLto={hasLto} />
+          </Button>
+        );
       },
     },
     {
@@ -422,7 +526,7 @@ function ContentDashboard() {
 
             {/* Row 1: searches + segmented filters */}
             <div className="filters-row-1">
-              <div style={{ gridColumn: "span 3" }}>
+              <div style={{ gridColumn: "span 2" }}>
                 <Input.Search
                   allowClear
                   placeholder="Filter by URL…"
@@ -431,7 +535,7 @@ function ContentDashboard() {
                   style={{ width: "100%" }}
                 />
               </div>
-              <div style={{ gridColumn: "span 3" }}>
+              <div style={{ gridColumn: "span 2" }}>
                 <Input.Search
                   allowClear
                   placeholder="Filter by brand…"
@@ -441,10 +545,11 @@ function ContentDashboard() {
                 />
               </div>
               <Space
-                align="center" size={6}
+                align="center"
+                size={10}
                 style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
               >
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Promo</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 44 }}>Promo</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
                   options={[
@@ -463,10 +568,71 @@ function ContentDashboard() {
                   }}
                 />
               </Space>
-              <div style={{ gridColumn: "span 4" }}>
+              <Space
+                align="center"
+                size={10}
+                style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
+              >
+                <Typography.Text
+                  type="secondary"
+                  style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 36 }}
+                  title="Limited Time Offer (card-level)"
+                >
+                  LTO
+                </Typography.Text>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Yes", value: "yes" },
+                    { label: "No", value: "no" },
+                  ]}
+                  value={
+                    filters.has_lto === undefined || filters.has_lto === null
+                      ? "all"
+                      : filters.has_lto ? "yes" : "no"
+                  }
+                  onChange={(v) => {
+                    const map: Record<string, boolean | undefined> = { all: undefined, yes: true, no: false };
+                    setFilter("has_lto", map[v as string]);
+                  }}
+                />
+              </Space>
+              <Space
+                align="center"
+                size={10}
+                style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
+              >
+                <Typography.Text
+                  type="secondary"
+                  style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 88 }}
+                  title="Best Listing V2"
+                >
+                  LLM template
+                </Typography.Text>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Yes", value: "yes" },
+                    { label: "No", value: "no" },
+                  ]}
+                  value={
+                    filters.is_llm_template === undefined || filters.is_llm_template === null
+                      ? "all"
+                      : filters.is_llm_template ? "yes" : "no"
+                  }
+                  onChange={(v) => {
+                    const map: Record<string, boolean | undefined> = { all: undefined, yes: true, no: false };
+                    setFilter("is_llm_template", map[v as string]);
+                  }}
+                />
+              </Space>
+              <div style={{ gridColumn: "span 2" }}>
                 <Select
                   allowClear
-                  placeholder="Widget type…"
+                  placeholder="Widget component type…"
+                  aria-label="Filter by widget component type"
                   style={{ width: "100%" }}
                   value={filters.card_type ?? undefined}
                   onChange={(v) => setFilter("card_type", v)}
@@ -514,26 +680,13 @@ function ContentDashboard() {
                 </Select>
               </div>
               <div style={{ gridColumn: "span 3" }}>
-                <Select
+                <Input.Search
                   allowClear
-                  placeholder="Page type…"
+                  placeholder="Filter by Product ID…"
+                  onSearch={(v) => setFilter("product_id", v || undefined)}
+                  enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
                   style={{ width: "100%" }}
-                  value={
-                    filters.is_llm_template === true
-                      ? "true"
-                      : filters.is_llm_template === false
-                        ? "false"
-                        : undefined
-                  }
-                  onChange={(v) => {
-                    if (v === "" || v === undefined) setFilter("is_llm_template", undefined);
-                    else setFilter("is_llm_template", v === "true");
-                  }}
-                >
-                  <Select.Option value="">All</Select.Option>
-                  <Select.Option value="true">LLM template (Best Listing V2)</Select.Option>
-                  <Select.Option value="false">Standard</Select.Option>
-                </Select>
+                />
               </div>
               <div style={{ gridColumn: "span 1" }} />
               <Space size={8} style={{ gridColumn: "span 2", justifySelf: "end" }}>
@@ -583,19 +736,26 @@ function ContentDashboard() {
         <Modal
           open={listModal.open}
           title={listModal.title}
-          width={listModal.listings ? 920 : 400}
+          width={listModal.listings ? (listModal.variant === "promo" ? 760 : 920) : 400}
           onCancel={closeModal}
           footer={<Button onClick={closeModal}>Close</Button>}
         >
-          {listModal.items && (
-            <List
-              size="small"
-              dataSource={listModal.items}
-              renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
-              locale={{ emptyText: "No items" }}
-            />
+          {listModal.listings ? (
+            listModal.variant === "promo" ? (
+              <PromoListingsTable listings={listModal.listings} />
+            ) : (
+              <ListingsTable listings={listModal.listings} />
+            )
+          ) : (
+            listModal.items && (
+              <List
+                size="small"
+                dataSource={listModal.items}
+                renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
+                locale={{ emptyText: "No items" }}
+              />
+            )
           )}
-          {listModal.listings && <ListingsTable listings={listModal.listings} />}
         </Modal>
       </div>
     </ConfigProvider>
