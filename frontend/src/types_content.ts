@@ -90,6 +90,12 @@ export type ContentPagesResponse = {
   pages: ContentPage[];
 };
 
+export type ContentFacetsResponse = {
+  brands: string[];
+  primary_categories: string[];
+  verticals: string[];
+};
+
 export type ContentFilters = {
   search?: string;
   brand_name?: string;

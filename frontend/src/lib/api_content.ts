@@ -1,5 +1,5 @@
 import axios from "axios";
-import type { ContentFilters, ContentPagesResponse } from "../types_content";
+import type { ContentFacetsResponse, ContentFilters, ContentPagesResponse } from "../types_content";
 
 function deriveContentApiBase(): string {
   // 1) Explicit content API URL wins
@@ -50,6 +50,11 @@ export async function fetchContentPages(filters: ContentFilters): Promise<Conten
     offset: filters.offset ?? 0,
   });
   const { data } = await axios.get<ContentPagesResponse>(`${CONTENT_API_BASE}/pages?${query}`);
+  return data;
+}
+
+export async function fetchContentFacets(): Promise<ContentFacetsResponse> {
+  const { data } = await axios.get<ContentFacetsResponse>(`${CONTENT_API_BASE}/facets`);
   return data;
 }
 
