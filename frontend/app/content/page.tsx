@@ -298,7 +298,7 @@ function ContentDashboard() {
     page.listings.filter((l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo");
 
   const getProductListings = (page: ContentPage): ListingSummary[] =>
-    page.listings.filter((l) => l.card_type === "product_card" && !isCarouselSection(l));
+    page.listings.filter((l) => Boolean(l.product_name));
 
   const getCarouselListings = (page: ContentPage): ListingSummary[] =>
     page.listings.filter((l) => isCarouselSection(l));
@@ -352,7 +352,7 @@ function ContentDashboard() {
       align: "center",
       render: (_: unknown, r: ContentPage) => {
         const brands = [...new Set(
-          r.listings.filter((l) => !isCarouselSection(l)).map((l) => l.brand_name).filter(Boolean)
+          r.listings.map((l) => l.brand_name).filter(Boolean)
         )] as string[];
         if (!brands.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
@@ -385,12 +385,11 @@ function ContentDashboard() {
     },
     {
       title: "Products",
-      dataIndex: "product_card_count",
       width: 82,
       align: "center",
-      render: (v: number, r: ContentPage) => {
-        if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+      render: (_: number, r: ContentPage) => {
         const productListings = getProductListings(r);
+        if (!productListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         const productNames = [
           ...new Set(
             productListings
@@ -401,9 +400,9 @@ function ContentDashboard() {
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Main list products", items: productNames, listings: productListings })}
+            onClick={() => openModal({ title: "Products", items: productNames, listings: productListings })}
           >
-            {v}
+            {productNames.length}
           </Button>
         );
       },
@@ -471,16 +470,6 @@ function ContentDashboard() {
             <PromoTag isLto={hasLto} />
           </Button>
         );
-      },
-    },
-    {
-      title: "Page Status",
-      dataIndex: "page_status",
-      width: 110,
-      align: "center",
-      render: (_: unknown, r: ContentPage) => {
-        const s = r.page_status || "Active";
-        return <Tag color={s === "Active" ? "green" : "orange"}>{s}</Tag>;
       },
     },
     {

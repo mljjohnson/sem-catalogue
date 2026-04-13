@@ -97,11 +97,19 @@ export default function ContentPageDetail() {
           ) : null}
         </Typography.Title>
         <Space direction="vertical" size={0} style={{ marginTop: 8 }}>
-          {page?.last_seen && (
-            <Typography.Text type="secondary" style={{ fontSize: 14 }}>
-              Last seen: {new Date(page.last_seen).toLocaleDateString()}
-            </Typography.Text>
-          )}
+          <Space size={8} align="center" wrap>
+            {page?.last_seen && (
+              <Typography.Text type="secondary" style={{ fontSize: 14 }}>
+                Last seen: {new Date(page.last_seen).toLocaleDateString()}
+              </Typography.Text>
+            )}
+            {page &&
+              (page.is_llm_template ? (
+                <Tag color="geekblue">LLM Template</Tag>
+              ) : (
+                <Tag>Standard Template</Tag>
+              ))}
+          </Space>
           {page?.audited_verified_at && (
             <Typography.Text type="secondary" style={{ fontSize: 14 }}>
               Audited & Verified:{" "}
