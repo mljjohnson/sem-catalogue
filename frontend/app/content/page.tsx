@@ -12,7 +12,7 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import Link from "next/link";
 import { useQuery, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fetchContentPages, buildContentExportCsvUrl } from "../../src/lib/api_content";
+import { fetchContentPages, fetchContentFacets, buildContentExportCsvUrl } from "../../src/lib/api_content";
 import { formatListingPositionText, isCarouselSection } from "../../src/lib/content_listing";
 import type { ContentPage, ListingSummary, ContentFilters } from "../../src/types_content";
 
@@ -274,6 +274,11 @@ function ContentDashboard() {
     queryFn: () => fetchContentPages(filters),
     placeholderData: (prev) => prev,
   });
+  const { data: facetsData } = useQuery({
+    queryKey: ["content-facets"],
+    queryFn: fetchContentFacets,
+    staleTime: 5 * 60 * 1000,
+  });
 
   const setFilter = (key: keyof ContentFilters, value: ContentFilters[keyof ContentFilters]) => {
     setFilters((f) => ({ ...f, [key]: value === "" ? undefined : value, offset: 0 }));
@@ -281,6 +286,9 @@ function ContentDashboard() {
 
   const pages: ContentPage[] = data?.pages ?? [];
   const total = data?.total ?? 0;
+  const brandOptions = (facetsData?.brands ?? []).map((b) => ({ label: b, value: b }));
+  const categoryOptions = (facetsData?.primary_categories ?? []).map((c) => ({ label: c, value: c }));
+  const verticalOptions = (facetsData?.verticals ?? []).map((v) => ({ label: v, value: v }));
 
   const openModal = (modal: Omit<ListModal, "open">) =>
     setListModal({ open: true, ...modal });
@@ -536,11 +544,14 @@ function ContentDashboard() {
                 />
               </div>
               <div style={{ gridColumn: "span 2" }}>
-                <Input.Search
+                <Select
+                  showSearch
                   allowClear
-                  placeholder="Filter by brand…"
-                  onSearch={(v) => setFilter("brand_name", v || undefined)}
-                  enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
+                  placeholder="Brands…"
+                  optionFilterProp="label"
+                  options={brandOptions}
+                  value={filters.brand_name ?? undefined}
+                  onChange={(v) => setFilter("brand_name", v || undefined)}
                   style={{ width: "100%" }}
                 />
               </div>
@@ -653,31 +664,20 @@ function ContentDashboard() {
                   showSearch allowClear placeholder="Categories…"
                   optionFilterProp="label"
                   style={{ width: "100%" }}
+                  options={categoryOptions}
+                  value={filters.primary_category ?? undefined}
                   onChange={(v) => setFilter("primary_category", v)}
-                >
-                  {[
-                    "Personal Checking", "Personal Savings", "CDs", "Credit Cards",
-                    "Personal Loans", "Mortgage", "Insurance", "Investing",
-                    "Budgeting", "Debt Relief", "Travel Insurance",
-                  ].map((c) => (
-                    <Select.Option key={c} value={c}>{c}</Select.Option>
-                  ))}
-                </Select>
+                />
               </div>
               <div style={{ gridColumn: "span 3" }}>
                 <Select
                   showSearch allowClear placeholder="Verticals…"
                   optionFilterProp="label"
                   style={{ width: "100%" }}
+                  options={verticalOptions}
+                  value={filters.vertical ?? undefined}
                   onChange={(v) => setFilter("vertical", v)}
-                >
-                  {[
-                    "Banking", "Credit Cards", "Insurance", "Investing",
-                    "Loans", "Mortgages", "Personal Finance", "Health",
-                  ].map((v) => (
-                    <Select.Option key={v} value={v}>{v}</Select.Option>
-                  ))}
-                </Select>
+                />
               </div>
               <div style={{ gridColumn: "span 3" }}>
                 <Input.Search

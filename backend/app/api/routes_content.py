@@ -229,6 +229,57 @@ def health():
     return {"status": "ok"}
 
 
+@router.get("/facets")
+def get_content_facets():
+    """Return global filter options for content dashboard dropdowns."""
+    with get_session() as session:
+        latest_pages_sq = (
+            select(func.max(ContentPage.id).label("max_id"))
+            .group_by(ContentPage.page_id)
+            .subquery()
+        )
+        latest_extract_sq = _latest_extract_sq()
+
+        brand_rows = session.execute(
+            select(ContentListing.brand_name)
+            .join(
+                latest_extract_sq,
+                and_(
+                    ContentListing.page_id == latest_extract_sq.c.page_id,
+                    ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+                ),
+            )
+            .where(ContentListing.brand_name.is_not(None))
+            .where(func.trim(ContentListing.brand_name) != "")
+            .distinct()
+            .order_by(ContentListing.brand_name.asc())
+        ).all()
+
+        category_rows = session.execute(
+            select(ContentPage.primary_category)
+            .where(ContentPage.id.in_(select(latest_pages_sq.c.max_id)))
+            .where(ContentPage.primary_category.is_not(None))
+            .where(func.trim(ContentPage.primary_category) != "")
+            .distinct()
+            .order_by(ContentPage.primary_category.asc())
+        ).all()
+
+        vertical_rows = session.execute(
+            select(ContentPage.vertical)
+            .where(ContentPage.id.in_(select(latest_pages_sq.c.max_id)))
+            .where(ContentPage.vertical.is_not(None))
+            .where(func.trim(ContentPage.vertical) != "")
+            .distinct()
+            .order_by(ContentPage.vertical.asc())
+        ).all()
+
+        return {
+            "brands": [row[0] for row in brand_rows],
+            "primary_categories": [row[0] for row in category_rows],
+            "verticals": [row[0] for row in vertical_rows],
+        }
+
+
 @router.get("/pages")
 def get_pages(
     search: Optional[str] = Query(None, description="Filter by URL substring"),
