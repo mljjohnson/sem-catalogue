@@ -307,7 +307,7 @@ function ContentDashboard() {
     {
       title: "URL",
       dataIndex: "url",
-      width: 320,
+      width: 460,
       render: (v: string, r: ContentPage) => {
         let display = v;
         try {
@@ -316,13 +316,22 @@ function ContentDashboard() {
         } catch {}
         return (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Paragraph
-              ellipsis={{ rows: 1 }}
-              style={{ marginBottom: 0, flex: 1 }}
-              title={v}
-            >
-              <a href={v} target="_blank" rel="noreferrer">{display}</a>
-            </Paragraph>
+            <div style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+              <a
+                href={v}
+                target="_blank"
+                rel="noreferrer"
+                title={v}
+                style={{
+                  whiteSpace: "normal",
+                  wordBreak: "break-all",
+                  display: "block",
+                  lineHeight: 1.35,
+                }}
+              >
+                {display}
+              </a>
+            </div>
             {r.airtable_id && (
               <Tooltip title="In Airtable">
                 <div style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#22c55e", flexShrink: 0 }} />

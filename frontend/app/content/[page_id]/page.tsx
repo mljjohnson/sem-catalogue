@@ -5,6 +5,7 @@ import "@ant-design/v5-patch-for-react-19";
 import { useParams } from "next/navigation";
 import axios from "axios";
 import { Card, Typography, Tag, Table, Skeleton, Space, Tooltip } from "antd";
+import { ExportOutlined } from "@ant-design/icons";
 import { CONTENT_API_BASE } from "../../../src/lib/api_content";
 import { formatListingPositionText, isCarouselSection } from "../../../src/lib/content_listing";
 import type { ContentPage, ListingDetail, StandalonePromotion } from "../../../src/types_content";
@@ -32,6 +33,30 @@ function AffiliateUrlCell({ url, label }: { url: string | null | undefined; labe
         {label}
       </a>
     </Tooltip>
+  );
+}
+
+function getLinkLabel(linkType: "internal" | "external" | "none" | null, fallback: string): string {
+  if (linkType === "external") return "External link";
+  if (linkType === "internal") return "Internal link";
+  return fallback;
+}
+
+function NofollowStatusTag({
+  linkType,
+  nofollow,
+}: {
+  linkType: "internal" | "external" | "none" | null;
+  nofollow: boolean | null;
+}) {
+  if (linkType !== "external") return null;
+  return (
+    <Tag
+      color={nofollow ? "green" : "volcano"}
+      style={{ marginInlineEnd: 0, borderRadius: 999 }}
+    >
+      {nofollow ? "Nofollow: Yes" : "Nofollow: No"}
+    </Tag>
   );
 }
 
@@ -86,6 +111,148 @@ export default function ContentPageDetail() {
     _uniqueKey: `standalone-${idx}-${p.description || ""}-${p.code || ""}`,
   }));
 
+  const downloadDetailCsv = React.useCallback(() => {
+    if (!page) return;
+
+    const headers = [
+      "row_type",
+      "page_id",
+      "url",
+      "vertical",
+      "primary_category",
+      "is_llm_template",
+      "last_seen",
+      "audited_verified_at",
+      "listing_section",
+      "carousel_rail_index",
+      "listing_position",
+      "card_type",
+      "is_monetised",
+      "brand_name",
+      "product_name",
+      "product_id",
+      "superlative",
+      "star_rating",
+      "has_cta",
+      "cta_text",
+      "image_link_url",
+      "image_link_type",
+      "image_link_nofollow",
+      "button_link_url",
+      "button_link_type",
+      "button_link_nofollow",
+      "name_link_url",
+      "name_link_type",
+      "name_link_nofollow",
+      "has_promotion",
+      "is_lto",
+      "promotion_text",
+      "standalone_description",
+      "standalone_code",
+      "standalone_affiliate_link",
+    ];
+
+    const escapeCsv = (value: unknown): string => {
+      const str = value === null || value === undefined ? "" : String(value);
+      if (/[",\n]/.test(str)) return `"${str.replace(/"/g, "\"\"")}"`;
+      return str;
+    };
+
+    const rows: string[][] = [];
+    for (const listing of listings) {
+      rows.push([
+        "listing",
+        page.page_id,
+        page.url || "",
+        page.vertical || "",
+        page.primary_category || "",
+        page.is_llm_template ? "true" : "false",
+        page.last_seen || "",
+        page.audited_verified_at || "",
+        listing.listing_section || "main",
+        listing.carousel_rail_index ?? "",
+        listing.position ?? "",
+        listing.card_type || "",
+        listing.is_monetised ? "true" : "false",
+        listing.brand_name || "",
+        listing.product_name || "",
+        listing.item_id || "",
+        listing.superlative || "",
+        listing.star_rating || "",
+        listing.has_cta ? "true" : "false",
+        listing.cta_text || "",
+        listing.image_link_url || "",
+        listing.image_link_type || "",
+        listing.image_link_nofollow === null ? "" : (listing.image_link_nofollow ? "true" : "false"),
+        listing.button_link_url || "",
+        listing.button_link_type || "",
+        listing.button_link_nofollow === null ? "" : (listing.button_link_nofollow ? "true" : "false"),
+        listing.name_link_url || "",
+        listing.name_link_type || "",
+        listing.name_link_nofollow === null ? "" : (listing.name_link_nofollow ? "true" : "false"),
+        listing.has_promotion ? "true" : "false",
+        listing.is_lto ? "true" : "false",
+        listing.promotion_text || "",
+        "",
+        "",
+        "",
+      ]);
+    }
+
+    for (const promo of standalonePromos) {
+      rows.push([
+        "standalone_promotion",
+        page.page_id,
+        page.url || "",
+        page.vertical || "",
+        page.primary_category || "",
+        page.is_llm_template ? "true" : "false",
+        page.last_seen || "",
+        page.audited_verified_at || "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        promo.item_id || "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        promo.description || "",
+        promo.code || "",
+        promo.affiliate_link || "",
+      ]);
+    }
+
+    const csvContent = [headers, ...rows]
+      .map((row) => row.map(escapeCsv).join(","))
+      .join("\n");
+    const blob = new Blob(["\uFEFF", csvContent], { type: "text/csv;charset=utf-8;" });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = `content_page_detail_${page.page_id}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(dlUrl);
+  }, [page, listings, standalonePromos]);
+
   return (
     <div style={{ padding: "40px 24px 24px", maxWidth: 1200, margin: "0 auto" }}>
       <div style={{ marginBottom: 24 }}>
@@ -103,12 +270,6 @@ export default function ContentPageDetail() {
                 Last seen: {new Date(page.last_seen).toLocaleDateString()}
               </Typography.Text>
             )}
-            {page &&
-              (page.is_llm_template ? (
-                <Tag color="geekblue">LLM Template</Tag>
-              ) : (
-                <Tag>Standard Template</Tag>
-              ))}
           </Space>
           {page?.audited_verified_at && (
             <Typography.Text type="secondary" style={{ fontSize: 14 }}>
@@ -148,7 +309,34 @@ export default function ContentPageDetail() {
         </Card>
       ) : (
         <>
-          <Card className="elevate fade-in" title={`Listings (${mainListings.length})`} style={{ marginBottom: 16 }}>
+          <Card
+            className="elevate fade-in"
+            title={(
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>{`Listings (${mainListings.length})`}</span>
+                <Space size={10} align="center">
+                  {page &&
+                    (page.is_llm_template ? (
+                      <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>LLM Template</Tag>
+                    ) : (
+                      <Tag style={{ marginInlineEnd: 0 }}>Standard Template</Tag>
+                    ))}
+                  <a
+                    href="#"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      downloadDetailCsv();
+                    }}
+                    style={{ fontSize: 13, fontWeight: 500 }}
+                  >
+                    <ExportOutlined style={{ marginRight: 6 }} />
+                    Export CSV
+                  </a>
+                </Space>
+              </div>
+            )}
+            style={{ marginBottom: 16 }}
+          >
             <Table<ListingDetail>
               rowKey={(r) => `${r.id}-${r.extract_id}`}
                 dataSource={mainListings}
@@ -232,7 +420,15 @@ export default function ContentPageDetail() {
                     dataIndex: "button_link_url",
                     key: "button_link_url",
                     width: 200,
-                    render: (v: string | null) => <AffiliateUrlCell url={v} label="Open button link" />,
+                    render: (_v: string | null, r: ListingDetail) => (
+                      <Space direction="vertical" size={4}>
+                        <AffiliateUrlCell
+                          url={r.button_link_url}
+                          label={getLinkLabel(r.button_link_type, "Button link")}
+                        />
+                        <NofollowStatusTag linkType={r.button_link_type} nofollow={r.button_link_nofollow} />
+                      </Space>
+                    ),
                   },
                   {
                     title: "Promo",
@@ -305,7 +501,15 @@ export default function ContentPageDetail() {
                   dataIndex: "button_link_url",
                   key: "button_link_url",
                   width: 200,
-                  render: (v: string | null) => <AffiliateUrlCell url={v} label="Open button link" />,
+                  render: (_v: string | null, r: ListingDetail) => (
+                    <Space direction="vertical" size={4}>
+                      <AffiliateUrlCell
+                        url={r.button_link_url}
+                        label={getLinkLabel(r.button_link_type, "Button link")}
+                      />
+                      <NofollowStatusTag linkType={r.button_link_type} nofollow={r.button_link_nofollow} />
+                    </Space>
+                  ),
                 },
                 {
                   title: "Promo",

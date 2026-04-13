@@ -535,52 +535,128 @@ def export_pages(
             for listing in listings_rows:
                 listings_by_page[listing.page_id].append(listing)
 
+        # Pull template flag from latest raw extract so export mirrors dashboard filter semantics.
+        is_llm_template_by_page: dict[str, bool] = {pid: False for pid in page_ids}
+        if page_ids:
+            latest_extracts_sq = (
+                select(
+                    ContentPageExtract.page_id.label("page_id"),
+                    func.max(ContentPageExtract.id).label("latest_extract_id"),
+                )
+                .where(ContentPageExtract.page_id.in_(page_ids))
+                .group_by(ContentPageExtract.page_id)
+                .subquery()
+            )
+            latest_extract_rows = session.execute(
+                select(ContentPageExtract).join(
+                    latest_extracts_sq,
+                    and_(
+                        ContentPageExtract.page_id == latest_extracts_sq.c.page_id,
+                        ContentPageExtract.id == latest_extracts_sq.c.latest_extract_id,
+                    ),
+                )
+            ).scalars().all()
+            for extract in latest_extract_rows:
+                payload = _parse_extract_json_blob(extract.data)
+                is_llm_template_by_page[extract.page_id] = bool(payload.get("is_llm_template", False))
+
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow([
-            "page_id", "url", "vertical", "primary_category",
-            "fpo_count", "product_card_count", "carousel_card_count", "has_promotions",
-            "sessions", "last_seen", "audited_verified_at", "catalogued",
-            # Listing columns (one row per listing)
-            "listing_section", "carousel_rail_index", "listing_position", "card_type", "is_monetised",
-            "brand_name", "product_name", "superlative", "star_rating",
+            "url",
+            "canonical_url",
+            "vertical",
+            "primary_category",
+            "is_llm_template",
+            "fpo_count",
+            "product_card_count",
+            "carousel_card_count",
+            "has_promotions",
+            "has_lto",
+            "sessions",
+            "last_seen",
+            "audited_verified_at",
+            "catalogued",
+            "listing_section",
+            "carousel_rail_index",
+            "listing_position",
+            "card_type",
+            "is_monetised",
+            "brand_name",
+            "product_name",
+            "item_id",
+            "superlative",
+            "star_rating",
             "cta_text",
-            "image_link_url", "image_link_type", "image_link_nofollow", "image_link_follow",
-            "button_link_url", "button_link_type", "button_link_nofollow", "button_link_follow",
-            "name_link_url", "name_link_type", "name_link_nofollow", "name_link_follow",
-            "has_promotion", "promotion_text",
+            "image_link_url",
+            "image_link_type",
+            "image_link_nofollow",
+            "image_link_follow",
+            "button_link_url",
+            "button_link_type",
+            "button_link_nofollow",
+            "button_link_follow",
+            "name_link_url",
+            "name_link_type",
+            "name_link_nofollow",
+            "name_link_follow",
+            "has_promotion",
+            "is_lto",
+            "promotion_text",
         ])
 
         for page in pages:
             listings = listings_by_page.get(page.page_id, [])
+            has_lto_any = any(bool(getattr(l, "is_lto", False)) for l in listings)
+            page_prefix = [
+                page.url,
+                page.canonical_url or "",
+                page.vertical or "",
+                page.primary_category or "",
+                is_llm_template_by_page.get(page.page_id, False),
+                page.fpo_count or 0,
+                page.product_card_count or 0,
+                getattr(page, "carousel_card_count", 0) or 0,
+                bool(page.has_promotions),
+                has_lto_any,
+                page.sessions if page.sessions is not None else "",
+                page.last_seen.isoformat() if page.last_seen else "",
+                page.audited_verified_at.isoformat() if getattr(page, "audited_verified_at", None) else "",
+                page.catalogued,
+            ]
+
             if listings:
                 for listing in listings:
-                    writer.writerow([
-                        page.page_id, page.url, page.vertical, page.primary_category,
-                        page.fpo_count, page.product_card_count, getattr(page, "carousel_card_count", 0), page.has_promotions,
-                        page.sessions, page.last_seen,
-                        page.audited_verified_at.isoformat() if getattr(page, "audited_verified_at", None) else "",
-                        page.catalogued,
+                    writer.writerow(page_prefix + [
                         getattr(listing, "listing_section", "main"),
                         listing.carousel_rail_index,
-                        listing.position, listing.card_type, listing.is_monetised,
-                        listing.brand_name, listing.product_name, listing.superlative, listing.star_rating,
+                        listing.position,
+                        listing.card_type,
+                        listing.is_monetised,
+                        listing.brand_name,
+                        listing.product_name,
+                        listing.item_id,
+                        listing.superlative,
+                        listing.star_rating,
                         listing.cta_text,
-                        listing.image_link_url, listing.image_link_type, listing.image_link_nofollow, listing.image_link_follow,
-                        listing.button_link_url, listing.button_link_type, listing.button_link_nofollow, listing.button_link_follow,
-                        listing.name_link_url, listing.name_link_type, listing.name_link_nofollow, listing.name_link_follow,
-                        listing.has_promotion, listing.promotion_text,
+                        listing.image_link_url,
+                        listing.image_link_type,
+                        listing.image_link_nofollow,
+                        listing.image_link_follow,
+                        listing.button_link_url,
+                        listing.button_link_type,
+                        listing.button_link_nofollow,
+                        listing.button_link_follow,
+                        listing.name_link_url,
+                        listing.name_link_type,
+                        listing.name_link_nofollow,
+                        listing.name_link_follow,
+                        listing.has_promotion,
+                        getattr(listing, "is_lto", False),
+                        listing.promotion_text,
                     ])
             else:
-                # Page with no listings yet
-                writer.writerow([
-                    page.page_id, page.url, page.vertical, page.primary_category,
-                    page.fpo_count, page.product_card_count, getattr(page, "carousel_card_count", 0), page.has_promotions,
-                    page.sessions, page.last_seen,
-                    page.audited_verified_at.isoformat() if getattr(page, "audited_verified_at", None) else "",
-                    page.catalogued,
-                    *[""] * 21,
-                ])
+                writer.writerow(page_prefix + [""] * 26)
 
         output.seek(0)
         filename = f"content_catalogue_{date.today().isoformat()}.csv"
