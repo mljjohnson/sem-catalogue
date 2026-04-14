@@ -31,6 +31,21 @@ def _parse_extract_json_blob(raw) -> dict:
     return {}
 
 
+def _normalize_search_filter(search: Optional[str]) -> Optional[str]:
+    """Normalize pasted URLs so search matches canonical `content_pages.url` values."""
+    if not search:
+        return None
+    s = search.strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        return normalize_url(s)
+    if low.startswith("www."):
+        return normalize_url(f"https://{s}")
+    return s
+
+
 def _latest_extract_sq():
     """Latest content_page_extracts.id per page (canonical snapshot for listings + filters).
 
@@ -288,7 +303,10 @@ def get_content_facets():
 
 @router.get("/pages")
 def get_pages(
-    search: Optional[str] = Query(None, description="Filter by URL substring"),
+    search: Optional[str] = Query(
+        None,
+        description="Filter by URL substring. Full URLs are normalized (trailing slash, etc.) to match stored canonical URLs.",
+    ),
     brand_name: Optional[str] = Query(None, description="Filter pages where any listing matches this brand (partial match)"),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
@@ -330,8 +348,9 @@ def get_pages(
 
         base = select(ContentPage).where(ContentPage.id.in_(select(latest_sq.c.max_id)))
 
-        if search:
-            base = base.where(ContentPage.url.ilike(f"%{search}%"))
+        search_norm = _normalize_search_filter(search)
+        if search_norm:
+            base = base.where(ContentPage.url.ilike(f"%{search_norm}%"))
         if vertical:
             base = base.where(ContentPage.vertical == vertical)
         if primary_category:
@@ -477,8 +496,9 @@ def export_pages(
 
         base = select(ContentPage).distinct()
 
-        if search:
-            base = base.where(ContentPage.url.ilike(f"%{search}%"))
+        search_norm = _normalize_search_filter(search)
+        if search_norm:
+            base = base.where(ContentPage.url.ilike(f"%{search_norm}%"))
         if vertical:
             base = base.where(ContentPage.vertical == vertical)
         if primary_category:
