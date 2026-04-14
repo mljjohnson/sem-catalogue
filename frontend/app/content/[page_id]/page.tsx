@@ -49,6 +49,13 @@ function NofollowStatusTag({
   linkType: "internal" | "external" | "none" | null;
   nofollow: boolean | null;
 }) {
+  if (linkType === "internal" && nofollow) {
+    return (
+      <Tag color="red" style={{ marginInlineEnd: 0, borderRadius: 999 }}>
+        Internal link has nofollow (issue)
+      </Tag>
+    );
+  }
   if (linkType !== "external") return null;
   return (
     <Tag

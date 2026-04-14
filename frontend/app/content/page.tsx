@@ -57,6 +57,9 @@ function AffiliateLink({
 // ── Listings table (used inside modal) ───────────────────────────────────────
 
 function NofollowBadge({ nofollow, type }: { nofollow: boolean | null; type: string | null }) {
+  if (type === "internal" && nofollow) {
+    return <Tag style={{ fontSize: 10, marginLeft: 3, background: "#fff1f0", borderColor: "#ff4d4f", color: "#a8071a" }}>⚠ internal has nofollow</Tag>;
+  }
   if (type !== "external") return null;
   if (!nofollow) return <Tag style={{ fontSize: 10, marginLeft: 3, background: "#fff1f0", borderColor: "#ffa39e", color: "#cf1322" }}>⚠ no nofollow</Tag>;
   return null;
