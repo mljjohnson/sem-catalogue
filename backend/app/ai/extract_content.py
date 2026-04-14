@@ -90,6 +90,15 @@ def build_content_schema() -> Dict[str, Any]:
                         "is_monetised": {"type": "boolean"},
 
                         # ── Product identity ──────────────────────────────────
+                        "network": {
+                            "type": "string",
+                            "description": (
+                                "Partner/affiliate network label ONLY when itemBrand or data-brand on THIS card "
+                                "is literally one of: Rakuten, Impact, CJ, Commission Junction, Comission Junction, "
+                                "Fintel, Tune, Short.io (case-insensitive). Otherwise MUST be empty string. "
+                                "Never put promo/badge text (e.g. 'Has Offers'), CTA text, or generic labels here."
+                            ),
+                        },
                         "brand_name": {"type": "string"},
                         "product_name": {"type": "string"},
                         # Badge text, e.g. "BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS"
@@ -118,7 +127,7 @@ def build_content_schema() -> Dict[str, Any]:
                     },
                     "required": [
                         "card_type", "listing_section", "carousel_rail_index", "position", "is_monetised",
-                        "brand_name", "product_name", "superlative", "star_rating", "item_id",
+                        "network", "brand_name", "product_name", "superlative", "star_rating", "item_id",
                         "has_cta", "cta_text",
                         "image_link", "button_link", "name_link",
                         "has_promotion", "promotion_text",
@@ -192,12 +201,30 @@ def build_content_prompt(url: str) -> str:
         "    - Product title link text when present\n"
         "  Do NOT use journey/network labels as brand_name (examples to ignore: 'Compare Coverage - Travel Insurance Journey',\n"
         "  generic widget labels, partnerNetwork telemetry labels).\n"
+        "  CRITICAL partner-network override for brand_name:\n"
+        "    When itemBrand/data-brand contains partner-network names, treat that value as network, NOT brand_name.\n"
+        "    Known partner networks: Rakuten, Impact, CJ, Commission Junction, Comission Junction, Fintel, Tune, Short.io.\n"
+        "    In those cases infer brand_name from visible product/provider text (usually itemName/title), e.g.\n"
+        "    itemName='Synchrony High Yield Savings' => brand_name='Synchrony'.\n"
+        "    This rule applies to ALL card types and sections (main product cards, carousel cards, FPOs, credit-card FPOs).\n"
+        "\n"
+        "## network (STRICT — same rule for every card row)\n"
+        "  network is ONLY for known partner/affiliate networks, taken from THIS card's itemBrand or data-brand\n"
+        "  when that value is literally one of: Rakuten, Impact, CJ, Commission Junction, Comission Junction,\n"
+        "  Fintel, Tune, Short.io (match case-insensitively; normalize spelling to the canonical form you see in markup).\n"
+        "  If itemBrand/data-brand is anything else — including marketing or widget labels such as 'Has Offers',\n"
+        "  'Advisor Internal Journey', journey names, or generic partner labels — set network=''.\n"
+        "  Never infer network from superlative text, CTA copy, button text, or the presence of an external affiliate link.\n"
+        "  Never copy network from a different card/section; each row's network must be justified by THAT row's markup.\n"
+        "  If you are not 100% sure the label is one of the known networks above, set network=''.\n"
         "\n"
         "## product_name\n"
         "  Full product name as shown on the card (may include brand, e.g.\n"
         "  'American Express® High Yield Savings Account'). Do not strip brand.\n"
         "  If no distinct product name exists, set equal to brand_name.\n"
-        "  In many Forbes data-ecom-product payloads, itemName/title maps to product_name and itemBrand/data-brand maps to brand_name.\n"
+        "  In many Forbes data-ecom-product payloads, itemName/title maps to product_name.\n"
+        "  itemBrand/data-brand usually maps to brand_name UNLESS it is one of the known partner networks listed under ## network;\n"
+        "  in that partner-network case put it in network (canonical partner name) and infer brand_name from product/provider text.\n"
         "\n"
         "## item_id\n"
         "  Extract a stable product identifier for each card when present in HTML attributes or embedded JSON.\n"

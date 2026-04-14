@@ -169,6 +169,7 @@ class ContentListing(Base):
     is_monetised = Column(Boolean, nullable=False, default=False)
 
     # Product identity
+    network = Column(String(128), nullable=True, index=True)   # e.g. Rakuten, Impact, CJ, Fintel, Tune, Short.io
     brand_name = Column(String(255), nullable=True, index=True)
     product_name = Column(String(512), nullable=True)
     superlative = Column(String(512), nullable=True)   # e.g. "BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS"

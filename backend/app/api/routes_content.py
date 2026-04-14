@@ -32,13 +32,19 @@ def _parse_extract_json_blob(raw) -> dict:
 
 
 def _latest_extract_sq():
-    """Latest extract_id per content page (for listing snapshots)."""
+    """Latest content_page_extracts.id per page (canonical snapshot for listings + filters).
+
+    We intentionally key off the raw extract row, not max(listing.extract_id):
+    a newer extract can legitimately persist zero `content_listings` rows (e.g. empty
+    model output). In that case max(listing.extract_id) would incorrectly point at an
+    older extract and make the dashboard disagree with `/pages/{page_id}`.
+    """
     return (
         select(
-            ContentListing.page_id.label("page_id"),
-            func.max(ContentListing.extract_id).label("latest_extract_id"),
+            ContentPageExtract.page_id.label("page_id"),
+            func.max(ContentPageExtract.id).label("latest_extract_id"),
         )
-        .group_by(ContentListing.page_id)
+        .group_by(ContentPageExtract.page_id)
         .subquery()
     )
 
@@ -385,14 +391,13 @@ def get_pages(
         is_llm_template_by_page: dict[str, bool] = {pid: False for pid in page_ids}
 
         if page_ids:
-            # Get the latest extract_id per page
             latest_extract_sq = (
                 select(
-                    ContentListing.page_id,
-                    func.max(ContentListing.extract_id).label("latest_extract_id"),
+                    ContentPageExtract.page_id,
+                    func.max(ContentPageExtract.id).label("latest_extract_id"),
                 )
-                .where(ContentListing.page_id.in_(page_ids))
-                .group_by(ContentListing.page_id)
+                .where(ContentPageExtract.page_id.in_(page_ids))
+                .group_by(ContentPageExtract.page_id)
                 .subquery()
             )
             listings_rows = session.execute(
@@ -516,11 +521,11 @@ def export_pages(
         if page_ids:
             latest_extract_sq = (
                 select(
-                    ContentListing.page_id,
-                    func.max(ContentListing.extract_id).label("latest_extract_id"),
+                    ContentPageExtract.page_id,
+                    func.max(ContentPageExtract.id).label("latest_extract_id"),
                 )
-                .where(ContentListing.page_id.in_(page_ids))
-                .group_by(ContentListing.page_id)
+                .where(ContentPageExtract.page_id.in_(page_ids))
+                .group_by(ContentPageExtract.page_id)
                 .subquery()
             )
             listings_rows = session.execute(
@@ -582,6 +587,7 @@ def export_pages(
             "listing_position",
             "card_type",
             "is_monetised",
+            "network",
             "brand_name",
             "product_name",
             "item_id",
@@ -633,6 +639,7 @@ def export_pages(
                         listing.position,
                         listing.card_type,
                         listing.is_monetised,
+                        listing.network,
                         listing.brand_name,
                         listing.product_name,
                         listing.item_id,
@@ -656,7 +663,7 @@ def export_pages(
                         listing.promotion_text,
                     ])
             else:
-                writer.writerow(page_prefix + [""] * 26)
+                writer.writerow(page_prefix + [""] * 27)
 
         output.seek(0)
         filename = f"content_catalogue_{date.today().isoformat()}.csv"
@@ -847,6 +854,7 @@ def _listing_summary(listing: ContentListing) -> dict:
         "carousel_rail_index": getattr(listing, "carousel_rail_index", None),
         "position": listing.position,
         "is_monetised": listing.is_monetised,
+        "network": listing.network,
         "brand_name": listing.brand_name,
         "product_name": listing.product_name,
         "superlative": listing.superlative,

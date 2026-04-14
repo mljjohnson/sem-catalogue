@@ -15,6 +15,7 @@ export type ListingSummary = {
   carousel_rail_index?: number | null;
   position: number | null;
   is_monetised: boolean;
+  network: string | null;
   brand_name: string | null;
   product_name: string | null;
   superlative: string | null;
