@@ -135,6 +135,7 @@ export default function ContentPageDetail() {
       "listing_position",
       "card_type",
       "is_monetised",
+      "network",
       "brand_name",
       "product_name",
       "product_id",
@@ -181,6 +182,7 @@ export default function ContentPageDetail() {
         listing.position ?? "",
         listing.card_type || "",
         listing.is_monetised ? "true" : "false",
+        listing.network || "",
         listing.brand_name || "",
         listing.product_name || "",
         listing.item_id || "",
@@ -216,6 +218,7 @@ export default function ContentPageDetail() {
         page.is_llm_template ? "true" : "false",
         page.last_seen || "",
         page.audited_verified_at || "",
+        "",
         "",
         "",
         "",
@@ -378,6 +381,7 @@ export default function ContentPageDetail() {
                       return <Tag color="blue">Product Card</Tag>;
                     },
                   },
+                  { title: "Network", dataIndex: "network", key: "network", width: 130, render: (v: string | null) => v || "—" },
                   { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140, render: (v: string | null) => v || "—" },
                   { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string | null) => v || "—" },
                   {
@@ -482,6 +486,7 @@ export default function ContentPageDetail() {
                     return <Tag color="geekblue">Carousel</Tag>;
                   },
                 },
+                { title: "Network", dataIndex: "network", key: "network", width: 130, render: (v: string | null) => v || "—" },
                 { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 160, render: (v: string | null) => v || "—" },
                 { title: "Product", dataIndex: "product_name", key: "product_name", width: 200, render: (v: string | null) => v || "—" },
                 {

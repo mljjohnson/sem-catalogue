@@ -10,6 +10,7 @@ Entry point: process_content_url(url)
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from datetime import date, datetime
@@ -18,6 +19,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 import sqlalchemy as sa
+from bs4 import BeautifulSoup
 from loguru import logger
 
 from app.ai.extract_content import extract_content_with_openai
@@ -30,6 +32,18 @@ from app.utils.forbes_dates import extract_audited_verified_from_html
 
 # Local HTML cache files smaller than this are treated as missing (same order of magnitude as fetch retry threshold).
 MIN_LOCAL_HTML_CACHE_BYTES = 1000
+
+PARTNER_NETWORKS = {
+    "rakuten",
+    "impact",
+    "cj",
+    "commission junction",
+    "comission junction",
+    "fintel",
+    "tune",
+    "short.io",
+    "shortio",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +208,7 @@ def _save_content_listings(session, *, page_id: str, extract_id: int, cards: lis
             carousel_rail_index=rail_idx,
             position=card.get("position"),
             is_monetised=is_monetised,
+            network=card.get("network") or None,
             brand_name=card.get("brand_name") or None,
             product_name=card.get("product_name") or None,
             superlative=card.get("superlative") or None,
@@ -273,6 +288,19 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
             card_type = "product_card"
         item["card_type"] = card_type
 
+        network = (item.get("network") or "").strip()
+        item["network"] = network
+
+        brand_name = (item.get("brand_name") or "").strip()
+        if not network:
+            low_brand = brand_name.lower()
+            if low_brand in PARTNER_NETWORKS:
+                network = brand_name
+                item["network"] = network
+        elif brand_name and brand_name.lower() in PARTNER_NETWORKS:
+            # Enforce prompt contract: partner network labels should not be used as brand.
+            item["brand_name"] = ""
+
         section = (item.get("listing_section") or "").strip().lower()
         if section not in ("main", "carousel"):
             section = "carousel" if card_type == "carousel_card" else "main"
@@ -300,6 +328,103 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
         item["is_monetised"] = card_type in ("fpo", "credit_card_fpo")
         normalised.append(item)
     return normalised
+
+
+def _link_payload_for_product_card(href: str, rel: str, text: str) -> dict:
+    href_norm = (href or "").strip()
+    if not href_norm:
+        return {"url": "", "link_type": "none", "nofollow": False, "follow": False}
+    parsed = urlparse(href_norm)
+    host = (parsed.netloc or "").lower()
+    is_internal = host.endswith("forbes.com") or host.endswith("forbesadvisor.com")
+    nofollow = "nofollow" in (rel or "").lower()
+    return {
+        "url": href_norm,
+        "link_type": "internal" if is_internal else "external",
+        "nofollow": nofollow,
+        "follow": not nofollow,
+        "text": (text or "").strip(),
+    }
+
+
+def _extract_main_product_cards_from_html(url: str, html: str) -> list[dict]:
+    """Extract deterministic main-list product cards from product-card-widget containers."""
+    if not html:
+        return []
+    soup = BeautifulSoup(html, "lxml")
+    nodes = soup.select("[class*='product-card-widget'][data-ecom-product]")
+    cards: list[dict] = []
+    for idx, node in enumerate(nodes, start=1):
+        raw = (node.get("data-ecom-product") or "").strip()
+        item: dict[str, Any] = {}
+        if raw:
+            try:
+                item = json.loads(raw)
+            except Exception:
+                item = {}
+
+        item_id = str(item.get("itemId") or item.get("productIdentifier") or "").strip()
+        brand_name = str(item.get("itemBrand") or "").strip()
+        product_name = str(item.get("itemName") or item.get("productTitle") or "").strip()
+        superlative = str(item.get("superlative") or item.get("itemText") or "").strip()
+
+        a = node.find("a", href=True)
+        href = a.get("href", "").strip() if a else ""
+        rel = " ".join(a.get("rel") or []) if a else ""
+        cta_text = a.get_text(" ", strip=True) if a else ""
+        link = _link_payload_for_product_card(href, rel, cta_text)
+
+        cards.append(
+            {
+                "card_type": "product_card",
+                "listing_section": "main",
+                "carousel_rail_index": 0,
+                "position": idx,
+                "is_monetised": False,
+                "network": "",
+                "brand_name": brand_name,
+                "product_name": product_name,
+                "superlative": superlative,
+                "star_rating": "",
+                "item_id": item_id,
+                "has_cta": bool(link["url"]),
+                "cta_text": link.get("text", "") if link["url"] else "",
+                "image_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "button_link": {k: link[k] for k in ("url", "link_type", "nofollow", "follow")},
+                "name_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "has_promotion": False,
+                "promotion_text": "",
+            }
+        )
+    return cards
+
+
+def _augment_main_product_cards_from_html(url: str, html: str, cards: list[dict]) -> list[dict]:
+    """Backfill main product cards from HTML without cross-section ID matching."""
+    extracted_main = _extract_main_product_cards_from_html(url, html)
+    if not extracted_main:
+        return cards
+
+    existing_main_positions: set[int] = set()
+    for c in cards:
+        if c.get("card_type") != "product_card":
+            continue
+        if (c.get("listing_section") or "main") != "main":
+            continue
+        try:
+            pos = int(c.get("position"))
+        except (TypeError, ValueError):
+            continue
+        if pos >= 1:
+            existing_main_positions.add(pos)
+
+    to_add = [c for c in extracted_main if int(c.get("position") or 0) not in existing_main_positions]
+    if to_add:
+        logger.info(
+            "[content] Backfilled {} main product cards from HTML product-card-widget blocks",
+            len(to_add),
+        )
+    return cards + to_add
 
 
 def _normalize_other_promotions_and_flags(data: dict, cards: list[dict]) -> None:
@@ -505,6 +630,8 @@ async def process_content_url(
     logger.info("[content] OpenAI done in {:.2f}s", time.perf_counter() - t0)
 
     cards: list[dict] = data.get("cards", []) if isinstance(data, dict) else []
+    cards = _normalise_cards(cards)
+    cards = _augment_main_product_cards_from_html(url, html or "", cards)
     cards = _normalise_cards(cards)
     if isinstance(data, dict):
         data["cards"] = cards
