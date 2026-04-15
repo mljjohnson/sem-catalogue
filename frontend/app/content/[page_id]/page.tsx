@@ -51,20 +51,19 @@ function NofollowStatusTag({
 }) {
   if (linkType === "internal" && nofollow) {
     return (
-      <Tag color="red" style={{ marginInlineEnd: 0, borderRadius: 999 }}>
-        Internal link has nofollow (issue)
+      <Tag color="red" style={{ marginInlineEnd: 0, borderRadius: 999, fontWeight: 500 }}>
+        Issue: Internal link has nofollow
       </Tag>
     );
   }
-  if (linkType !== "external") return null;
-  return (
-    <Tag
-      color={nofollow ? "green" : "volcano"}
-      style={{ marginInlineEnd: 0, borderRadius: 999 }}
-    >
-      {nofollow ? "Nofollow: Yes" : "Nofollow: No"}
-    </Tag>
-  );
+  if (linkType === "external" && nofollow !== true) {
+    return (
+      <Tag color="volcano" style={{ marginInlineEnd: 0, borderRadius: 999, fontWeight: 500 }}>
+        Issue: External link missing nofollow
+      </Tag>
+    );
+  }
+  return null;
 }
 
 function ListingPromoCell({ r }: { r: ListingDetail }) {
