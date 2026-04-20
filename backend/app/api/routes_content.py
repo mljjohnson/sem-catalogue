@@ -310,7 +310,10 @@ def get_pages(
     brand_name: Optional[str] = Query(None, description="Filter pages where any listing matches this brand (partial match)"),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
-    card_type: Optional[str] = Query(None, description="fpo | product_card | credit_card_fpo | carousel_card"),
+    card_type: Optional[str] = Query(
+        None,
+        description="fpo | product_card | credit_card_fpo | carousel_card | table_widget | cta_builder",
+    ),
     product_id: Optional[str] = Query(
         None,
         description="Filter pages where any listing (latest extract) has item_id containing this substring",

@@ -302,9 +302,12 @@ function ContentDashboard() {
 
   const getProductListings = (page: ContentPage): ListingSummary[] =>
     page.listings.filter((l) => Boolean(l.product_name));
-
-  const getCarouselListings = (page: ContentPage): ListingSummary[] =>
-    page.listings.filter((l) => isCarouselSection(l));
+  
+  const getPromoListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.has_promotion && !l.is_lto);
+  
+  const getLtoListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.is_lto);
 
   const columns: ColumnsType<ContentPage> = [
     {
@@ -379,18 +382,17 @@ function ContentDashboard() {
     },
     {
       title: "FPOs",
-      dataIndex: "fpo_count",
       width: 72,
       align: "center",
-      render: (v: number, r: ContentPage) => {
-        if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+      render: (_: unknown, r: ContentPage) => {
         const fpoListings = getFpoListings(r);
+        if (!fpoListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
             size="small" type="primary" ghost shape="round"
             onClick={() => openModal({ title: "FPO", listings: fpoListings })}
           >
-            {v}
+            {fpoListings.length}
           </Button>
         );
       },
@@ -402,38 +404,12 @@ function ContentDashboard() {
       render: (_: number, r: ContentPage) => {
         const productListings = getProductListings(r);
         if (!productListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
-        const productNames = [
-          ...new Set(
-            productListings
-              .map((l) => l.product_name)
-              .filter(Boolean)
-          ),
-        ] as string[];
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Products", items: productNames, listings: productListings })}
+            onClick={() => openModal({ title: "Products", listings: productListings })}
           >
-            {productNames.length}
-          </Button>
-        );
-      },
-    },
-    {
-      title: "Carousel",
-      dataIndex: "carousel_card_count",
-      width: 78,
-      align: "center",
-      render: (_: number, r: ContentPage) => {
-        const n = r.carousel_card_count ?? 0;
-        if (!n) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
-        const carouselListings = getCarouselListings(r).filter((l) => l.card_type === "carousel_card");
-        return (
-          <Button
-            size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Carousel cards", listings: carouselListings })}
-          >
-            {n}
+            {productListings.length}
           </Button>
         );
       },
@@ -462,24 +438,37 @@ function ContentDashboard() {
       width: 72,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
-        if (!r.has_promotions) return null;
-        const promoListings = r.listings.filter((l) => l.has_promotion || l.is_lto);
-        const hasLto = r.listings.some((l) => l.is_lto);
+        const promoListings = getPromoListings(r);
+        if (!promoListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
-            type="text"
             size="small"
-            aria-label="View promotions and LTOs"
-            onClick={() =>
-              openModal({
-                title: "Promotions & LTOs",
-                listings: promoListings,
-                variant: "promo",
-              })
-            }
-            style={{ padding: 0, height: "auto", lineHeight: "inherit" }}
+            type="primary"
+            ghost
+            shape="round"
+            onClick={() => openModal({ title: "Promotions", listings: promoListings, variant: "promo" })}
           >
-            <PromoTag isLto={hasLto} />
+            {promoListings.length}
+          </Button>
+        );
+      },
+    },
+    {
+      title: "LTO",
+      width: 72,
+      align: "center",
+      render: (_: unknown, r: ContentPage) => {
+        const ltoListings = getLtoListings(r);
+        if (!ltoListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        return (
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            shape="round"
+            onClick={() => openModal({ title: "LTO", listings: ltoListings, variant: "promo" })}
+          >
+            {ltoListings.length}
           </Button>
         );
       },
@@ -654,6 +643,8 @@ function ContentDashboard() {
                   <Select.Option value="credit_card_fpo">Credit Card FPO</Select.Option>
                   <Select.Option value="product_card">Product Card</Select.Option>
                   <Select.Option value="carousel_card">Carousel</Select.Option>
+                  <Select.Option value="table_widget">Table Widget</Select.Option>
+                  <Select.Option value="cta_builder">CTA Builder</Select.Option>
                 </Select>
               </div>
             </div>
@@ -718,7 +709,7 @@ function ContentDashboard() {
             size="small"
             bordered
             sticky
-            scroll={{ x: 1220 }}
+            scroll={{ x: 1180 }}
           />
           <Divider style={{ margin: "12px 0" }} />
           <Pagination

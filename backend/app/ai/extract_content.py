@@ -2,10 +2,12 @@
 Content catalogue LLM extraction — schema, prompt, and OpenAI call.
 
 Extracts structured card-level data from Forbes Advisor content pages:
-  - Featured Partner Offers (FPOs)  → card_type=fpo, position=0, is_monetised=true
-  - Standard product cards           → card_type=product_card, position=1-N
-  - Credit card FPOs                 → card_type=credit_card_fpo, position=0
-  - Carousel cards                   → card_type=carousel_card, listing_section=carousel, per-rail positions 1–N
+  - Featured Partner Offers (FPOs)   → card_type=fpo, position=0, is_monetised=true
+  - Standard product cards            → card_type=product_card, position=1-N
+  - Credit card FPOs                  → card_type=credit_card_fpo, position=0
+  - Carousel cards                    → card_type=carousel_card, listing_section=carousel, per-rail positions 1–N
+  - Product table rows                → card_type=table_widget
+  - CTA builder blocks                → card_type=cta_builder
 
 For each card the model extracts brand, superlative badge, star rating,
 all three link variants (image / button / name), link type
@@ -79,7 +81,14 @@ def build_content_schema() -> Dict[str, Any]:
                         # ── Classification ────────────────────────────────────
                         "card_type": {
                             "type": "string",
-                            "enum": ["fpo", "product_card", "credit_card_fpo", "carousel_card"],
+                            "enum": [
+                                "fpo",
+                                "product_card",
+                                "credit_card_fpo",
+                                "carousel_card",
+                                "table_widget",
+                                "cta_builder",
+                            ],
                         },
                         # main = page hero + main ranked list; carousel = inside a swiper/carousel rail
                         "listing_section": {"type": "string", "enum": ["main", "carousel"]},
@@ -163,14 +172,40 @@ def build_content_prompt(url: str) -> str:
         "                     Even if it has an affiliate/external link, it is product_card if there is no 'FEATURED PARTNER OFFER' label.\n"
         "  - carousel_card  → Non-FPO product card inside a carousel/swiper rail.\n"
         "                     Use listing_section=carousel and carousel_rail_index>=1.\n"
+        "  - table_widget   → Product row from a true product comparison table widget.\n"
+        "                     Keep listing_section=main and carousel_rail_index=0.\n"
+        "  - cta_builder    → CTA Builder block (for example #cta-builder / .cta-builder).\n"
+        "                     Keep listing_section=main and carousel_rail_index=0.\n"
         "\n"
         "IMPORTANT: Having an affiliate link or an 'Apply Now' button does NOT make a card an FPO.\n"
         "Only cards with a visible 'FEATURED PARTNER OFFER' (or 'Featured Partner') label are fpo/credit_card_fpo.\n"
         "All other ranked cards — even those with affiliate links — are product_card (main list) or carousel_card (carousel).\n"
+        "Do NOT classify table rows or CTA builder blocks as product_card/carousel_card.\n"
         "FPO inside a carousel: still use fpo or credit_card_fpo (NOT carousel_card), listing_section=carousel,\n"
         "carousel_rail_index set, is_monetised=true, and position = order within THAT rail (usually 1 if first slot).\n"
         "If the same product appears in both carousel and non-carousel sections, keep BOTH rows.\n"
         "Never merge, deduplicate, or transfer fields between rows from different sections.\n"
+        "Ignore third-party mortgage rate widgets whose class/id contains 'mrc-' or 'mortgage-rate-table'.\n"
+        "Ignore third-party ad widgets and ad tables (for example Kevel/Adzerk placements), and ignore iframe-embedded content.\n"
+        "If content appears to be an advertisement placement instead of editorial product data, do not emit a row.\n"
+        "\n"
+        "## Component type allowlists (high priority)\n"
+        "When data-ecom-container.componentType is visible, use these allowlists.\n"
+        "  Product-card widget component types:\n"
+        "    - Generic Product Widget\n"
+        "    - Banking Product\n"
+        "    - Generic Product\n"
+        "    - Widget Credit Card 2021\n"
+        "    - Sniper Product Widget\n"
+        "    - Loan Product\n"
+        "  Table widget component types:\n"
+        "    - Simple Table\n"
+        "    - Textual Summary Table\n"
+        "    - Ninja Table Block\n"
+        "    - Summary Table\n"
+        "    - Product Summary Table\n"
+        "If componentType is one of the table types above, classify as table_widget (not product_card).\n"
+        "If componentType is one of the product types above, classify as product_card/carousel_card/FPO depending on labels and placement.\n"
         "\n"
         "## Page template flag\n"
         "  Set is_llm_template=true ONLY when page template metadata indicates Best Listing V2\n"
@@ -179,6 +214,7 @@ def build_content_prompt(url: str) -> str:
         "## listing_section / carousel_rail_index / position\n"
         "  - listing_section=main for the page hero area and the main ranked product list (non-carousel).\n"
         "  - listing_section=carousel for any card inside a carousel/swiper rail.\n"
+        "  - table_widget and cta_builder must use listing_section=main and carousel_rail_index=0.\n"
         "  - carousel_rail_index: use 0 when listing_section=main. When listing_section=carousel, number distinct rails\n"
         "    1, 2, 3 … in page order (top-to-bottom, then left-to-right within a row of rails).\n"
         "  - Main section positions:\n"
@@ -273,6 +309,7 @@ def build_content_prompt(url: str) -> str:
         "  has_cta=true if a CTA button is present on the card.\n"
         "  cta_text: visible button text, e.g. 'Learn More', 'Apply Now', 'Compare Rates'.\n"
         "  Set has_cta=false and cta_text='' when no button exists.\n"
+        "  For cta_builder rows, capture the builder button text/link as CTA.\n"
         "\n"
         "## has_promotion / promotion_text\n"
         "  A promotion is an ADDITIONAL offer on top of the standard product — something time-limited,\n"
@@ -310,6 +347,14 @@ def build_content_prompt(url: str) -> str:
         "  - Use '' for missing strings and false for missing booleans.\n"
         "  - Ignore telemetry-only/generic click widgets with no meaningful product card content (e.g., empty itemId + generic CTA-only row)\n"
         "    unless they clearly render a visible product card for users.\n"
+        "  - Many pages have multiple Simple Table widgets; not all are real product tables.\n"
+        "    For table_widget rows, prefer the main table with product-style headers\n"
+        "    (company/provider + one of best for/highlights/features/price/rating/learn more)\n"
+        "    and multiple data-ecom-product rows.\n"
+        "  - Ignore MRC third-party mortgage widgets completely (id/class includes mrc-/mortgage-rate-table).\n"
+        "  - Ignore ad/monetization placement widgets (for example Kevel/Adzerk ad tables, ad slots, ad containers)\n"
+        "    and ignore any iframe-embedded content.\n"
+        "  - Do not emit rows from ad widgets even if they visually resemble product/table cards.\n"
         "  - Extract primary_category and vertical from page metadata if visible\n"
         "    (dataLayer, pageLevelData, breadcrumbs, URL structure).\n"
         "  - cards may be empty [] if no recognisable product cards exist on the page.\n"

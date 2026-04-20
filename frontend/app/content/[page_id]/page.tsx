@@ -78,6 +78,24 @@ function ListingPromoCell({ r }: { r: ListingDetail }) {
   );
 }
 
+function renderWidgetTypeTag(v: ListingDetail["card_type"], r?: ListingDetail) {
+  if (v === "fpo" || v === "credit_card_fpo") {
+    if (r && isCarouselSection(r)) {
+      return (
+        <Space size={4} wrap>
+          <Tag color="purple">FPO</Tag>
+          <Tag color="geekblue">In carousel</Tag>
+        </Space>
+      );
+    }
+    return <Tag color="purple">FPO</Tag>;
+  }
+  if (v === "carousel_card") return <Tag color="geekblue">Carousel</Tag>;
+  if (v === "table_widget") return <Tag color="gold">Table Widget</Tag>;
+  if (v === "cta_builder") return <Tag color="cyan">CTA Builder</Tag>;
+  return <Tag color="blue">Product Card</Tag>;
+}
+
 export default function ContentPageDetail() {
   const params = useParams<{ page_id: string }>();
   const pageId = params?.page_id as string;
@@ -105,17 +123,108 @@ export default function ContentPageDetail() {
   const page = data?.page;
   const latestExtract = data?.extracts?.[0];
   const listings = latestExtract?.listings || page?.listings || [];
-  const mainListings = listings.filter((l) => !isCarouselSection(l));
-  const carouselListings = [...listings.filter((l) => isCarouselSection(l))].sort((a, b) => {
+  const sortedListings = [...listings].sort((a, b) => {
     const ra = a.carousel_rail_index ?? 1;
     const rb = b.carousel_rail_index ?? 1;
     if (ra !== rb) return ra - rb;
     return (a.position ?? 0) - (b.position ?? 0);
   });
+  const sectionConfigs: { key: ListingDetail["card_type"]; title: string }[] = [
+    { key: "product_card", title: "Product Widget" },
+    { key: "cta_builder", title: "CTA Widget" },
+    { key: "carousel_card", title: "Carousel Widget" },
+    { key: "table_widget", title: "Table Widget" },
+    { key: "fpo", title: "FPO Widget" },
+    { key: "credit_card_fpo", title: "Credit Card FPO Widget" },
+  ];
+  const listingsByType = Object.fromEntries(
+    sectionConfigs.map((section) => [
+      section.key,
+      sortedListings.filter((listing) => listing.card_type === section.key),
+    ])
+  ) as Record<ListingDetail["card_type"], ListingDetail[]>;
   const standalonePromos = (data?.standalone_promotions ?? []).map((p, idx) => ({
     ...p,
     _uniqueKey: `standalone-${idx}-${p.description || ""}-${p.code || ""}`,
   }));
+
+  const listingColumns = [
+    {
+      title: "Position",
+      dataIndex: "position",
+      key: "position",
+      width: 120,
+      align: "center" as const,
+      render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
+    },
+    { title: "Network", dataIndex: "network", key: "network", width: 130, render: (v: string | null) => v || "—" },
+    { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140, render: (v: string | null) => v || "—" },
+    { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string | null) => v || "—" },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      key: "item_id",
+      width: 130,
+      render: (v: string | null) =>
+        v ? (
+          <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+        ) : (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+        ),
+    },
+    {
+      title: "Superlative",
+      dataIndex: "superlative",
+      key: "superlative",
+      width: 220,
+      render: (v: string | null) => v || "—",
+    },
+    {
+      title: "Rating",
+      dataIndex: "star_rating",
+      key: "star_rating",
+      width: 90,
+      align: "center" as const,
+      render: (v: string | null) => (v ? `⭐ ${v}` : "—"),
+    },
+    {
+      title: "CTA",
+      dataIndex: "cta_text",
+      key: "cta_text",
+      width: 120,
+      render: (v: string | null, r: ListingDetail) =>
+        r.has_cta ? (v || "—") : <Typography.Text type="secondary">No CTA</Typography.Text>,
+    },
+    {
+      title: "Image link",
+      dataIndex: "image_link_url",
+      key: "image_link_url",
+      width: 200,
+      render: (v: string | null) => <AffiliateUrlCell url={v} label="Open image link" />,
+    },
+    {
+      title: "Button Link",
+      dataIndex: "button_link_url",
+      key: "button_link_url",
+      width: 200,
+      render: (_v: string | null, r: ListingDetail) => (
+        <Space direction="vertical" size={4}>
+          <AffiliateUrlCell
+            url={r.button_link_url}
+            label={getLinkLabel(r.button_link_type, "Button link")}
+          />
+          <NofollowStatusTag linkType={r.button_link_type} nofollow={r.button_link_nofollow} />
+        </Space>
+      ),
+    },
+    {
+      title: "Promo",
+      dataIndex: "has_promotion",
+      key: "has_promotion",
+      width: 280,
+      render: (_v: boolean, r: ListingDetail) => <ListingPromoCell r={r} />,
+    },
+  ];
 
   const downloadDetailCsv = React.useCallback(() => {
     if (!page) return;
@@ -322,7 +431,7 @@ export default function ContentPageDetail() {
             className="elevate fade-in"
             title={(
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>{`Listings (${mainListings.length})`}</span>
+                <span>{`Listings (${listings.length})`}</span>
                 <Space size={10} align="center">
                   {page &&
                     (page.is_llm_template ? (
@@ -346,191 +455,29 @@ export default function ContentPageDetail() {
             )}
             style={{ marginBottom: 16 }}
           >
-            <Table<ListingDetail>
-              rowKey={(r) => `${r.id}-${r.extract_id}`}
-                dataSource={mainListings}
-                pagination={false}
-                size="small"
-                tableLayout="fixed"
-                scroll={{ x: true }}
-                columns={[
-                  {
-                    title: "Position",
-                    dataIndex: "position",
-                    key: "position",
-                    width: 120,
-                    align: "center",
-                    render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
-                  },
-                  {
-                    title: "Widget component type",
-                    dataIndex: "card_type",
-                    key: "card_type",
-                    width: 170,
-                    render: (v: ListingDetail["card_type"], r: ListingDetail) => {
-                      if (v === "fpo" || v === "credit_card_fpo") {
-                        return (
-                          <Space size={4} wrap>
-                            <Tag color="purple">FPO</Tag>
-                            {isCarouselSection(r) ? <Tag color="geekblue">In carousel</Tag> : null}
-                          </Space>
-                        );
-                      }
-                      if (v === "carousel_card") return <Tag color="geekblue">Carousel</Tag>;
-                      return <Tag color="blue">Product Card</Tag>;
-                    },
-                  },
-                  { title: "Network", dataIndex: "network", key: "network", width: 130, render: (v: string | null) => v || "—" },
-                  { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140, render: (v: string | null) => v || "—" },
-                  { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string | null) => v || "—" },
-                  {
-                    title: "Product ID",
-                    dataIndex: "item_id",
-                    key: "item_id",
-                    width: 130,
-                    render: (v: string | null) =>
-                      v ? (
-                        <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
-                      ) : (
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
-                      ),
-                  },
-                  {
-                    title: "Superlative",
-                    dataIndex: "superlative",
-                    key: "superlative",
-                    width: 220,
-                    render: (v: string | null) => v || "—",
-                  },
-                  {
-                    title: "Rating",
-                    dataIndex: "star_rating",
-                    key: "star_rating",
-                    width: 90,
-                    align: "center",
-                    render: (v: string | null) => (v ? `⭐ ${v}` : "—"),
-                  },
-                  {
-                    title: "CTA",
-                    dataIndex: "cta_text",
-                    key: "cta_text",
-                    width: 120,
-                    render: (v: string | null, r: ListingDetail) =>
-                      r.has_cta ? (v || "—") : <Typography.Text type="secondary">No CTA</Typography.Text>,
-                  },
-                  {
-                    title: "Image link",
-                    dataIndex: "image_link_url",
-                    key: "image_link_url",
-                    width: 200,
-                    render: (v: string | null) => <AffiliateUrlCell url={v} label="Open image link" />,
-                  },
-                  {
-                    title: "Button Link",
-                    dataIndex: "button_link_url",
-                    key: "button_link_url",
-                    width: 200,
-                    render: (_v: string | null, r: ListingDetail) => (
-                      <Space direction="vertical" size={4}>
-                        <AffiliateUrlCell
-                          url={r.button_link_url}
-                          label={getLinkLabel(r.button_link_type, "Button link")}
-                        />
-                        <NofollowStatusTag linkType={r.button_link_type} nofollow={r.button_link_nofollow} />
-                      </Space>
-                    ),
-                  },
-                  {
-                    title: "Promo",
-                    dataIndex: "has_promotion",
-                    key: "has_promotion",
-                    width: 280,
-                    render: (_v: boolean, r: ListingDetail) => <ListingPromoCell r={r} />,
-                  },
-                ]}
-              />
-          </Card>
-
-          <Card className="elevate fade-in" title={`Carousel listings (${carouselListings.length})`} style={{ marginBottom: 16 }}>
-            <Table<ListingDetail>
-              rowKey={(r) => `carousel-${r.id}-${r.extract_id}`}
-              dataSource={carouselListings}
-              pagination={false}
-              size="small"
-              tableLayout="fixed"
-              scroll={{ x: true }}
-              columns={[
-                {
-                  title: "Position",
-                  dataIndex: "position",
-                  key: "position",
-                  width: 120,
-                  align: "center",
-                  render: (_v: number | null, r: ListingDetail) => formatListingPositionText(r),
-                },
-                {
-                  title: "Widget component type",
-                  dataIndex: "card_type",
-                  key: "card_type",
-                  width: 170,
-                  render: (v: ListingDetail["card_type"]) => {
-                    if (v === "fpo" || v === "credit_card_fpo") {
-                      return (
-                        <Space size={4} wrap>
-                          <Tag color="purple">FPO</Tag>
-                          <Tag color="geekblue">Carousel FPO</Tag>
-                        </Space>
-                      );
-                    }
-                    return <Tag color="geekblue">Carousel</Tag>;
-                  },
-                },
-                { title: "Network", dataIndex: "network", key: "network", width: 130, render: (v: string | null) => v || "—" },
-                { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 160, render: (v: string | null) => v || "—" },
-                { title: "Product", dataIndex: "product_name", key: "product_name", width: 200, render: (v: string | null) => v || "—" },
-                {
-                  title: "Product ID",
-                  dataIndex: "item_id",
-                  key: "item_id",
-                  width: 130,
-                  render: (v: string | null) =>
-                    v ? (
-                      <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
-                    ) : (
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
-                    ),
-                },
-                {
-                  title: "Image link",
-                  dataIndex: "image_link_url",
-                  key: "image_link_url",
-                  width: 200,
-                  render: (v: string | null) => <AffiliateUrlCell url={v} label="Open image link" />,
-                },
-                {
-                  title: "Button Link",
-                  dataIndex: "button_link_url",
-                  key: "button_link_url",
-                  width: 200,
-                  render: (_v: string | null, r: ListingDetail) => (
-                    <Space direction="vertical" size={4}>
-                      <AffiliateUrlCell
-                        url={r.button_link_url}
-                        label={getLinkLabel(r.button_link_type, "Button link")}
-                      />
-                      <NofollowStatusTag linkType={r.button_link_type} nofollow={r.button_link_nofollow} />
-                    </Space>
-                  ),
-                },
-                {
-                  title: "Promo",
-                  dataIndex: "has_promotion",
-                  key: "has_promotion",
-                  width: 280,
-                  render: (_v: boolean, r: ListingDetail) => <ListingPromoCell r={r} />,
-                },
-              ]}
-            />
+            <Space direction="vertical" size={16} style={{ width: "100%" }}>
+              {sectionConfigs.map((section) => {
+                const sectionListings = listingsByType[section.key];
+                return (
+                  <Card
+                    key={section.key}
+                    className="elevate fade-in"
+                    type="inner"
+                    title={`${section.title} (${sectionListings.length})`}
+                  >
+                    <Table<ListingDetail>
+                      rowKey={(r) => `${section.key}-${r.id}-${r.extract_id}`}
+                      dataSource={sectionListings}
+                      pagination={false}
+                      size="small"
+                      tableLayout="fixed"
+                      scroll={{ x: true }}
+                      columns={listingColumns}
+                    />
+                  </Card>
+                );
+              })}
+            </Space>
           </Card>
 
           {standalonePromos.length > 0 ? (

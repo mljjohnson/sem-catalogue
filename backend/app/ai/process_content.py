@@ -14,7 +14,6 @@ import json
 import re
 import time
 from datetime import date, datetime
-from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -30,9 +29,6 @@ from app.models.tables import ContentListing, ContentPage, ContentPageExtract
 from app.utils.canonical import normalize_url, page_id_from_canonical
 from app.utils.forbes_dates import extract_audited_verified_from_html
 
-# Local HTML cache files smaller than this are treated as missing (same order of magnitude as fetch retry threshold).
-MIN_LOCAL_HTML_CACHE_BYTES = 1000
-
 PARTNER_NETWORKS = {
     "rakuten",
     "impact",
@@ -44,6 +40,52 @@ PARTNER_NETWORKS = {
     "short.io",
     "shortio",
 }
+
+VALID_CARD_TYPES = {
+    "fpo",
+    "product_card",
+    "credit_card_fpo",
+    "carousel_card",
+    "table_widget",
+    "cta_builder",
+}
+
+TABLE_HEADER_PRIMARY_KEYWORDS = ("company", "provider", "platform", "product", "lender", "account", "bank")
+TABLE_HEADER_SIGNAL_KEYWORDS = ("best for", "highlights", "features", "price", "rating", "learn more")
+
+PRODUCT_COMPONENT_TYPES = {
+    "generic product widget",
+    "banking product",
+    "generic product",
+    "widget credit card 2021",
+    "sniper product widget",
+    "loan product",
+}
+
+TABLE_COMPONENT_TYPES = {
+    "simple table",
+    "textual summary table",
+    "ninja table block",
+    "summary table",
+    "product summary table",
+}
+
+CTA_COMPONENT_TYPES = {"cta builder"}
+
+AD_CONTAINER_TOKENS = (
+    "kevel",
+    "adzerk",
+    "gpt-ad",
+    "ad-slot",
+    "adslot",
+    "advertisement",
+    "ad-placement",
+    "ad_container",
+    "adcontainer",
+    "taboola",
+    "outbrain",
+    "teads",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -283,12 +325,16 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
         if not isinstance(card, dict):
             continue
         item = dict(card)
-        card_type = item.get("card_type", "product_card")
+        card_type = str(item.get("card_type", "product_card") or "product_card").strip().lower()
         if card_type == "llm_template_card":
+            card_type = "product_card"
+        if card_type not in VALID_CARD_TYPES:
             card_type = "product_card"
         item["card_type"] = card_type
 
         network = (item.get("network") or "").strip()
+        if network and network.lower() not in PARTNER_NETWORKS:
+            network = ""
         item["network"] = network
 
         brand_name = (item.get("brand_name") or "").strip()
@@ -304,6 +350,8 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
         section = (item.get("listing_section") or "").strip().lower()
         if section not in ("main", "carousel"):
             section = "carousel" if card_type == "carousel_card" else "main"
+        if card_type in ("table_widget", "cta_builder"):
+            section = "main"
         item["listing_section"] = section
 
         # Non-FPO cards in a carousel rail should be carousel_card for counts/filters.
@@ -347,21 +395,150 @@ def _link_payload_for_product_card(href: str, rel: str, text: str) -> dict:
     }
 
 
-def _extract_main_product_cards_from_html(url: str, html: str) -> list[dict]:
-    """Extract deterministic main-list product cards from product-card-widget containers."""
+def _parse_data_ecom_product(raw: str) -> dict[str, Any]:
+    txt = (raw or "").strip()
+    if not txt:
+        return {}
+    try:
+        parsed = json.loads(txt)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _node_has_token(node: Any, token: str) -> bool:
+    token = token.lower()
+    cur = node
+    while cur is not None:
+        node_id = str(cur.get("id") or "").lower()
+        classes = " ".join(cur.get("class") or []).lower()
+        if token in node_id or token in classes:
+            return True
+        cur = cur.parent
+    return False
+
+
+def _is_mrc_widget_node(node: Any) -> bool:
+    return _node_has_token(node, "mrc-") or _node_has_token(node, "mortgage-rate-table")
+
+
+def _is_ad_widget_node(node: Any) -> bool:
+    cur = node
+    while cur is not None:
+        tag = str(getattr(cur, "name", "") or "").lower()
+        if tag == "iframe" or tag.startswith("wu-"):
+            return True
+        getter = getattr(cur, "get", None)
+        get_attr = getter if callable(getter) else (lambda _key: "")
+        attrs_blob = " ".join(
+            [
+                str(get_attr("id") or ""),
+                " ".join(get_attr("class") or []),
+                str(get_attr("data-ecom-container") or ""),
+                str(get_attr("data-custom-value") or ""),
+                str(get_attr("data-entity-id") or ""),
+            ]
+        ).lower()
+        if any(tok in attrs_blob for tok in AD_CONTAINER_TOKENS):
+            return True
+        cur = cur.parent
+    return False
+
+
+def _component_type_of_nearest_container(node: Any) -> str:
+    cur = node
+    while cur is not None:
+        payload = str(cur.get("data-ecom-container") or "")
+        if payload:
+            parsed_type = ""
+            try:
+                parsed = json.loads(payload)
+                if isinstance(parsed, dict):
+                    parsed_type = str(parsed.get("componentType") or "").strip().lower()
+            except Exception:
+                parsed_type = ""
+            if parsed_type:
+                return parsed_type
+            low = payload.lower()
+            match = re.search(r'componenttype"\s*:\s*"([^"]+)"', low)
+            if match:
+                return (match.group(1) or "").strip().lower()
+        cur = cur.parent
+    return ""
+
+
+def _is_blocked_product_container(node: Any) -> bool:
+    if _is_mrc_widget_node(node):
+        return True
+    if _is_ad_widget_node(node):
+        return True
+    if node.find_parent(class_=lambda c: isinstance(c, str) and "mkpl-shortcode-instance" in c):
+        return True
+    if node.find_parent(id=lambda v: isinstance(v, str) and "cta-builder" in v.lower()):
+        return True
+    if node.find_parent(class_=lambda c: isinstance(c, str) and "cta-builder" in c):
+        return True
+    component_type = _component_type_of_nearest_container(node)
+    if component_type in TABLE_COMPONENT_TYPES or component_type in CTA_COMPONENT_TYPES:
+        return True
+    return False
+
+
+def _is_inside_carousel(node: Any) -> bool:
+    cur = node
+    while cur is not None:
+        classes = " ".join(cur.get("class") or []).lower()
+        if any(t in classes for t in ("swiper", "carousel", "slick")):
+            return True
+        cur = cur.parent
+    return False
+
+
+def _is_true_product_card_node(node: Any) -> bool:
+    if _is_blocked_product_container(node):
+        return False
+    if _is_inside_carousel(node):
+        return False
+    if not (node.get("data-ecom-product") or "").strip():
+        return False
+
+    classes = [c.lower() for c in (node.get("class") or [])]
+    component_type = _component_type_of_nearest_container(node)
+    if component_type and (
+        component_type in TABLE_COMPONENT_TYPES or component_type in CTA_COMPONENT_TYPES
+    ):
+        return False
+    is_product_card_widget = any("product-card-widget" in c for c in classes)
+    is_generic_cc_wrapper = any("cc-wrapper" == c or c.endswith("cc-wrapper") for c in classes) and (
+        bool(node.find_parent(id=lambda v: isinstance(v, str) and v.lower().startswith("genericproductwidget")))
+        or bool(node.find_parent(class_=lambda c: isinstance(c, str) and "generic-widget-wrapper" in c))
+    )
+    is_component_type_product = component_type in PRODUCT_COMPONENT_TYPES if component_type else False
+    if not (is_product_card_widget or is_generic_cc_wrapper or is_component_type_product):
+        return False
+
+    has_cta = bool(node.find("a", href=True))
+    has_title = bool(
+        node.select_one(
+            ".product-card-title, .cc-card__top-wrap, .cc-list-card__right, .brand-name, h2, h3, h4"
+        )
+    )
+    return has_cta or has_title
+
+
+def _extract_true_main_product_cards_from_html(url: str, html: str) -> list[dict]:
+    """Extract deterministic main-list product cards from true product-card widget containers only."""
     if not html:
         return []
     soup = BeautifulSoup(html, "lxml")
-    nodes = soup.select("[class*='product-card-widget'][data-ecom-product]")
+    candidates = []
+    for node in soup.select("[data-ecom-product]"):
+        if _is_true_product_card_node(node):
+            candidates.append(node)
+
     cards: list[dict] = []
-    for idx, node in enumerate(nodes, start=1):
-        raw = (node.get("data-ecom-product") or "").strip()
-        item: dict[str, Any] = {}
-        if raw:
-            try:
-                item = json.loads(raw)
-            except Exception:
-                item = {}
+    for idx, node in enumerate(candidates, start=1):
+        item = _parse_data_ecom_product(node.get("data-ecom-product") or "")
 
         item_id = str(item.get("itemId") or item.get("productIdentifier") or "").strip()
         brand_name = str(item.get("itemBrand") or "").strip()
@@ -399,31 +576,429 @@ def _extract_main_product_cards_from_html(url: str, html: str) -> list[dict]:
     return cards
 
 
+def _table_headers(container: Any) -> list[str]:
+    headers = []
+    for th in container.select("th"):
+        txt = th.get_text(" ", strip=True).lower()
+        if txt:
+            headers.append(txt)
+    return headers
+
+
+def _table_product_candidates(container: Any) -> list[dict]:
+    rows: list[dict] = []
+    if _is_ad_widget_node(container):
+        return rows
+    mkpl_rows = container.select(".mkpl-single-row")
+    if mkpl_rows:
+        for row in mkpl_rows:
+            product_name = ""
+            name_node = row.select_one(".mkpl-product-name")
+            if name_node:
+                product_name = name_node.get_text(" ", strip=True)
+            if not product_name:
+                continue
+            if _is_ad_widget_node(row):
+                continue
+
+            star_rating = ""
+            rating_node = row.select_one(".mkpl-product-rating-txt")
+            if rating_node:
+                star_rating = rating_node.get_text(" ", strip=True)
+
+            best_for = ""
+            for col in row.select(".mkpl-single-column"):
+                col_name = (col.select_one(".mkpl-col-name") or col).get_text(" ", strip=True).lower()
+                if "best for" in col_name:
+                    val_node = col.select_one(".mkpl-col-value")
+                    best_for = (val_node.get_text(" ", strip=True) if val_node else col.get_text(" ", strip=True)).strip()
+                    break
+
+            a = row.select_one("a.mkpl-product-cta-button[href]") or row.find("a", href=True)
+            item_id = ""
+            brand_name = ""
+            raw_node = row.select_one("[data-ecom-product]")
+            if raw_node:
+                item = _parse_data_ecom_product(raw_node.get("data-ecom-product") or "")
+                raw_id = str(item.get("itemId") or item.get("productIdentifier") or "").strip()
+                raw_brand = str(item.get("itemBrand") or "").strip()
+                if raw_id.lower() not in {"forbes", "linksynergy"}:
+                    item_id = raw_id
+                if raw_brand.lower() not in {"forbes", "linksynergy"}:
+                    brand_name = raw_brand
+
+            rows.append(
+                {
+                    "node": row,
+                    "item": {},
+                    "anchor": a,
+                    "product_name": product_name,
+                    "brand_name": brand_name,
+                    "superlative": best_for,
+                    "star_rating": star_rating,
+                    "item_id": item_id,
+                }
+            )
+        if rows:
+            return rows
+
+    for node in container.select("[data-ecom-product]"):
+        if _is_mrc_widget_node(node):
+            continue
+        if _is_ad_widget_node(node):
+            continue
+        item = _parse_data_ecom_product(node.get("data-ecom-product") or "")
+        if not item:
+            continue
+        item_name = str(item.get("itemName") or item.get("productTitle") or "").strip()
+        item_id = str(item.get("itemId") or item.get("productIdentifier") or "").strip()
+        if not item_name and not item_id:
+            continue
+        a = node.find("a", href=True)
+        rows.append(
+            {
+                "node": node,
+                "item": item,
+                "anchor": a,
+                "product_name": item_name,
+                "brand_name": str(item.get("itemBrand") or "").strip(),
+                "superlative": str(item.get("superlative") or item.get("itemText") or "").strip(),
+                "star_rating": "",
+                "item_id": item_id,
+            }
+        )
+    return rows
+
+
+def _is_main_product_table(container: Any) -> tuple[bool, list[dict]]:
+    headers = _table_headers(container)
+    has_primary_col = any(any(k in h for k in TABLE_HEADER_PRIMARY_KEYWORDS) for h in headers)
+    has_signal_col = any(any(k in h for k in TABLE_HEADER_SIGNAL_KEYWORDS) for h in headers)
+    if not (has_primary_col and has_signal_col):
+        return False, []
+
+    rows = _table_product_candidates(container)
+    distinct_names = {str(r.get("product_name") or "").strip().lower() for r in rows}
+    non_empty_names = {n for n in distinct_names if n}
+    if len(non_empty_names) < 3:
+        return False, []
+    return True, rows
+
+
+def _extract_table_widgets_from_html(html: str) -> list[dict]:
+    """Extract table_widget rows from one validated main product table (if present)."""
+    if not html:
+        return []
+    soup = BeautifulSoup(html, "lxml")
+
+    candidates = []
+    for container in soup.select("[data-ecom-container], .mkpl-shortcode-instance"):
+        if _is_mrc_widget_node(container):
+            continue
+        if _is_ad_widget_node(container):
+            continue
+        payload = str(container.get("data-ecom-container") or "").lower()
+        component_type = _component_type_of_nearest_container(container)
+        class_txt = " ".join(container.get("class") or []).lower()
+        is_known_table_type = component_type in TABLE_COMPONENT_TYPES
+        if not is_known_table_type and "simple table" not in payload and "mkpl-shortcode-instance" not in class_txt:
+            continue
+        ok, rows = _is_main_product_table(container)
+        if ok:
+            candidates.append((container, rows))
+
+    if not candidates:
+        return []
+
+    container, rows = max(candidates, key=lambda t: len(t[1]))
+    cards: list[dict] = []
+    for idx, row in enumerate(rows, start=1):
+        item = row["item"]
+        anchor = row["anchor"]
+        href = anchor.get("href", "").strip() if anchor else ""
+        rel = " ".join(anchor.get("rel") or []) if anchor else ""
+        cta_text = anchor.get_text(" ", strip=True) if anchor else ""
+        link = _link_payload_for_product_card(href, rel, cta_text)
+
+        cards.append(
+            {
+                "card_type": "table_widget",
+                "listing_section": "main",
+                "carousel_rail_index": 0,
+                "position": idx,
+                "is_monetised": False,
+                "network": "",
+                "brand_name": str(row.get("brand_name") or item.get("itemBrand") or "").strip(),
+                "product_name": str(row.get("product_name") or item.get("itemName") or item.get("productTitle") or "").strip(),
+                "superlative": str(row.get("superlative") or item.get("superlative") or item.get("itemText") or "").strip(),
+                "star_rating": str(row.get("star_rating") or "").strip(),
+                "item_id": str(row.get("item_id") or item.get("itemId") or item.get("productIdentifier") or "").strip(),
+                "has_cta": bool(link["url"]),
+                "cta_text": link.get("text", "") if link["url"] else "",
+                "image_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "button_link": {k: link[k] for k in ("url", "link_type", "nofollow", "follow")},
+                "name_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "has_promotion": False,
+                "promotion_text": "",
+            }
+        )
+
+    if cards:
+        logger.info("[content] Extracted {} table_widget rows from validated main table", len(cards))
+    return cards
+
+
+def _extract_cta_builder_from_html(html: str) -> list[dict]:
+    """Extract CTA builder blocks into cta_builder rows."""
+    if not html:
+        return []
+    soup = BeautifulSoup(html, "lxml")
+    seen_nodes: set[int] = set()
+    cards: list[dict] = []
+
+    blocks = soup.select("#cta-builder, .cta-builder")
+    for idx, block in enumerate(blocks, start=1):
+        if id(block) in seen_nodes:
+            continue
+        seen_nodes.add(id(block))
+        if _is_mrc_widget_node(block):
+            continue
+        if _is_ad_widget_node(block):
+            continue
+
+        payload = str(block.get("data-ecom-container") or "").lower()
+        class_txt = " ".join(block.get("class") or []).lower()
+        if "cta builder" not in payload and "cta-builder" not in class_txt and str(block.get("id") or "").lower() != "cta-builder":
+            continue
+
+        wrap = block.select_one(".cta-builder__wrap[data-ecom-product], [data-ecom-product]")
+        item = _parse_data_ecom_product((wrap.get("data-ecom-product") if wrap else "") or "")
+        title = block.select_one(".cta-builder__title")
+
+        a = block.select_one(".cta-builder__btn[href], .cta-builder-button[href]") or block.find("a", href=True)
+        href = a.get("href", "").strip() if a else ""
+        rel = " ".join(a.get("rel") or []) if a else ""
+        cta_text = a.get_text(" ", strip=True) if a else ""
+        link = _link_payload_for_product_card(href, rel, cta_text)
+
+        cards.append(
+            {
+                "card_type": "cta_builder",
+                "listing_section": "main",
+                "carousel_rail_index": 0,
+                "position": idx,
+                "is_monetised": False,
+                "network": "",
+                "brand_name": str(item.get("itemBrand") or "").strip(),
+                "product_name": str(item.get("itemName") or item.get("productTitle") or (title.get_text(" ", strip=True) if title else "")).strip(),
+                "superlative": "",
+                "star_rating": "",
+                "item_id": str(item.get("itemId") or item.get("productIdentifier") or "").strip(),
+                "has_cta": bool(link["url"]),
+                "cta_text": link.get("text", "") if link["url"] else "",
+                "image_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "button_link": {k: link[k] for k in ("url", "link_type", "nofollow", "follow")},
+                "name_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "has_promotion": False,
+                "promotion_text": "",
+            }
+        )
+
+    if cards:
+        logger.info("[content] Extracted {} cta_builder blocks", len(cards))
+    return cards
+
+
+def _collect_link_contexts_from_html(html: str) -> dict[str, set[str]]:
+    """
+    Map link href -> inferred widget contexts from ancestor markup.
+    Context values can include: "mrc", known component types.
+    """
+    if not html:
+        return {}
+    soup = BeautifulSoup(html, "lxml")
+    contexts: dict[str, set[str]] = {}
+    for a in soup.find_all("a", href=True):
+        href = str(a.get("href") or "").strip().lower()
+        if not href:
+            continue
+        flags = contexts.setdefault(href, set())
+        if _is_mrc_widget_node(a):
+            flags.add("mrc")
+        ctype = _component_type_of_nearest_container(a)
+        if ctype:
+            flags.add(ctype)
+        if a.find_parent(id=lambda v: isinstance(v, str) and "cta-builder" in v.lower()):
+            flags.add("cta builder")
+        if a.find_parent(class_=lambda c: isinstance(c, str) and "cta-builder" in c):
+            flags.add("cta builder")
+        if a.find_parent(class_=lambda c: isinstance(c, str) and "mkpl-shortcode-instance" in c):
+            flags.add("simple table")
+    return contexts
+
+
+def _card_link_urls(card: dict) -> list[str]:
+    urls: list[str] = []
+    for key in ("button_link", "name_link", "image_link"):
+        raw = card.get(key) or {}
+        href = str(raw.get("url") or "").strip().lower()
+        if href:
+            urls.append(href)
+    return urls
+
+
+def _looks_like_mrc_card(card: dict, link_contexts: dict[str, set[str]]) -> bool:
+    for href in _card_link_urls(card):
+        if "mrc" in (link_contexts.get(href) or set()):
+            return True
+
+    blob = " ".join(
+        [
+            str(card.get("network") or ""),
+            str(card.get("brand_name") or ""),
+            str(card.get("product_name") or ""),
+            str(card.get("cta_text") or ""),
+        ]
+    ).lower()
+    return bool(
+        re.search(r"\bmrc\b", blob)
+        or "mortgage research center" in blob
+        or "mortgage rates near you" in blob
+    )
+
+
+def _looks_like_ad_card(card: dict, link_contexts: dict[str, set[str]]) -> bool:
+    for href in _card_link_urls(card):
+        contexts = link_contexts.get(href) or set()
+        if any(ctx.startswith("ad") or "kevel" in ctx or "adzerk" in ctx for ctx in contexts):
+            return True
+        if any(tok in href for tok in ("adzerk", "kevel", "doubleclick", "googlesyndication")):
+            return True
+
+    blob = " ".join(
+        [
+            str(card.get("network") or ""),
+            str(card.get("brand_name") or ""),
+            str(card.get("product_name") or ""),
+            str(card.get("cta_text") or ""),
+        ]
+    ).lower()
+    return any(tok in blob for tok in ("kevel", "adzerk", "advertisement", "sponsored ad", "ad slot"))
+
+
+def _reclassify_cards_by_widget_context(cards: list[dict], html: str) -> list[dict]:
+    """
+    Final safety pass:
+    - Drop MRC widget rows completely.
+    - Reclassify mis-typed product rows to cta_builder/table_widget by link context.
+    """
+    link_contexts = _collect_link_contexts_from_html(html)
+    out: list[dict] = []
+    dropped_mrc = 0
+    dropped_ads = 0
+    retyped_cta = 0
+    retyped_table = 0
+
+    for card in cards:
+        if _looks_like_mrc_card(card, link_contexts):
+            dropped_mrc += 1
+            continue
+        if _looks_like_ad_card(card, link_contexts):
+            dropped_ads += 1
+            continue
+
+        card_type = str(card.get("card_type") or "").strip().lower()
+        if card_type in ("product_card", "carousel_card"):
+            contexts: set[str] = set()
+            for href in _card_link_urls(card):
+                contexts.update(link_contexts.get(href) or set())
+            if "cta builder" in contexts:
+                card = dict(card)
+                card["card_type"] = "cta_builder"
+                card["listing_section"] = "main"
+                card["carousel_rail_index"] = 0
+                retyped_cta += 1
+            elif any(ctx in TABLE_COMPONENT_TYPES for ctx in contexts):
+                card = dict(card)
+                card["card_type"] = "table_widget"
+                card["listing_section"] = "main"
+                card["carousel_rail_index"] = 0
+                retyped_table += 1
+
+        out.append(card)
+
+    if dropped_mrc:
+        logger.info("[content] Dropped {} MRC widget rows", dropped_mrc)
+    if dropped_ads:
+        logger.info("[content] Dropped {} ad widget rows", dropped_ads)
+    if retyped_cta:
+        logger.info("[content] Reclassified {} rows to cta_builder by HTML context", retyped_cta)
+    if retyped_table:
+        logger.info("[content] Reclassified {} rows to table_widget by HTML context", retyped_table)
+    return out
+
+
+def _extract_main_product_cards_from_html(url: str, html: str) -> list[dict]:
+    """Compatibility wrapper retained for existing call sites."""
+    return _extract_true_main_product_cards_from_html(url, html)
+
+
 def _augment_main_product_cards_from_html(url: str, html: str, cards: list[dict]) -> list[dict]:
-    """Backfill main product cards from HTML without cross-section ID matching."""
+    """Backfill deterministic widgets from HTML without cross-section ID matching."""
     extracted_main = _extract_main_product_cards_from_html(url, html)
-    if not extracted_main:
+    extracted_tables = _extract_table_widgets_from_html(html)
+    extracted_cta = _extract_cta_builder_from_html(html)
+
+    extracted = extracted_main + extracted_tables + extracted_cta
+    if not extracted:
         return cards
 
     existing_main_positions: set[int] = set()
+    existing_signatures: set[tuple[str, str, str, str, str]] = set()
     for c in cards:
-        if c.get("card_type") != "product_card":
-            continue
-        if (c.get("listing_section") or "main") != "main":
-            continue
-        try:
-            pos = int(c.get("position"))
-        except (TypeError, ValueError):
-            continue
-        if pos >= 1:
-            existing_main_positions.add(pos)
+        ctype = str(c.get("card_type") or "").strip().lower()
+        section = str(c.get("listing_section") or "main").strip().lower() or "main"
+        if ctype == "product_card" and section == "main":
+            try:
+                pos = int(c.get("position"))
+            except (TypeError, ValueError):
+                pos = 0
+            if pos >= 1:
+                existing_main_positions.add(pos)
 
-    to_add = [c for c in extracted_main if int(c.get("position") or 0) not in existing_main_positions]
-    if to_add:
-        logger.info(
-            "[content] Backfilled {} main product cards from HTML product-card-widget blocks",
-            len(to_add),
+        btn = c.get("button_link") or {}
+        existing_signatures.add(
+            (
+                ctype,
+                section,
+                str(c.get("item_id") or "").strip().lower(),
+                str(c.get("product_name") or "").strip().lower(),
+                str(btn.get("url") or "").strip().lower(),
+            )
         )
+
+    to_add: list[dict] = []
+    for item in extracted:
+        ctype = str(item.get("card_type") or "").strip().lower()
+        section = str(item.get("listing_section") or "main").strip().lower() or "main"
+        if ctype == "product_card" and section == "main":
+            if int(item.get("position") or 0) in existing_main_positions:
+                continue
+        btn = item.get("button_link") or {}
+        sig = (
+            ctype,
+            section,
+            str(item.get("item_id") or "").strip().lower(),
+            str(item.get("product_name") or "").strip().lower(),
+            str(btn.get("url") or "").strip().lower(),
+        )
+        if sig in existing_signatures:
+            continue
+        existing_signatures.add(sig)
+        to_add.append(item)
+
+    if to_add:
+        logger.info("[content] Backfilled {} deterministic widget rows from HTML", len(to_add))
     return cards + to_add
 
 
@@ -503,32 +1078,14 @@ async def process_content_url(
             logger.info("[content] Skipping already-catalogued {}", url)
             return {"url": url, "skipped": True, "page_id": existing.page_id}
 
-    # ── Fetch HTML (optional local cache: {page_id}.html written by download_content_html_cache.py) ──
+    # ── Fetch HTML (ScrapingBee-only: local cache intentionally bypassed) ──
     html_status: int = 0
     html: str = ""
     resolved_url: Optional[str] = None
-    cache_path: Optional[Path] = None
     if html_cache_dir:
-        pid = page_id_from_canonical(url)
-        cache_path = Path(html_cache_dir) / f"{pid}.html"
-        if cache_path.is_file() and cache_path.stat().st_size >= MIN_LOCAL_HTML_CACHE_BYTES:
-            html = cache_path.read_text(encoding="utf-8", errors="ignore")
-            html_status = 200
-            resolved_url = url
-            logger.info(
-                "[content] Loaded HTML from local cache {} ({} bytes)",
-                cache_path,
-                len(html or ""),
-            )
-        else:
-            if cache_path.is_file():
-                logger.info(
-                    "[content] Local cache too small or empty, refetching | {}",
-                    cache_path,
-                )
-            html_status, html, resolved_url = await fetch_html(url, render_js=True)
-    else:
-        html_status, html, resolved_url = await fetch_html(url, render_js=True)
+        # Keep parameter for backwards compatibility, but do not read local HTML cache.
+        logger.info("[content] Local HTML cache disabled; using ScrapingBee fetch | url={}", url)
+    html_status, html, resolved_url = await fetch_html(url, render_js=True)
 
     if html_status == 599:
         raise RuntimeError(f"[content] Network error fetching {url} (status 599)")
@@ -632,6 +1189,8 @@ async def process_content_url(
     cards: list[dict] = data.get("cards", []) if isinstance(data, dict) else []
     cards = _normalise_cards(cards)
     cards = _augment_main_product_cards_from_html(url, html or "", cards)
+    cards = _normalise_cards(cards)
+    cards = _reclassify_cards_by_widget_context(cards, html or "")
     cards = _normalise_cards(cards)
     if isinstance(data, dict):
         data["cards"] = cards
