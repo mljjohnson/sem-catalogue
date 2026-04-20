@@ -183,6 +183,46 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   );
 }
 
+const WIDGET_SECTION_CONFIG: { key: ListingSummary["card_type"]; title: string }[] = [
+  { key: "product_card", title: "Product Widget" },
+  { key: "cta_builder", title: "CTA Widget" },
+  { key: "carousel_card", title: "Carousel Widget" },
+  { key: "table_widget", title: "Table Widget" },
+  { key: "fpo", title: "FPO Widget" },
+  { key: "credit_card_fpo", title: "Credit Card FPO Widget" },
+];
+
+function SplitListingsByWidget({ listings }: { listings: ListingSummary[] }) {
+  if (!listings.length) {
+    return <Text type="secondary" style={{ padding: "8px 0", display: "block" }}>No listings extracted.</Text>;
+  }
+
+  const sorted = [...listings].sort((a, b) => {
+    const ra = a.carousel_rail_index ?? 1;
+    const rb = b.carousel_rail_index ?? 1;
+    if (ra !== rb) return ra - rb;
+    return (a.position ?? 0) - (b.position ?? 0);
+  });
+
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      {WIDGET_SECTION_CONFIG.map((section) => {
+        const sectionListings = sorted.filter((listing) => listing.card_type === section.key);
+        return (
+          <Card
+            key={section.key}
+            size="small"
+            type="inner"
+            title={`${section.title} (${sectionListings.length})`}
+          >
+            <ListingsTable listings={sectionListings} />
+          </Card>
+        );
+      })}
+    </Space>
+  );
+}
+
 /** Modal table: promo / LTO rows only — position, product, type, full promo copy */
 function PromoListingsTable({ listings }: { listings: ListingSummary[] }) {
   if (!listings.length) {
@@ -728,7 +768,7 @@ function ContentDashboard() {
         <Modal
           open={listModal.open}
           title={listModal.title}
-          width={listModal.listings ? (listModal.variant === "promo" ? 760 : 920) : 400}
+          width={listModal.listings ? (listModal.variant === "promo" ? 920 : 1320) : 400}
           onCancel={closeModal}
           footer={<Button onClick={closeModal}>Close</Button>}
         >
@@ -736,7 +776,7 @@ function ContentDashboard() {
             listModal.variant === "promo" ? (
               <PromoListingsTable listings={listModal.listings} />
             ) : (
-              <ListingsTable listings={listModal.listings} />
+              <SplitListingsByWidget listings={listModal.listings} />
             )
           ) : (
             listModal.items && (
