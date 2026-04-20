@@ -1,4 +1,3 @@
-import asyncio
 from typing import Optional
 
 import httpx
@@ -7,14 +6,9 @@ from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_
 
 from app.core.config import settings
 from app.utils.canonical import url_has_check_b
-from app.utils.s3_utils import fetch_html_from_s3
 
 
 SCRAPINGBEE_ENDPOINT = "https://app.scrapingbee.com/api/v1/"
-
-# Match process_url: below this, HTML is treated as insufficient (retry / fallback).
-MIN_S3_HTML_BYTES = 1000
-
 
 async def _fetch_html_scrapingbee(
     url: str,
@@ -175,39 +169,16 @@ async def fetch_html(
     """
     HTML for cataloguing and tools.
 
-    - URLs with ``?check=b``: ScrapingBee only (S3 archive rarely matches CMS variants).
-    - Other URLs: try S3 archive first; if missing or body shorter than
-      ``MIN_S3_HTML_BYTES``, fall back to ScrapingBee.
+    ScrapingBee-only fetch path for cataloguing and tools.
     """
+    # NOTE: per request we are intentionally bypassing S3 archive reads.
+    # Previous behavior:
+    # - check=b -> ScrapingBee only
+    # - others  -> try S3 first, then ScrapingBee fallback
     if url_has_check_b(url):
-        logger.info(
-            "fetch_html: check=b URL, ScrapingBee only | url={} render_js={}",
-            url,
-            render_js,
-        )
-        return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
-
-    html_s3, s3_last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
-    if html_s3 and len(html_s3) >= MIN_S3_HTML_BYTES:
-        logger.info(
-            "fetch_html: S3 hit | url={} bytes={} last_modified={} render_js={} (S3 is static HTML)",
-            url,
-            len(html_s3),
-            s3_last_modified.isoformat() if s3_last_modified else None,
-            render_js,
-        )
-        return 200, html_s3, url
-
-    if html_s3:
-        logger.info(
-            "fetch_html: S3 too short ({} < {}), ScrapingBee | url={}",
-            len(html_s3),
-            MIN_S3_HTML_BYTES,
-            url,
-        )
+        logger.info("fetch_html: check=b URL, ScrapingBee only | url={} render_js={}", url, render_js)
     else:
-        logger.info("fetch_html: S3 miss, ScrapingBee | url={}", url)
-
+        logger.info("fetch_html: S3 disabled, ScrapingBee only | url={} render_js={}", url, render_js)
     return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
 
 
