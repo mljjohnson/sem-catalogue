@@ -45,9 +45,20 @@ VALID_CARD_TYPES = {
     "fpo",
     "product_card",
     "credit_card_fpo",
-    "carousel_card",
-    "table_widget",
     "cta_builder",
+}
+
+# Legacy / alternate model strings → canonical. Table and carousel are not extracted as cards (dropped in normalise).
+CARD_TYPE_ALIASES = {
+    "product": "product_card",
+    "cta builder": "cta_builder",
+    "cta-builder": "cta_builder",
+    "table widget": "table_widget",
+    "table-widget": "table_widget",
+    "carousel": "carousel_card",
+    "carousel widget": "carousel_card",
+    "carousel_card": "carousel_card",
+    "table_widget": "table_widget",
 }
 
 TABLE_HEADER_PRIMARY_KEYWORDS = ("company", "provider", "platform", "product", "lender", "account", "bank")
@@ -71,6 +82,12 @@ TABLE_COMPONENT_TYPES = {
 }
 
 CTA_COMPONENT_TYPES = {"cta builder"}
+
+# LLM-only: no HTML backfill. Set any to True to merge missing rows from DOM (insurance for missed widgets).
+ENABLE_DETERMINISTIC_WIDGET_BACKFILL = False
+ENABLE_FEATURED_PARTNERS_FPO_HTML_MERGE = False
+ENABLE_CTA_BUILDER_HTML_MERGE = False
+ENABLE_CONTEXT_RETYPE_OVERRIDES = False
 
 AD_CONTAINER_TOKENS = (
     "kevel",
@@ -315,10 +332,8 @@ def _is_context_or_token_error(err: Exception) -> bool:
 
 def _normalise_cards(cards: list[dict]) -> list[dict]:
     """
-    Normalize model output to match current contract:
-    - llm_template_card is folded into product_card
-    - only FPO variants are monetised
-    - listing_section / carousel_rail_index defaults
+    Normalize model output: fold llm_template_card; drop table_widget and carousel_card (not extracted);
+    only FPO variants are monetised; listing_section=main; carousel_rail_index=0.
     """
     normalised: list[dict] = []
     for card in cards:
@@ -326,8 +341,11 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
             continue
         item = dict(card)
         card_type = str(item.get("card_type", "product_card") or "product_card").strip().lower()
+        card_type = CARD_TYPE_ALIASES.get(card_type, card_type)
         if card_type == "llm_template_card":
             card_type = "product_card"
+        if card_type in ("table_widget", "carousel_card"):
+            continue
         if card_type not in VALID_CARD_TYPES:
             card_type = "product_card"
         item["card_type"] = card_type
@@ -347,30 +365,12 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
             # Enforce prompt contract: partner network labels should not be used as brand.
             item["brand_name"] = ""
 
-        section = (item.get("listing_section") or "").strip().lower()
-        if section not in ("main", "carousel"):
-            section = "carousel" if card_type == "carousel_card" else "main"
-        if card_type in ("table_widget", "cta_builder"):
-            section = "main"
-        item["listing_section"] = section
+        # Product + FPO only: all listings are "main"; carousel_rail_index unused (always 0).
+        item["listing_section"] = "main"
+        item["carousel_rail_index"] = 0
 
-        # Non-FPO cards in a carousel rail should be carousel_card for counts/filters.
-        if section == "carousel" and card_type == "product_card":
-            card_type = "carousel_card"
-            item["card_type"] = card_type
-
-        rail_raw = item.get("carousel_rail_index")
-        try:
-            rail_idx = int(rail_raw) if rail_raw is not None else 0
-        except (TypeError, ValueError):
-            rail_idx = 0
-        if section == "main":
-            item["carousel_rail_index"] = 0
-        else:
-            item["carousel_rail_index"] = rail_idx if rail_idx >= 1 else 1
-
-        # Main FPO placement uses position 0; carousel FPOs keep per-rail positions from the model.
-        if section == "main" and card_type in ("fpo", "credit_card_fpo"):
+        # Main FPO placement uses position 0.
+        if card_type in ("fpo", "credit_card_fpo"):
             item["position"] = 0
 
         item["is_monetised"] = card_type in ("fpo", "credit_card_fpo")
@@ -423,7 +423,47 @@ def _is_mrc_widget_node(node: Any) -> bool:
 
 
 def _is_featured_partners_node(node: Any) -> bool:
-    return _node_has_token(node, "featured-partners") or _node_has_token(node, "featured-partner")
+    """
+    True only inside Forbes' monetised Featured Partners module.
+
+    Includes full-width horizontal strips (e.g. `.full-width-featured-partners`) when they
+    present the monetised "Featured Partners" module (heading + partner cards, often with
+    "Advertisement" disclosure). Those blocks must not be treated as generic editorial carousels.
+    """
+    heading_tokens = ("featured partners", "featured partner offers")
+    cur = node
+    while cur is not None:
+        nid = str(cur.get("id") or "").lower()
+        class_blob = " ".join(cur.get("class") or []).lower()
+        payload = " ".join(
+            [
+                str(cur.get("data-ecom-list") or ""),
+                str(cur.get("data-ecom-container") or ""),
+            ]
+        ).lower()
+        if "full-width-featured-partners" in class_blob:
+            heads = cur.select("h1, h2, h3, h4, .featured-partners-heading, [class*='featured-partners-heading']")
+            if any(h.get_text(" ", strip=True).lower().startswith(heading_tokens) for h in heads):
+                return True
+            if cur.select_one("[data-ecom-product]"):
+                return True
+        if nid == "featured-partners":
+            return True
+        if "featured-products-curated" in nid:
+            return True
+        if "featured-partners-container" in class_blob or "featured-partner-wrapper" in class_blob:
+            return True
+        if "featured-partners-heading" in class_blob:
+            return True
+        if any(tok in payload for tok in heading_tokens):
+            return True
+        heading = cur.select_one("h1, h2, h3, h4, p.featured-partners-heading")
+        if heading:
+            txt = heading.get_text(" ", strip=True).lower()
+            if any(tok in txt for tok in heading_tokens):
+                return True
+        cur = cur.parent
+    return False
 
 
 def _is_ad_widget_node(node: Any) -> bool:
@@ -648,6 +688,70 @@ def _table_product_candidates(container: Any) -> list[dict]:
         if rows:
             return rows
 
+    # Tables without .mkpl-single-row: scope to one logical product per tbody row.
+    # Otherwise every tracking/data cell becomes a fake "row" (dozens of junk cards).
+    table = container.select_one("table")
+    if table is not None:
+        for tr in table.select("tbody tr"):
+            row_nodes = tr.select("[data-ecom-product]")
+            if not row_nodes:
+                continue
+            chosen_node: Any = None
+            chosen_item: dict[str, Any] = {}
+            best_len = -1
+            for node in row_nodes:
+                if _is_mrc_widget_node(node):
+                    continue
+                if _is_ad_widget_node(node):
+                    continue
+                item = _parse_data_ecom_product(node.get("data-ecom-product") or "")
+                if not item:
+                    continue
+                name = str(item.get("itemName") or item.get("productTitle") or "").strip()
+                if not name:
+                    continue
+                low = name.lower()
+                if low in {"forbes", "linksynergy"}:
+                    continue
+                if len(name) > best_len:
+                    best_len = len(name)
+                    chosen_node = node
+                    chosen_item = item
+            if chosen_node is None:
+                chosen_node = row_nodes[0]
+                chosen_item = _parse_data_ecom_product(chosen_node.get("data-ecom-product") or "") or {}
+            item_name = str(chosen_item.get("itemName") or chosen_item.get("productTitle") or "").strip()
+            item_id = str(chosen_item.get("itemId") or chosen_item.get("productIdentifier") or "").strip()
+            if item_id.lower() in {"forbes", "linksynergy"}:
+                item_id = ""
+            brand_name = str(chosen_item.get("itemBrand") or "").strip()
+            if brand_name.lower() in {"forbes", "linksynergy"}:
+                brand_name = ""
+            sup_el = tr.select_one(".mkpl-col-value, .er-card-superlative, strong")
+            superlative = (
+                str(chosen_item.get("superlative") or chosen_item.get("itemText") or "").strip()
+                or (sup_el.get_text(" ", strip=True) if sup_el else "")
+            )
+            a = (
+                chosen_node.select_one("a.mkpl-product-cta-button[href]")
+                or chosen_node.find("a", href=True)
+                or tr.find("a", href=True)
+            )
+            rows.append(
+                {
+                    "node": chosen_node,
+                    "item": chosen_item,
+                    "anchor": a,
+                    "product_name": item_name,
+                    "brand_name": brand_name,
+                    "superlative": superlative,
+                    "star_rating": "",
+                    "item_id": item_id,
+                }
+            )
+        if rows:
+            return rows
+
     for node in container.select("[data-ecom-product]"):
         if _is_mrc_widget_node(node):
             continue
@@ -692,7 +796,7 @@ def _is_main_product_table(container: Any) -> tuple[bool, list[dict]]:
 
 
 def _extract_table_widgets_from_html(html: str) -> list[dict]:
-    """Extract table_widget rows from one validated main product table (if present)."""
+    """(Unused when ENABLE_DETERMINISTIC_WIDGET_BACKFILL and augment are off.) Extract table_widget rows."""
     if not html:
         return []
     soup = BeautifulSoup(html, "lxml")
@@ -755,14 +859,24 @@ def _extract_table_widgets_from_html(html: str) -> list[dict]:
 
 
 def _extract_cta_builder_from_html(html: str) -> list[dict]:
-    """Extract CTA builder blocks into cta_builder rows."""
+    """Extract CTA builder blocks (id #cta-builder, .cta-builder, or data-ecom-container componentType CTA Builder)."""
     if not html:
         return []
     soup = BeautifulSoup(html, "lxml")
     seen_nodes: set[int] = set()
     cards: list[dict] = []
 
-    blocks = soup.select("#cta-builder, .cta-builder")
+    raw_blocks: list[Any] = list(soup.select("#cta-builder, [id='cta-builder'], .cta-builder"))
+    seen_block_ids: set[int] = {id(b) for b in raw_blocks}
+    for node in soup.select("[data-ecom-container]"):
+        if id(node) in seen_block_ids:
+            continue
+        pl = str(node.get("data-ecom-container") or "")
+        m = re.search(r'"componentType"\s*:\s*"([^"]+)"', pl, flags=re.IGNORECASE)
+        if m and (m.group(1) or "").strip().lower() == "cta builder":
+            raw_blocks.append(node)
+            seen_block_ids.add(id(node))
+    blocks = raw_blocks
     for idx, block in enumerate(blocks, start=1):
         if id(block) in seen_nodes:
             continue
@@ -815,6 +929,92 @@ def _extract_cta_builder_from_html(html: str) -> list[dict]:
     return cards
 
 
+def _extract_carousel_cards_from_html(html: str) -> list[dict]:
+    """
+    Unused in product+FPO-only augment. Swiper slides with data-ecom-product → carousel_card rows (legacy backfill).
+    """
+    if not html:
+        return []
+    soup = BeautifulSoup(html, "lxml")
+    slides = soup.select(".swiper-slide[data-ecom-product]")
+    if not slides:
+        return []
+
+    cards: list[dict] = []
+    seen_product: set[str] = set()
+    position = 0
+
+    for slide in slides:
+        if _is_mrc_widget_node(slide) or _is_ad_widget_node(slide):
+            continue
+        if slide.find_parent(class_=lambda c: isinstance(c, str) and "mkpl-shortcode-instance" in c):
+            continue
+
+        raw = (slide.get("data-ecom-product") or "").strip()
+        item = _parse_data_ecom_product(raw)
+        if not item:
+            inner = slide.select_one("[data-ecom-product]")
+            if inner:
+                item = _parse_data_ecom_product(inner.get("data-ecom-product") or "")
+        if not item:
+            continue
+
+        product_name = str(item.get("itemName") or item.get("productTitle") or "").strip()
+        item_id = str(item.get("itemId") or item.get("productIdentifier") or "").strip()
+        if not product_name:
+            continue
+
+        dedupe_key = (item_id or product_name).strip().lower()
+        if dedupe_key in seen_product:
+            continue
+        seen_product.add(dedupe_key)
+
+        position += 1
+        brand_name = str(item.get("itemBrand") or "").strip()
+        super_el = slide.select_one(".er-card-superlative, .product-card-superlative")
+        superlative = (super_el.get_text(" ", strip=True) if super_el else "").strip() or str(
+            item.get("superlative") or item.get("itemText") or ""
+        ).strip()
+
+        a = (
+            slide.select_one("a.er-card-cta-link[href]")
+            or slide.select_one("a.er-card-wrap-link[href]")
+            or slide.select_one("a.product-card-cta[href]")
+            or slide.find("a", href=True)
+        )
+        href = a.get("href", "").strip() if a else ""
+        rel = " ".join(a.get("rel") or []) if a else ""
+        cta_text = a.get_text(" ", strip=True) if a else ""
+        link = _link_payload_for_product_card(href, rel, cta_text)
+
+        cards.append(
+            {
+                "card_type": "carousel_card",
+                "listing_section": "carousel",
+                "carousel_rail_index": 1,
+                "position": position,
+                "is_monetised": False,
+                "network": "",
+                "brand_name": brand_name,
+                "product_name": product_name,
+                "superlative": superlative,
+                "star_rating": "",
+                "item_id": item_id,
+                "has_cta": bool(link["url"]),
+                "cta_text": link.get("text", "") if link["url"] else "",
+                "image_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "button_link": {k: link[k] for k in ("url", "link_type", "nofollow", "follow")},
+                "name_link": {"url": "", "link_type": "none", "nofollow": False, "follow": False},
+                "has_promotion": False,
+                "promotion_text": "",
+            }
+        )
+
+    if cards:
+        logger.info("[content] Extracted {} carousel_card rows from swiper HTML", len(cards))
+    return cards
+
+
 def _extract_featured_partners_fpo_from_html(html: str) -> list[dict]:
     """Extract featured partners cards as FPO rows (never product_card)."""
     if not html:
@@ -823,8 +1023,12 @@ def _extract_featured_partners_fpo_from_html(html: str) -> list[dict]:
     cards: list[dict] = []
     seen: set[tuple[str, str, str]] = set()
 
-    for container in soup.select("#featured-partners, .featured-partners-container, .featured-partner-wrapper"):
-        if _is_mrc_widget_node(container) or _is_ad_widget_node(container):
+    fp_containers = (
+        "#featured-partners, .featured-partners-container, .featured-partner-wrapper, "
+        ".full-width-featured-partners, [class*='full-width-featured-partners']"
+    )
+    for container in soup.select(fp_containers):
+        if _is_mrc_widget_node(container):
             continue
         for node in container.select("[data-ecom-product]"):
             item = _parse_data_ecom_product(node.get("data-ecom-product") or "")
@@ -908,8 +1112,6 @@ def _collect_link_contexts_from_html(html: str) -> dict[str, set[str]]:
             flags.add("our verdict")
         if a.find_parent(class_=lambda c: isinstance(c, str) and "verdict-label" in c):
             flags.add("our verdict")
-        if a.find_parent(id=lambda v: isinstance(v, str) and "customer_reviews_section" in v.lower()):
-            flags.add("our verdict")
     return contexts
 
 
@@ -966,16 +1168,15 @@ def _reclassify_cards_by_widget_context(cards: list[dict], html: str) -> list[di
     """
     Final safety pass:
     - Drop MRC widget rows completely.
-    - Reclassify mis-typed product rows to cta_builder/table_widget by link context.
+    - Keep business-critical row type overrides only.
     """
     link_contexts = _collect_link_contexts_from_html(html)
     out: list[dict] = []
     dropped_mrc = 0
     dropped_ads = 0
     retyped_featured_partners_fpo = 0
-    retyped_cta = 0
-    retyped_table = 0
     retyped_verdict = 0
+    retyped_cta = 0
 
     for card in cards:
         if _looks_like_mrc_card(card, link_contexts):
@@ -990,38 +1191,34 @@ def _reclassify_cards_by_widget_context(cards: list[dict], html: str) -> list[di
         for href in _card_link_urls(card):
             contexts.update(link_contexts.get(href) or set())
 
-        # Featured partners should be represented as FPO rows, not product_card.
-        if card_type == "product_card" and "featured partners" in contexts:
+        if card_type == "product_card" and "cta builder" in contexts:
             card = dict(card)
-            card["card_type"] = "fpo"
+            card["card_type"] = "cta_builder"
             card["listing_section"] = "main"
             card["carousel_rail_index"] = 0
-            card["position"] = 0
-            retyped_featured_partners_fpo += 1
+            card["is_monetised"] = False
+            card_type = "cta_builder"
+            retyped_cta += 1
 
-        # "Our Verdict" card should be treated as product_card, not FPO.
-        if card_type in ("fpo", "credit_card_fpo") and "our verdict" in contexts:
-            card = dict(card)
-            card["card_type"] = "product_card"
-            card["listing_section"] = "main"
-            card["carousel_rail_index"] = 0
-            if not card.get("position"):
-                card["position"] = 1
-            retyped_verdict += 1
-
-        if card_type in ("product_card", "carousel_card"):
-            if "cta builder" in contexts:
+        if ENABLE_CONTEXT_RETYPE_OVERRIDES:
+            # Featured partners should be represented as FPO rows, not product_card.
+            if card_type == "product_card" and "featured partners" in contexts:
                 card = dict(card)
-                card["card_type"] = "cta_builder"
+                card["card_type"] = "fpo"
                 card["listing_section"] = "main"
                 card["carousel_rail_index"] = 0
-                retyped_cta += 1
-            elif any(ctx in TABLE_COMPONENT_TYPES for ctx in contexts):
+                card["position"] = 0
+                retyped_featured_partners_fpo += 1
+
+            # "Our Verdict" card should be treated as product_card, not FPO.
+            if card_type in ("fpo", "credit_card_fpo") and "our verdict" in contexts:
                 card = dict(card)
-                card["card_type"] = "table_widget"
+                card["card_type"] = "product_card"
                 card["listing_section"] = "main"
                 card["carousel_rail_index"] = 0
-                retyped_table += 1
+                if not card.get("position"):
+                    card["position"] = 1
+                retyped_verdict += 1
 
         out.append(card)
 
@@ -1031,12 +1228,10 @@ def _reclassify_cards_by_widget_context(cards: list[dict], html: str) -> list[di
         logger.info("[content] Dropped {} ad widget rows", dropped_ads)
     if retyped_featured_partners_fpo:
         logger.info("[content] Reclassified {} featured-partners rows to fpo", retyped_featured_partners_fpo)
-    if retyped_cta:
-        logger.info("[content] Reclassified {} rows to cta_builder by HTML context", retyped_cta)
-    if retyped_table:
-        logger.info("[content] Reclassified {} rows to table_widget by HTML context", retyped_table)
     if retyped_verdict:
         logger.info("[content] Reclassified {} verdict rows to product_card", retyped_verdict)
+    if retyped_cta:
+        logger.info("[content] Reclassified {} CTA builder rows to cta_builder", retyped_cta)
     return out
 
 
@@ -1045,14 +1240,8 @@ def _extract_main_product_cards_from_html(url: str, html: str) -> list[dict]:
     return _extract_true_main_product_cards_from_html(url, html)
 
 
-def _augment_main_product_cards_from_html(url: str, html: str, cards: list[dict]) -> list[dict]:
-    """Backfill deterministic widgets from HTML without cross-section ID matching."""
-    extracted_main = _extract_main_product_cards_from_html(url, html)
-    extracted_tables = _extract_table_widgets_from_html(html)
-    extracted_cta = _extract_cta_builder_from_html(html)
-    extracted_featured_partners_fpo = _extract_featured_partners_fpo_from_html(html)
-
-    extracted = extracted_main + extracted_tables + extracted_cta + extracted_featured_partners_fpo
+def _append_unique_deterministic_widget_rows(cards: list[dict], extracted: list[dict]) -> list[dict]:
+    """Append HTML backfill rows; de-duplicate by item id / product / button url signature (same as legacy augment)."""
     if not extracted:
         return cards
 
@@ -1123,6 +1312,54 @@ def _augment_main_product_cards_from_html(url: str, html: str, cards: list[dict]
     if to_add:
         logger.info("[content] Backfilled {} deterministic widget rows from HTML", len(to_add))
     return cards + to_add
+
+
+def _augment_main_product_cards_from_html(url: str, html: str, cards: list[dict]) -> list[dict]:
+    """Backfill deterministic widgets from HTML (optional main, Featured Partners FPO, CTA builder)."""
+    extracted: list[dict] = []
+    if ENABLE_DETERMINISTIC_WIDGET_BACKFILL:
+        extracted.extend(_extract_main_product_cards_from_html(url, html))
+    if ENABLE_FEATURED_PARTNERS_FPO_HTML_MERGE:
+        extracted.extend(_extract_featured_partners_fpo_from_html(html))
+    if ENABLE_CTA_BUILDER_HTML_MERGE:
+        extracted.extend(_extract_cta_builder_from_html(html))
+    if not extracted:
+        return cards
+    return _append_unique_deterministic_widget_rows(cards, extracted)
+
+
+def _safety_add_missing_product_cards_from_cc_widgets(url: str, html: str, cards: list[dict]) -> list[dict]:
+    """
+    Narrow safeguard:
+    If LLM returned zero product_card but page clearly has stacked credit-card widgets
+    (Widget Credit Card 2021), recover those product cards deterministically.
+    """
+    if not html:
+        return cards
+    if any(str(c.get("card_type") or "").lower() == "product_card" for c in cards):
+        return cards
+
+    soup = BeautifulSoup(html, "lxml")
+    component_hits = 0
+    for node in soup.select("[data-ecom-container]"):
+        payload = str(node.get("data-ecom-container") or "")
+        match = re.search(r'"componentType"\s*:\s*"([^"]+)"', payload, flags=re.IGNORECASE)
+        if not match:
+            continue
+        if (match.group(1) or "").strip().lower() == "widget credit card 2021":
+            component_hits += 1
+
+    if component_hits < 3:
+        return cards
+    if len(soup.select(".cc-widget-wrapper, .all-cardboxes")) < 1:
+        return cards
+
+    recovered = _extract_true_main_product_cards_from_html(url, html)
+    if not recovered:
+        return cards
+
+    logger.info("[content] Safety-added {} product_card rows from cc widgets", len(recovered))
+    return cards + recovered
 
 
 def _normalize_other_promotions_and_flags(data: dict, cards: list[dict]) -> None:
@@ -1311,9 +1548,15 @@ async def process_content_url(
 
     cards: list[dict] = data.get("cards", []) if isinstance(data, dict) else []
     cards = _normalise_cards(cards)
-    cards = _augment_main_product_cards_from_html(url, html or "", cards)
+    if (
+        ENABLE_DETERMINISTIC_WIDGET_BACKFILL
+        or ENABLE_FEATURED_PARTNERS_FPO_HTML_MERGE
+        or ENABLE_CTA_BUILDER_HTML_MERGE
+    ):
+        cards = _augment_main_product_cards_from_html(url, html or "", cards)
     cards = _normalise_cards(cards)
     cards = _reclassify_cards_by_widget_context(cards, html or "")
+    cards = _safety_add_missing_product_cards_from_cc_widgets(url, html or "", cards)
     cards = _normalise_cards(cards)
     if isinstance(data, dict):
         data["cards"] = cards

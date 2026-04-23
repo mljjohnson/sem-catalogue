@@ -183,13 +183,13 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   );
 }
 
+const ACTIVE_WIDGET_TYPES = new Set<string>(["product_card", "cta_builder", "fpo", "credit_card_fpo"]);
+
 const WIDGET_SECTION_CONFIG: { key: ListingSummary["card_type"]; title: string }[] = [
-  { key: "product_card", title: "Product Widget" },
-  { key: "cta_builder", title: "CTA Widget" },
-  { key: "carousel_card", title: "Carousel Widget" },
-  { key: "table_widget", title: "Table Widget" },
-  { key: "fpo", title: "FPO Widget" },
-  { key: "credit_card_fpo", title: "Credit Card FPO Widget" },
+  { key: "product_card", title: "Product" },
+  { key: "cta_builder", title: "CTA Builder" },
+  { key: "fpo", title: "FPO" },
+  { key: "credit_card_fpo", title: "Credit Card FPO" },
 ];
 
 function SplitListingsByWidget({ listings }: { listings: ListingSummary[] }) {
@@ -203,6 +203,8 @@ function SplitListingsByWidget({ listings }: { listings: ListingSummary[] }) {
     if (ra !== rb) return ra - rb;
     return (a.position ?? 0) - (b.position ?? 0);
   });
+
+  const legacy = sorted.filter((l) => l.card_type == null || !ACTIVE_WIDGET_TYPES.has(l.card_type));
 
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -219,6 +221,11 @@ function SplitListingsByWidget({ listings }: { listings: ListingSummary[] }) {
           </Card>
         );
       })}
+      {legacy.length > 0 ? (
+        <Card size="small" type="inner" title={`Other / legacy (${legacy.length})`}>
+          <ListingsTable listings={legacy} />
+        </Card>
+      ) : null}
     </Space>
   );
 }
@@ -672,8 +679,8 @@ function ContentDashboard() {
               <div style={{ gridColumn: "span 2" }}>
                 <Select
                   allowClear
-                  placeholder="Widget component type…"
-                  aria-label="Filter by widget component type"
+                  placeholder="Card type…"
+                  aria-label="Filter by card type"
                   style={{ width: "100%" }}
                   value={filters.card_type ?? undefined}
                   onChange={(v) => setFilter("card_type", v)}
@@ -682,8 +689,6 @@ function ContentDashboard() {
                   <Select.Option value="fpo">FPO</Select.Option>
                   <Select.Option value="credit_card_fpo">Credit Card FPO</Select.Option>
                   <Select.Option value="product_card">Product Card</Select.Option>
-                  <Select.Option value="carousel_card">Carousel</Select.Option>
-                  <Select.Option value="table_widget">Table Widget</Select.Option>
                   <Select.Option value="cta_builder">CTA Builder</Select.Option>
                 </Select>
               </div>

@@ -7,7 +7,7 @@ import axios from "axios";
 import { Card, Typography, Tag, Table, Skeleton, Space, Tooltip } from "antd";
 import { ExportOutlined } from "@ant-design/icons";
 import { CONTENT_API_BASE } from "../../../src/lib/api_content";
-import { formatListingPositionText, isCarouselSection } from "../../../src/lib/content_listing";
+import { formatListingPositionText } from "../../../src/lib/content_listing";
 import type { ContentPage, ListingDetail, StandalonePromotion } from "../../../src/types_content";
 
 type ContentExtract = {
@@ -78,24 +78,6 @@ function ListingPromoCell({ r }: { r: ListingDetail }) {
   );
 }
 
-function renderWidgetTypeTag(v: ListingDetail["card_type"], r?: ListingDetail) {
-  if (v === "fpo" || v === "credit_card_fpo") {
-    if (r && isCarouselSection(r)) {
-      return (
-        <Space size={4} wrap>
-          <Tag color="purple">FPO</Tag>
-          <Tag color="geekblue">In carousel</Tag>
-        </Space>
-      );
-    }
-    return <Tag color="purple">FPO</Tag>;
-  }
-  if (v === "carousel_card") return <Tag color="geekblue">Carousel</Tag>;
-  if (v === "table_widget") return <Tag color="gold">Table Widget</Tag>;
-  if (v === "cta_builder") return <Tag color="cyan">CTA Builder</Tag>;
-  return <Tag color="blue">Product Card</Tag>;
-}
-
 export default function ContentPageDetail() {
   const params = useParams<{ page_id: string }>();
   const pageId = params?.page_id as string;
@@ -129,20 +111,16 @@ export default function ContentPageDetail() {
     if (ra !== rb) return ra - rb;
     return (a.position ?? 0) - (b.position ?? 0);
   });
+  const ACTIVE_WIDGET_TYPES = new Set<string>(["product_card", "cta_builder", "fpo", "credit_card_fpo"]);
   const sectionConfigs: { key: ListingDetail["card_type"]; title: string }[] = [
-    { key: "product_card", title: "Product Widget" },
-    { key: "cta_builder", title: "CTA Widget" },
-    { key: "carousel_card", title: "Carousel Widget" },
-    { key: "table_widget", title: "Table Widget" },
-    { key: "fpo", title: "FPO Widget" },
-    { key: "credit_card_fpo", title: "Credit Card FPO Widget" },
+    { key: "product_card", title: "Product" },
+    { key: "cta_builder", title: "CTA Builder" },
+    { key: "fpo", title: "FPO" },
+    { key: "credit_card_fpo", title: "Credit Card FPO" },
   ];
-  const listingsByType = Object.fromEntries(
-    sectionConfigs.map((section) => [
-      section.key,
-      sortedListings.filter((listing) => listing.card_type === section.key),
-    ])
-  ) as Record<ListingDetail["card_type"], ListingDetail[]>;
+  const legacyListings = sortedListings.filter(
+    (l) => l.card_type == null || !ACTIVE_WIDGET_TYPES.has(l.card_type),
+  );
   const standalonePromos = (data?.standalone_promotions ?? []).map((p, idx) => ({
     ...p,
     _uniqueKey: `standalone-${idx}-${p.description || ""}-${p.code || ""}`,
@@ -457,7 +435,7 @@ export default function ContentPageDetail() {
           >
             <Space direction="vertical" size={16} style={{ width: "100%" }}>
               {sectionConfigs.map((section) => {
-                const sectionListings = listingsByType[section.key];
+                const sectionListings = sortedListings.filter((l) => l.card_type === section.key);
                 return (
                   <Card
                     key={section.key}
@@ -477,6 +455,23 @@ export default function ContentPageDetail() {
                   </Card>
                 );
               })}
+              {legacyListings.length > 0 ? (
+                <Card
+                  className="elevate fade-in"
+                  type="inner"
+                  title={`Other / legacy (${legacyListings.length})`}
+                >
+                  <Table<ListingDetail>
+                    rowKey={(r) => `legacy-${r.id}-${r.extract_id}`}
+                    dataSource={legacyListings}
+                    pagination={false}
+                    size="small"
+                    tableLayout="fixed"
+                    scroll={{ x: true }}
+                    columns={listingColumns}
+                  />
+                </Card>
+              ) : null}
             </Space>
           </Card>
 
@@ -487,7 +482,7 @@ export default function ContentPageDetail() {
             style={{ marginBottom: 16 }}
           >
             <Typography.Paragraph type="secondary" style={{ marginTop: 0, marginBottom: 12, fontSize: 13 }}>
-              Page-level or editorial callouts from extraction (sticky bars, headers, etc.) — not duplicated on FPO, main list, or carousel rows above.
+              Page-level or editorial callouts from extraction (sticky bars, headers, etc.) — not duplicated on product rows above.
             </Typography.Paragraph>
             <Table
               rowKey={(r: StandalonePromotion & { _uniqueKey: string }) => r._uniqueKey}

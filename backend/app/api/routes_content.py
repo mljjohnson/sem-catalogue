@@ -312,7 +312,7 @@ def get_pages(
     primary_category: Optional[str] = Query(None),
     card_type: Optional[str] = Query(
         None,
-        description="fpo | product_card | credit_card_fpo | carousel_card | table_widget | cta_builder",
+        description="fpo | product_card | credit_card_fpo | cta_builder",
     ),
     product_id: Optional[str] = Query(
         None,

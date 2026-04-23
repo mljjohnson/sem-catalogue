@@ -1,17 +1,17 @@
 """
 Content catalogue LLM extraction — schema, prompt, and OpenAI call.
 
-Extracts structured card-level data from Forbes Advisor content pages:
-  - Featured Partner Offers (FPOs)   → card_type=fpo, position=0, is_monetised=true
-  - Standard product cards            → card_type=product_card, position=1-N
-  - Credit card FPOs                  → card_type=credit_card_fpo, position=0
-  - Carousel cards                    → card_type=carousel_card, listing_section=carousel, per-rail positions 1–N
-  - Product table rows                → card_type=table_widget
-  - CTA builder blocks                → card_type=cta_builder
+Extracts structured card-level data from Forbes Advisor / Health / Home content pages.
+**Current pipeline:** fpo, credit_card_fpo, product_card, **cta_builder**.  
+**Not extracted:** `table_widget`, `carousel_card` (no cards from comparison tables or carousel/swiper rails).
+See `04_widget_table_widget.md` etc. in repo (disabled) for old table rules.
 
 For each card the model extracts brand, superlative badge, star rating,
 all three link variants (image / button / name), link type
 (internal | external | none), nofollow and follow flags, and any LTO/promotion.
+
+The natural-language instructions live in `app/ai/prompts/content_catalogue/*.md`
+(loaded in filename order) so widget-specific rules stay easy to find and edit.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from pathlib import Path
 from typing import Any, Dict
 
 from bs4 import BeautifulSoup
@@ -33,6 +34,45 @@ INTERNAL_DOMAINS = (
     "forbes.com/health",
     "forbes.com/home-improvement",
 )
+
+PRODUCT_COMPONENT_TYPE_HINTS = {
+    "generic product widget",
+    "banking product",
+    "generic product",
+    "widget credit card 2021",
+    "sniper product widget",
+    "loan product",
+}
+
+# Table component types not counted in hints (tables not extracted as cards).
+TABLE_COMPONENT_TYPE_HINTS: frozenset[str] = frozenset()
+CTA_COMPONENT_TYPE_HINTS: frozenset[str] = frozenset({"cta builder"})
+
+# Ordered fragments — product + FPO + CTA builder; no table or carousel prompt parts.
+_CONTENT_CATALOGUE_PROMPT_DIR = Path(__file__).resolve().parent / "prompts" / "content_catalogue"
+_CONTENT_CATALOGUE_PROMPT_FILES: tuple[str, ...] = (
+    "00_intro",
+    "01_global_rules",
+    "02_component_types",
+    "05_widget_cta_builder",
+    "06_widget_product_card",
+    # "03_extraction_order", "04_widget_table_widget", "07_widget_carousel", "08_multi_widget_output_rules", "14_layout_archetypes",
+    "09_page_template",
+    "10_listing_position",
+    "11_fields_identity",
+    "12_fields_links_cta_promos",
+    "13_vertical_and_strictness",
+)
+
+
+def _load_content_catalogue_prompt() -> str:
+    parts: list[str] = []
+    for stem in _CONTENT_CATALOGUE_PROMPT_FILES:
+        path = _CONTENT_CATALOGUE_PROMPT_DIR / f"{stem}.md"
+        if not path.is_file():
+            raise FileNotFoundError(f"Content catalogue prompt file missing: {path}")
+        parts.append(path.read_text(encoding="utf-8").strip())
+    return "\n\n".join(parts) + "\n\n"
 
 
 def build_content_schema() -> Dict[str, Any]:
@@ -85,16 +125,15 @@ def build_content_schema() -> Dict[str, Any]:
                                 "fpo",
                                 "product_card",
                                 "credit_card_fpo",
-                                "carousel_card",
-                                "table_widget",
                                 "cta_builder",
                             ],
                         },
-                        # main = page hero + main ranked list; carousel = inside a swiper/carousel rail
-                        "listing_section": {"type": "string", "enum": ["main", "carousel"]},
-                        # When listing_section=carousel: which rail (1,2,3…) in top-to-bottom / DOM order. Use 0 when main.
-                        "carousel_rail_index": {"type": "integer"},
-                        # main: 0 for FPO; 1..N for product_card. carousel: 1..M per rail (restart at 1 for each rail).
+                        "listing_section": {"type": "string", "enum": ["main"]},
+                        "carousel_rail_index": {
+                            "type": "integer",
+                            "description": "Always 0 (carousel rows are not extracted).",
+                        },
+                        # position: 0 for FPO; 1..N for product_card; cta_builder blocks in page order
                         "position": {"type": "integer"},
                         "is_monetised": {"type": "boolean"},
 
@@ -157,218 +196,65 @@ def build_content_schema() -> Dict[str, Any]:
 
 
 def build_content_prompt(url: str) -> str:
-    return (
-        "You are extracting structured card-level data from a Forbes Advisor content page.\n"
-        "Output must strictly match the provided JSON Schema. Do not add extra keys.\n"
-        "\n"
-        "## Card types\n"
-        "Identify every product/offer card on the page and classify it as one of:\n"
-        "  - fpo            → Card with an explicit 'FEATURED PARTNER OFFER' label/banner. Always is_monetised=true.\n"
-        "                     On listing_section=main use position=0. Inside a carousel rail use listing_section=carousel,\n"
-        "                     set carousel_rail_index, and position = slot order within that rail (often 1 if first).\n"
-        "  - credit_card_fpo → Same as fpo but on a credit-card page — must have the explicit 'FEATURED PARTNER OFFER' label.\n"
-        "                     Same position rules as fpo (main: 0; carousel: per-rail order).\n"
-        "  - product_card   → Standard ranked product card (classic Forbes Advisor layout with logo, rating, superlative badge).\n"
-        "                     Even if it has an affiliate/external link, it is product_card if there is no 'FEATURED PARTNER OFFER' label.\n"
-        "  - carousel_card  → Non-FPO product card inside a carousel/swiper rail.\n"
-        "                     Use listing_section=carousel and carousel_rail_index>=1.\n"
-        "  - table_widget   → Product row from a true product comparison table widget.\n"
-        "                     Keep listing_section=main and carousel_rail_index=0.\n"
-        "  - cta_builder    → CTA Builder block (for example #cta-builder / .cta-builder).\n"
-        "                     Keep listing_section=main and carousel_rail_index=0.\n"
-        "\n"
-        "IMPORTANT: Having an affiliate link or an 'Apply Now' button does NOT make a card an FPO.\n"
-        "Only cards with a visible 'FEATURED PARTNER OFFER' (or 'Featured Partner') label are fpo/credit_card_fpo.\n"
-        "All other ranked cards — even those with affiliate links — are product_card (main list) or carousel_card (carousel).\n"
-        "Do NOT classify table rows or CTA builder blocks as product_card/carousel_card.\n"
-        "FPO inside a carousel: still use fpo or credit_card_fpo (NOT carousel_card), listing_section=carousel,\n"
-        "carousel_rail_index set, is_monetised=true, and position = order within THAT rail (usually 1 if first slot).\n"
-        "If the same product appears in both carousel and non-carousel sections, keep BOTH rows.\n"
-        "Never merge, deduplicate, or transfer fields between rows from different sections.\n"
-        "Ignore third-party mortgage rate widgets whose class/id contains 'mrc-' or 'mortgage-rate-table'.\n"
-        "Ignore third-party ad widgets and ad tables (for example Kevel/Adzerk placements), and ignore iframe-embedded content.\n"
-        "If content appears to be an advertisement placement instead of editorial product data, do not emit a row.\n"
-        "Featured Partners blocks (for example '#featured-partners') should be classified as FPO/credit_card_fpo, not product_card.\n"
-        "\n"
-        "## Component type allowlists (high priority)\n"
-        "When data-ecom-container.componentType is visible, use these allowlists.\n"
-        "  Product-card widget component types:\n"
-        "    - Generic Product Widget\n"
-        "    - Banking Product\n"
-        "    - Generic Product\n"
-        "    - Widget Credit Card 2021\n"
-        "    - Sniper Product Widget\n"
-        "    - Loan Product\n"
-        "  Table widget component types:\n"
-        "    - Simple Table\n"
-        "    - Textual Summary Table\n"
-        "    - Ninja Table Block\n"
-        "    - Summary Table\n"
-        "    - Product Summary Table\n"
-        "If componentType is one of the table types above, classify as table_widget (not product_card).\n"
-        "If componentType is one of the product types above, classify as product_card/carousel_card/FPO depending on labels and placement.\n"
-        "\n"
-        "## Page template flag\n"
-        "  Set is_llm_template=true ONLY when page template metadata indicates Best Listing V2\n"
-        "  (e.g. hints include template_name='Best Listing V2'). Otherwise set false.\n"
-        "\n"
-        "## listing_section / carousel_rail_index / position\n"
-        "  - listing_section=main for the page hero area and the main ranked product list (non-carousel).\n"
-        "  - listing_section=carousel for any card inside a carousel/swiper rail.\n"
-        "  - table_widget and cta_builder must use listing_section=main and carousel_rail_index=0.\n"
-        "  - carousel_rail_index: use 0 when listing_section=main. When listing_section=carousel, number distinct rails\n"
-        "    1, 2, 3 … in page order (top-to-bottom, then left-to-right within a row of rails).\n"
-        "  - Main section positions:\n"
-        "      • fpo / credit_card_fpo on the main page: position=0.\n"
-        "      • product_card in the main list: position=1, 2, 3 … in main list order only.\n"
-        "  - Carousel section positions (CRITICAL):\n"
-        "      • Within EACH carousel rail, positions restart at 1, 2, 3 … in slide order.\n"
-        "      • Never continue main-list numbering into a carousel (e.g. if main list ends at 10, the first card in\n"
-        "        carousel rail 1 is position=1, NOT 11).\n"
-        "      • Multiple rails: rail 1 has its own 1..N, rail 2 has its own 1..M, etc.\n"
-        "      • FPO inside a carousel uses fpo/credit_card_fpo + listing_section=carousel; position is still the\n"
-        "        slot order within that rail (often 1 if it is the first slide).\n"
-        "  - Do NOT infer position from analytics attributes like itemCategory/quantity if visible card order disagrees.\n"
-        "\n"
-        "## brand_name\n"
-        "  The product/provider brand shown to users. Extract from provider-facing card text/logo, not affiliate tracking labels.\n"
-        "  Extract from:\n"
-        "    - Logo alt text or data-brand attribute\n"
-        "    - Heading text immediately above or inside the card\n"
-        "    - Product title link text when present\n"
-        "  Do NOT use journey/network labels as brand_name (examples to ignore: 'Compare Coverage - Travel Insurance Journey',\n"
-        "  generic widget labels, partnerNetwork telemetry labels).\n"
-        "  CRITICAL partner-network override for brand_name:\n"
-        "    When itemBrand/data-brand contains partner-network names, treat that value as network, NOT brand_name.\n"
-        "    Known partner networks: Rakuten, Impact, CJ, Commission Junction, Comission Junction, Fintel, Tune, Short.io.\n"
-        "    In those cases infer brand_name from visible product/provider text (usually itemName/title), e.g.\n"
-        "    itemName='Synchrony High Yield Savings' => brand_name='Synchrony'.\n"
-        "    This rule applies to ALL card types and sections (main product cards, carousel cards, FPOs, credit-card FPOs).\n"
-        "\n"
-        "## network (STRICT — same rule for every card row)\n"
-        "  network is ONLY for known partner/affiliate networks, taken from THIS card's itemBrand or data-brand\n"
-        "  when that value is literally one of: Rakuten, Impact, CJ, Commission Junction, Comission Junction,\n"
-        "  Fintel, Tune, Short.io (match case-insensitively; normalize spelling to the canonical form you see in markup).\n"
-        "  If itemBrand/data-brand is anything else — including marketing or widget labels such as 'Has Offers',\n"
-        "  'Advisor Internal Journey', journey names, or generic partner labels — set network=''.\n"
-        "  Never infer network from superlative text, CTA copy, button text, or the presence of an external affiliate link.\n"
-        "  Never copy network from a different card/section; each row's network must be justified by THAT row's markup.\n"
-        "  If you are not 100% sure the label is one of the known networks above, set network=''.\n"
-        "\n"
-        "## product_name\n"
-        "  Full product name as shown on the card (may include brand, e.g.\n"
-        "  'American Express® High Yield Savings Account'). Do not strip brand.\n"
-        "  If no distinct product name exists, set equal to brand_name.\n"
-        "  In many Forbes data-ecom-product payloads, itemName/title maps to product_name.\n"
-        "  itemBrand/data-brand usually maps to brand_name UNLESS it is one of the known partner networks listed under ## network;\n"
-        "  in that partner-network case put it in network (canonical partner name) and infer brand_name from product/provider text.\n"
-        "\n"
-        "## item_id\n"
-        "  Extract a stable product identifier for each card when present in HTML attributes or embedded JSON.\n"
-        "  Common locations include data-ecom-product, data-product-id, data-item-id, product/item id fields\n"
-        "  in inline JSON, or card dataset attributes. Copy EXACTLY as shown (string), no transformations.\n"
-        "  If no reliable id is visible for a card, set item_id=''. Never invent or derive one.\n"
-        "  CRITICAL: item_id is row-local. If a carousel row has no id, keep item_id='' even if the same product has an id elsewhere on page.\n"
-        "  Never copy item_id from a different card.\n"
-        "\n"
-        "## superlative\n"
-        "  The badge/pill text on the card, e.g. 'BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS',\n"
-        "  'BEST FOR EXISTING CUSTOMERS', 'BEST INTRO APR CARD FOR FLEXIBLE REWARDS'.\n"
-        "  Set '' if no badge is present. FPOs typically have no superlative.\n"
-        "\n"
-        "## star_rating\n"
-        "  Numeric rating as a string, e.g. '5.0', '4.7'. Set '' if not shown on the card.\n"
-        "  Always extract the rating if it is visible on the card, regardless of card type —\n"
-        "  credit card FPOs and product cards commonly have ratings, and some standard FPOs do too.\n"
-        "\n"
-        "## Links — image_link, button_link, name_link\n"
-        "  Each card can have up to three links:\n"
-        "    - image_link:  the href attribute of the <a> element that WRAPS the product logo or image.\n"
-        "                   This is NOT the src of the <img> tag — it is the href of the clickable anchor\n"
-        "                   around the image. On most Forbes Advisor cards the logo/image is a hyperlink.\n"
-        "    - button_link: the href on the primary CTA button (e.g. 'Learn More', 'Apply Now')\n"
-        "    - name_link:   the href on the product name text (if present; else url='')\n"
-        "\n"
-        "  For each link, set:\n"
-        "    - url: the href attribute value (absolute URL). Use '' if no <a> wraps that element.\n"
-        "      IMPORTANT: Never use an <img src> as a link URL. Only use href attributes from <a> tags.\n"
-        "      IMPORTANT: When both href and data-url exist on the same element, always use href.\n"
-        "      IMPORTANT: data-* URL attributes are metadata; URL must come from clickable anchor href.\n"
-        "    - link_type:\n"
-        "        'internal' if the URL is on forbes.com/advisor, forbes.com/health,\n"
-        "                   or forbes.com/home-improvement\n"
-        "        'external' if the URL points to any other domain (affiliate networks,\n"
-        "                   brand websites, etc.)\n"
-        "        'none'     if url is '' (no link present)\n"
-        "    - nofollow: true if the link element has rel='nofollow' (or rel contains 'nofollow');\n"
-        "                false otherwise. ALL external links should have nofollow — flag any that don't.\n"
-        "    - follow: true if the same anchor has a non-empty href AND rel does NOT contain 'nofollow'\n"
-        "              (case-insensitive), including when rel is absent or empty. false when rel contains 'nofollow'.\n"
-        "              false when url is '' or link_type is 'none'. Must match: follow == (not nofollow) when url is non-empty.\n"
-        "\n"
-        "## has_cta / cta_text\n"
-        "  has_cta=true if a CTA button is present on the card.\n"
-        "  cta_text: visible button text, e.g. 'Learn More', 'Apply Now', 'Compare Rates'.\n"
-        "  Set has_cta=false and cta_text='' when no button exists.\n"
-        "  For cta_builder rows, capture the builder button text/link as CTA.\n"
-        "\n"
-        "## has_promotion / promotion_text\n"
-        "  A promotion is an ADDITIONAL offer on top of the standard product — something time-limited,\n"
-        "  a cash bonus, a coupon code, or an explicit 'offer' callout. It will be visually distinct\n"
-        "  on the card (e.g. highlighted text, a badge, a separate callout box).\n"
-        "  Examples of promotions:\n"
-        "    - 'LIMITED TIME OFFER: Get 50% off first year w/ code FORBES50'\n"
-        "    - 'Earn $250 cash back' / 'Get $400 bonus after qualifying activities'\n"
-        "    - 'Earn 60,000 bonus points after spending $4,000 in first 3 months'\n"
-        "    - Coupon codes or referral codes displayed on the card\n"
-        "  NOT promotions (these are standard product features, not offers):\n"
-        "    - Standard APY/APR rates (e.g. '4.50% APY', '0% intro APR for 15 months' as a product spec)\n"
-        "    - Cashback percentages that are the product's normal earning rate (e.g. '1.5% cash back')\n"
-        "    - General product descriptions or feature lists\n"
-        "  Set has_promotion=true and populate promotion_text with the exact visible promo text.\n"
-        "  Set has_promotion=false and promotion_text='' if no genuine promo present.\n"
-        "  Set page-level has_promotions=true if ANY card has has_promotion=true OR other_promotions is non-empty.\n"
-        "\n"
-        "## other_promotions (page-level / non-card promos)\n"
-        "  Use the other_promotions array ONLY for genuine promotional offers that are NOT tied to a specific\n"
-        "  product card row in cards[] — e.g. site-wide sticky banners, newsletter signup bonuses in the header,\n"
-        "  or editorial coupon callouts that are not duplicated on any FPO/product/carousel card.\n"
-        "  Do NOT duplicate a promo that already appears on a card: card promos belong in that card's\n"
-        "  has_promotion / promotion_text only.\n"
-        "  Each item: description (visible offer text), code (coupon code or ''), affiliate_link (destination URL or ''),\n"
-        "  item_id (product id if the promo references one, else '').\n"
-        "  If there are no such standalone promos, set other_promotions to [].\n"
-        "\n"
-        "## Credit cards\n"
-        "  Credit card pages are built differently — source code structure differs from banking/insurance.\n"
-        "  Apply the same rules but take extra care: star ratings and promotions are common here.\n"
-        "\n"
-        "## Strictness\n"
-        "  - Do not hallucinate URLs, ratings, or badge text.\n"
-        "  - Use '' for missing strings and false for missing booleans.\n"
-        "  - Ignore telemetry-only/generic click widgets with no meaningful product card content (e.g., empty itemId + generic CTA-only row)\n"
-        "    unless they clearly render a visible product card for users.\n"
-        "  - Many pages have multiple Simple Table widgets; not all are real product tables.\n"
-        "    For table_widget rows, prefer the main table with product-style headers\n"
-        "    (company/provider + one of best for/highlights/features/price/rating/learn more)\n"
-        "    and multiple data-ecom-product rows.\n"
-        "  - Ignore MRC third-party mortgage widgets completely (id/class includes mrc-/mortgage-rate-table).\n"
-        "  - Ignore ad/monetization placement widgets (for example Kevel/Adzerk ad tables, ad slots, ad containers)\n"
-        "    and ignore any iframe-embedded content.\n"
-        "  - For Featured Partners blocks (e.g., id/class containing 'featured-partners'), use FPO/credit_card_fpo and never product_card.\n"
-        "  - Do not emit rows from ad widgets even if they visually resemble product/table cards.\n"
-        "  - Extract primary_category and vertical from page metadata if visible\n"
-        "    (dataLayer, pageLevelData, breadcrumbs, URL structure).\n"
-        "  - cards may be empty [] if no recognisable product cards exist on the page.\n"
-        f"\nPage URL: {url}\n"
-    )
+    return _load_content_catalogue_prompt() + f"Page URL: {url}\n"
 
 
 def _build_hints(raw_html: str) -> str:
-    """Surface FPO banners, superlative badges, and star-rating elements to help the model."""
+    """Surface FPO, product, and CTA-builder signals (no table/carousel product extraction)."""
     soup = BeautifulSoup(raw_html, "lxml")
     hints: list[str] = []
 
+    # High-level widget presence summary (kept early + high-priority)
+    mkpl_instances = len(soup.select(".mkpl-shortcode-instance"))
+    mkpl_rows = len(soup.select(".mkpl-shortcode-instance .mkpl-single-row"))
+    cta_builder_blocks = len(
+        soup.select("#cta-builder, [id='cta-builder'], .cta-builder, [class*='cta-builder__wrap']")
+    )
+    table_count = 0
+    data_ecom_product_nodes = len(soup.select("[data-ecom-product]"))
+    all_cardboxes = len(soup.select(".all-cardboxes"))
+    cc_widget_wrappers = len(soup.select(".cc-widget-wrapper, .credit-card-widget, .cc-wrapper"))
+    title_above_card_headings = len(soup.select(".title_above_card"))
+    expert_take_sections = len(soup.select(".expert-take, [id*='expert-take'], [class*='expert-take']"))
+    card_details_sections = len(soup.select("[id*='card-details'], [class*='card-details']"))
+    product_component_blocks = 0
+    table_component_blocks = 0
+    cta_component_blocks = 0
+    for node in soup.select("[data-ecom-container]"):
+        payload = str(node.get("data-ecom-container") or "")
+        match = re.search(r'"componentType"\s*:\s*"([^"]+)"', payload, flags=re.IGNORECASE)
+        if not match:
+            continue
+        component_type = (match.group(1) or "").strip().lower()
+        if component_type in PRODUCT_COMPONENT_TYPE_HINTS:
+            product_component_blocks += 1
+        if component_type in TABLE_COMPONENT_TYPE_HINTS:
+            table_component_blocks += 1
+        if component_type in CTA_COMPONENT_TYPE_HINTS:
+            cta_component_blocks += 1
+        if component_type in PRODUCT_COMPONENT_TYPE_HINTS:
+            product_rows = len(node.select("[data-ecom-product], .cc-widget-wrapper-inner[data-ecom-product]"))
+            hints.append(
+                "product_component_candidate: "
+                f"component_type={component_type} rows={product_rows}"
+            )
+    hints.append(
+        "widget_presence_summary: "
+        f"mkpl_instances={mkpl_instances} mkpl_rows={mkpl_rows} "
+        f"cta_builder_blocks={cta_builder_blocks} tables={table_count} "
+        f"data_ecom_product_nodes={data_ecom_product_nodes} "
+        f"product_component_blocks={product_component_blocks} "
+        f"table_component_blocks={table_component_blocks} "
+        f"cta_component_blocks={cta_component_blocks}"
+    )
+    hints.append(
+        "product_widget_summary: "
+        f"all_cardboxes={all_cardboxes} expert_take_sections={expert_take_sections} "
+        f"card_details_sections={card_details_sections} "
+        f"cc_widget_wrappers={cc_widget_wrappers} title_above_card_headings={title_above_card_headings}"
+    )
+
+    # Table/carousel product rows are not targeted (no table_widget / carousel_card cards).
     # TemplateName is usually present in script data and gets stripped by clean_html().
     # Surface it here from raw HTML so the model can still classify card types correctly.
     for pattern in (r'"TemplateName"\s*:\s*"([^"]+)"', r'"templateName"\s*:\s*"([^"]+)"'):
@@ -385,8 +271,11 @@ def _build_hints(raw_html: str) -> str:
             )
         break
 
-    # FPO / partner offer containers
-    for el in soup.select("[class*='featured'], [class*='partner'], [class*='fpo'], [class*='sponsored']")[:10]:
+    # FPO / partner offer containers (strict markers only to avoid over-bias)
+    for el in soup.select(
+        "#featured-partners, .featured-partners-container, .featured-partner-wrapper, "
+        "[class*='featured-partners'], [id*='featured-partners'], [class*='featured-products-curated']"
+    )[:10]:
         cls = " ".join(el.get("class") or [])
         hints.append(f"fpo_candidate: tag={el.name} class={cls} text={el.get_text(' ', strip=True)[:80]}")
 
@@ -419,7 +308,21 @@ def _build_hints(raw_html: str) -> str:
             txt = a.get_text(" ", strip=True)[:40]
             hints.append(f"external_link: href={href[:120]} rel={rel} text={txt}")
 
-    return "\n".join(hints[:250])
+    if cta_builder_blocks or cta_component_blocks:
+        hints.append(
+            f"cta_builder_candidate: dom_blocks={cta_builder_blocks} componentType_hits={cta_component_blocks}"
+        )
+
+    priority_prefixes = (
+        "template_name:",
+        "template_hint:",
+        "product_component_candidate:",
+        "cta_builder_candidate:",
+    )
+    priority_hints = [h for h in hints if h.startswith(priority_prefixes)]
+    other_hints = [h for h in hints if not h.startswith(priority_prefixes)]
+    ordered = priority_hints + other_hints
+    return "\n".join(ordered[:250])
 
 
 async def extract_content_with_openai(
