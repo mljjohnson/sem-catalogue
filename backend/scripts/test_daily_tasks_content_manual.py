@@ -11,6 +11,8 @@ CONTENT extraction pipeline only:
 Usage:
   python scripts/test_daily_tasks_content_manual.py "https://url1.com" "https://url2.com"
   python scripts/test_daily_tasks_content_manual.py --urls "https://url1.com,https://url2.com"
+  # Re-catalogue in parallel (default is to re-extract; omit --skip-if-exists)
+  python scripts/test_daily_tasks_content_manual.py --force --concurrency 3 --urls "https://a.com,https://b.com,https://c.com"
   python scripts/test_daily_tasks_content_manual.py --urls "https://url.com" --skip-if-exists
   # Same Excel each time — first 100 not yet in DB (catalogued=1), then run again for the next 100:
   python scripts/test_daily_tasks_content_manual.py --file "C:/path/urls-content-cat-sample-2000-excl-uk-au-ca.xlsx" \\
@@ -200,7 +202,12 @@ async def main():
     parser.add_argument(
         "--skip-if-exists",
         action="store_true",
-        help="Skip URLs already catalogued in content_pages (default recatalogues/writes).",
+        help="Skip URLs already catalogued in content_pages (default: re-extract and write).",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-extract and write even if the page is already catalogued (same as default; use to override a saved --skip-if-exists in a shell alias).",
     )
     parser.add_argument(
         "--concurrency",
@@ -276,7 +283,10 @@ async def main():
     print("  SEM tables are not used by this script.")
     if batch_note:
         print(batch_note, end="")
-    print(f"  Mode: {'skip existing' if args.skip_if_exists else 'force process/write'}")
+    skip_if_exists = bool(args.skip_if_exists) and not bool(args.force)
+    print(
+        f"  Mode: {'skip if already catalogued' if skip_if_exists else 're-extract and write to DB'}"
+    )
     print(f"  Concurrency: {args.concurrency}")
     if args.primary_model:
         print(f"  Primary model: {args.primary_model}")
@@ -300,7 +310,7 @@ async def main():
                 res = await _run_one(
                     url,
                     i,
-                    skip_if_exists=args.skip_if_exists,
+                    skip_if_exists=skip_if_exists,
                     primary_model=args.primary_model,
                     fallback_model=args.fallback_model,
                     fallback_on_context_error=fallback_flag,
@@ -321,7 +331,7 @@ async def main():
                     res = await _run_one(
                         url,
                         i + 1,
-                        skip_if_exists=args.skip_if_exists,
+                        skip_if_exists=skip_if_exists,
                         primary_model=args.primary_model,
                         fallback_model=args.fallback_model,
                         fallback_on_context_error=fallback_flag,

@@ -8,6 +8,7 @@ export type StandalonePromotion = {
 
 export type ListingSummary = {
   id: number;
+  /** fpo | product_card | credit_card_fpo | cta_builder; older DB rows may use other values. */
   card_type:
     | "fpo"
     | "product_card"
@@ -15,7 +16,7 @@ export type ListingSummary = {
     | "carousel_card"
     | "table_widget"
     | "cta_builder";
-  /** main = hero + ranked list; carousel = swiper rail (includes FPO-in-carousel). */
+  /** main for new pipeline; legacy may be carousel. */
   listing_section?: "main" | "carousel" | null;
   /** 1-based rail index when listing_section is carousel. */
   carousel_rail_index?: number | null;
@@ -110,7 +111,7 @@ export type ContentFilters = {
   product_id?: string;
   vertical?: string;
   primary_category?: string;
-  /** Listing card kind: fpo, credit_card_fpo, product_card, carousel_card, table_widget, cta_builder (widget component type). */
+  /** Listing card kind; new extractions: fpo | credit_card_fpo | product_card only. */
   card_type?: string;
   /** Page template: Best Listing V2 vs standard (not the same as card_type). */
   is_llm_template?: boolean | null;

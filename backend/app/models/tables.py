@@ -158,7 +158,7 @@ class ContentListing(Base):
     extract_id = Column(Integer, nullable=False, index=True)  # FK to content_page_extracts.id
 
     # Card classification
-    # Values: fpo | product_card | credit_card_fpo | carousel_card | table_widget | cta_builder
+    # Values: fpo | product_card | credit_card_fpo (legacy rows may have carousel_card | table_widget | cta_builder)
     card_type = Column(String(64), nullable=False)
     # main = hero + main ranked list; carousel = inside a swiper/carousel rail (includes FPO-in-carousel)
     listing_section = Column(String(16), nullable=False, default="main")
