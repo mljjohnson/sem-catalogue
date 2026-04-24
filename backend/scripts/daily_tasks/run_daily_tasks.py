@@ -17,6 +17,9 @@ Task 7 (content catalogue) — see ``CONTENT_CATALOGUE_DEFAULTS`` and ``CATALOGU
 ``--content-catalogue-only-uncatalogued``, ``--content-catalogue-reextract``,
 ``--content-catalogue-all`` (include URLs already content-catalogued).
 
+**Task 7 input in Docker/ECS:** bundle a file under ``data/`` or set env ``CONTENT_CATALOGUE_FILE`` to a path
+inside the container (or EFS mount). If no file exists, task 7 is skipped with a stats entry (no traceback).
+
 **DB kill switch (same MySQL as the app):** insert/update row ``id=1`` in ``daily_tasks_control``
 ``SET stop_requested=1`` while the job is running. While the orchestrator is active, every ORM
 ``commit`` is checked (see ``app/services/daily_tasks_killswitch.py``); the row is cleared when the
@@ -32,6 +35,7 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -301,31 +305,41 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                     print("\n" + "=" * 80)
                     print("📚 TASK 7: CONTENT CATALOGUE BATCH (content_pages)")
                     print("=" * 80)
-                    print(f"  File: {batch_file}")
+                    print(f"  File: {batch_file or '(not configured)'}")
                     print(f"  Max URLs: {args.content_catalogue_max}")
                     print(f"  Concurrency: {args.content_catalogue_concurrency}")
                     print(f"  Only uncatalogued (content DB): {args.content_catalogue_only_uncatalogued}")
                     print(f"  Skip if exists: {not args.content_catalogue_reextract}")
-                    try:
-                        content_stats = await run_content_catalogue_from_file(
-                            batch_file,
-                            max_urls=args.content_catalogue_max,
-                            concurrency=args.content_catalogue_concurrency,
-                            only_uncatalogued=args.content_catalogue_only_uncatalogued,
-                            skip_if_exists=not args.content_catalogue_reextract,
-                            verbose=True,
-                        )
-                        print(
-                            f"✅ Content catalogue batch: {content_stats.get('ok')} ok, "
-                            f"{content_stats.get('failed')} failed"
-                        )
-                        all_stats["content_catalogue_batch"] = content_stats
-                        task_log.update_stats({"content_catalogue_batch": content_stats})
-                    except DailyTasksKilled:
-                        raise
-                    except Exception as e:
-                        logger.error("❌ Content catalogue batch failed: %s", e, exc_info=True)
-                        all_stats["content_catalogue_batch"] = {"error": str(e)}
+                    if not batch_file or not Path(batch_file).is_file():
+                        reason = "content catalogue input file missing (set CONTENT_CATALOGUE_FILE or add data/Working Finserve… under scripts/daily_tasks/)"
+                        logger.warning("⏭️ Task 7 skipped: %s (path=%r)", reason, batch_file)
+                        all_stats["content_catalogue_batch"] = {
+                            "skipped": True,
+                            "reason": "input_file_missing",
+                            "path": batch_file,
+                        }
+                        task_log.update_stats({"content_catalogue_batch": all_stats["content_catalogue_batch"]})
+                    else:
+                        try:
+                            content_stats = await run_content_catalogue_from_file(
+                                batch_file,
+                                max_urls=args.content_catalogue_max,
+                                concurrency=args.content_catalogue_concurrency,
+                                only_uncatalogued=args.content_catalogue_only_uncatalogued,
+                                skip_if_exists=not args.content_catalogue_reextract,
+                                verbose=True,
+                            )
+                            print(
+                                f"✅ Content catalogue batch: {content_stats.get('ok')} ok, "
+                                f"{content_stats.get('failed')} failed"
+                            )
+                            all_stats["content_catalogue_batch"] = content_stats
+                            task_log.update_stats({"content_catalogue_batch": content_stats})
+                        except DailyTasksKilled:
+                            raise
+                        except Exception as e:
+                            logger.error("❌ Content catalogue batch failed: %s", e, exc_info=True)
+                            all_stats["content_catalogue_batch"] = {"error": str(e)}
 
                 if all_stats.get("stopped_by") == "daily_tasks_control":
                     _on_kill_print()

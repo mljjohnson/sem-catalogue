@@ -258,10 +258,14 @@ async def run_content_catalogue_from_file(
     )
 
 
-def default_content_catalogue_input_path() -> str:
+def default_content_catalogue_input_path() -> Optional[str]:
     """
     Default spreadsheet path: env ``CONTENT_CATALOGUE_FILE`` if set, else first existing file
     among ``Working Finserve URLs - Sheet2`` .xlsx / .xls / .csv under ``scripts/daily_tasks/data/``.
+
+    Returns ``None`` if nothing exists (e.g. Docker image without bundled data). In that case set
+    ``CONTENT_CATALOGUE_FILE`` to a real path, ship a .csv in the image, or pass
+    ``--no-content-catalogue`` for the scheduled task.
     """
     env_path = (os.environ.get("CONTENT_CATALOGUE_FILE") or "").strip()
     if env_path:
@@ -275,9 +279,9 @@ def default_content_catalogue_input_path() -> str:
         p = here / name
         if p.is_file():
             return str(p)
-    return str(here / "Working Finserve URLs - Sheet2.xlsx")
+    return None
 
 
-def default_finserve_csv_path() -> str:
+def default_finserve_csv_path() -> Optional[str]:
     """Backward-compatible alias; prefers Excel then CSV under data/."""
     return default_content_catalogue_input_path()
