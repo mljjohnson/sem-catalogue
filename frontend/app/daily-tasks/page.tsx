@@ -2,14 +2,14 @@
 
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { Badge, Button, Card, Col, DatePicker, Descriptions, Modal, Row, Space, Statistic, Table, Tag, Typography } from "antd";
+import { Alert, Badge, Button, Card, Col, DatePicker, Descriptions, Input, message, Modal, Popconfirm, Row, Space, Statistic, Table, Tag, Typography } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import dayjs, { Dayjs } from "dayjs";
+import { API_BASE } from "@/src/lib/api";
 
 const { Title, Text } = Typography;
 const LABEL_COL_WIDTH = 360; // keep all stats tables aligned
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface TaskRun {
   id: number;
@@ -97,6 +97,12 @@ interface ZeroBrandsResponse {
   urls: ZeroBrandsUrl[];
 }
 
+interface DailyTasksKillSwitchState {
+  stop_requested: boolean;
+  updated_at: string | null;
+  note: string | null;
+}
+
 export default function DailyTasksDashboard() {
   const [selectedDate, setSelectedDate] = useState<Dayjs>(dayjs());
   const [loading, setLoading] = useState(false);
@@ -119,6 +125,11 @@ export default function DailyTasksDashboard() {
     loading: false,
     data: null,
   });
+  const [killSwitch, setKillSwitch] = useState<DailyTasksKillSwitchState | null>(null);
+  const [killSwitchError, setKillSwitchError] = useState<string | null>(null);
+  const [killSwitchLoading, setKillSwitchLoading] = useState(false);
+  const [killActionNote, setKillActionNote] = useState("");
+  const [killRequestModal, setKillRequestModal] = useState(false);
 
   const fetchMetrics = async (d: Dayjs) => {
     setLoading(true);
@@ -156,6 +167,59 @@ export default function DailyTasksDashboard() {
   useEffect(() => {
     fetchBigqueryStatus();
   }, []);
+
+  const fetchKillSwitch = async () => {
+    setKillSwitchLoading(true);
+    setKillSwitchError(null);
+    try {
+      const res = await axios.get<DailyTasksKillSwitchState>(`${API_BASE}/metrics/daily-tasks-control`);
+      setKillSwitch(res.data);
+    } catch (e) {
+      console.error(e);
+      setKillSwitch(null);
+      const ax = e as { response?: { data?: { detail?: unknown } }; message?: string };
+      const d = ax.response?.data?.detail;
+      const detail =
+        typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => (x as { msg?: string })?.msg ?? "").join(" ") : ax.message;
+      const msg = detail || "Could not load kill switch. Check that NEXT_PUBLIC_API_URL points at the app API (e.g. .../sem-api) and the daily_tasks_control table exists.";
+      setKillSwitchError(msg);
+      message.error("Kill switch status failed to load. Buttons below still work if the write API is up.");
+    } finally {
+      setKillSwitchLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchKillSwitch();
+  }, []);
+
+  const postRequestStop = async (note: string | null) => {
+    setKillSwitchLoading(true);
+    try {
+      await axios.post(`${API_BASE}/metrics/daily-tasks-control/request-stop`, { note: note || null });
+      message.success("Stop requested. The next database commit in the running job will abort.");
+      setKillRequestModal(false);
+      setKillActionNote("");
+      await fetchKillSwitch();
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || "Failed to request stop");
+    } finally {
+      setKillSwitchLoading(false);
+    }
+  };
+
+  const postClearStop = async () => {
+    setKillSwitchLoading(true);
+    try {
+      await axios.post(`${API_BASE}/metrics/daily-tasks-control/clear`, {});
+      message.success("Stop flag cleared.");
+      await fetchKillSwitch();
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || "Failed to clear");
+    } finally {
+      setKillSwitchLoading(false);
+    }
+  };
 
   const parseStats = (stats: any): any => {
     if (!stats) return null;
@@ -417,6 +481,104 @@ export default function DailyTasksDashboard() {
             <Badge status="default" text="Sessions Sync: Disabled" />
           )}
         </Space>
+      </Card>
+
+      <Card
+        title="Daily orchestrator kill switch"
+        variant="outlined"
+        size="small"
+        extra={
+          <Button size="small" onClick={fetchKillSwitch} loading={killSwitchLoading}>
+            Refresh
+          </Button>
+        }
+      >
+        <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+          <Text type="secondary" style={{ fontSize: 13 }}>
+            For the <Text strong>ECS / cron</Text> <Text code>run_daily_tasks</Text> job: sets{" "}
+            <Text code>daily_tasks_control.stop_requested</Text> in the app database. The runner checks this
+            before each ORM <Text code>commit</Text> while the job is active. Work without a commit may continue until the next
+            save.
+          </Text>
+          {killSwitchError && (
+            <Alert
+              type="warning"
+              showIcon
+              message="Could not read status from API"
+              description={killSwitchError}
+            />
+          )}
+          {killSwitchLoading && !killSwitch && !killSwitchError && (
+            <Text type="secondary">Loading status…</Text>
+          )}
+          {killSwitch && (
+            <>
+              <div>
+                <Tag color={killSwitch.stop_requested ? "error" : "default"}>
+                  {killSwitch.stop_requested ? "Stop requested" : "No stop requested"}
+                </Tag>
+                {killSwitch.updated_at && (
+                  <Text type="secondary" style={{ marginLeft: 12, fontSize: 12 }}>
+                    Updated {new Date(killSwitch.updated_at).toLocaleString()}
+                  </Text>
+                )}
+              </div>
+              {killSwitch.note && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  Note: {killSwitch.note}
+                </Text>
+              )}
+            </>
+          )}
+          <Space wrap>
+            <Button
+              danger
+              type="primary"
+              disabled={Boolean(killSwitch?.stop_requested)}
+              loading={killSwitchLoading}
+              onClick={() => setKillRequestModal(true)}
+            >
+              Request stop
+            </Button>
+            <Popconfirm
+              title="Clear the stop flag without waiting for the job? Use this if you changed your mind before the run hits a commit, or to reset the row."
+              okText="Clear"
+              cancelText="Cancel"
+              onConfirm={postClearStop}
+            >
+              <Button
+                disabled={Boolean(killSwitch) && !killSwitch?.stop_requested}
+                loading={killSwitchLoading}
+              >
+                Clear stop flag
+              </Button>
+            </Popconfirm>
+          </Space>
+        </Space>
+        <Modal
+          title="Request stop on next commit"
+          open={killRequestModal}
+          okText="Request stop"
+          okButtonProps={{ danger: true }}
+          onCancel={() => setKillRequestModal(false)}
+          onOk={() => postRequestStop(killActionNote.trim() || null)}
+        >
+          <p style={{ marginBottom: 8 }}>
+            This updates the MySQL control row. The next time the running batch tries to <code>commit</code>, it
+            will abort that transaction and wind down.
+          </p>
+          <Text type="secondary" style={{ display: "block", marginBottom: 6 }}>
+            Optional note (stored on the control row)
+          </Text>
+          <Input.TextArea
+            rows={2}
+            value={killActionNote}
+            onChange={(e) => setKillActionNote(e.target.value)}
+            placeholder="e.g. Stopping for deploy"
+            maxLength={2000}
+            showCount
+          />
+        </Modal>
       </Card>
 
       <Card loading={loading} title={`Task Runs — ${selectedDate.format("YYYY-MM-DD")}`} variant="outlined" size="small" className="elevate">

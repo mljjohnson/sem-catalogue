@@ -211,7 +211,7 @@ def main():
     parser.add_argument(
         "--partner-hubs-url",
         default=None,
-        help="Partner Hubs list-pages URL (default: env PARTNER_HUBS_LIST_PAGES_URL or localhost:8081)",
+        help="Partner Hubs list-pages URL (default: env PARTNER_HUBS_LIST_PAGES_URL or localhost:8083)",
     )
     args = parser.parse_args()
 
@@ -329,7 +329,7 @@ def main():
         ph_list_url = (
             args.partner_hubs_url
             or os.getenv("PARTNER_HUBS_LIST_PAGES_URL")
-            or "http://localhost:8081/sem-api/partner-hubs/list-pages"
+            or "http://localhost:8083/sem-api/partner-hubs/list-pages"
         )
         if ph_token:
             try:

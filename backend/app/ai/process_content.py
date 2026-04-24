@@ -369,13 +369,43 @@ def _normalise_cards(cards: list[dict]) -> list[dict]:
         item["listing_section"] = "main"
         item["carousel_rail_index"] = 0
 
-        # Main FPO placement uses position 0.
-        if card_type in ("fpo", "credit_card_fpo"):
-            item["position"] = 0
-
+        # position is assigned in _assign_positions_per_widget_family (1-based per widget family).
         item["is_monetised"] = card_type in ("fpo", "credit_card_fpo")
         normalised.append(item)
     return normalised
+
+
+def _assign_positions_per_widget_family(cards: list[dict]) -> list[dict]:
+    """
+    Per widget family, positions start at 1 in page order (final ``cards`` order).
+
+    - ``fpo`` and ``credit_card_fpo`` share one sequence: 1, 2, 3, …
+    - ``product_card`` has its own sequence: 1, 2, 3, …
+    - ``cta_builder`` has its own sequence: 1, 2, 3, …
+
+    This is not one global index across all card types.
+    """
+    fpo_n = 0
+    product_n = 0
+    cta_n = 0
+    out: list[dict] = []
+    for card in cards:
+        if not isinstance(card, dict):
+            out.append(card)
+            continue
+        c = dict(card)
+        ct = str(c.get("card_type") or "product_card").strip().lower()
+        if ct in ("fpo", "credit_card_fpo"):
+            fpo_n += 1
+            c["position"] = fpo_n
+        elif ct == "product_card":
+            product_n += 1
+            c["position"] = product_n
+        elif ct == "cta_builder":
+            cta_n += 1
+            c["position"] = cta_n
+        out.append(c)
+    return out
 
 
 def _link_payload_for_product_card(href: str, rel: str, text: str) -> dict:
@@ -881,11 +911,6 @@ def _extract_cta_builder_from_html(html: str) -> list[dict]:
         if id(block) in seen_nodes:
             continue
         seen_nodes.add(id(block))
-        if _is_mrc_widget_node(block):
-            continue
-        if _is_ad_widget_node(block):
-            continue
-
         payload = str(block.get("data-ecom-container") or "").lower()
         class_txt = " ".join(block.get("class") or []).lower()
         if "cta builder" not in payload and "cta-builder" not in class_txt and str(block.get("id") or "").lower() != "cta-builder":
@@ -1082,10 +1107,7 @@ def _extract_featured_partners_fpo_from_html(html: str) -> list[dict]:
 
 
 def _collect_link_contexts_from_html(html: str) -> dict[str, set[str]]:
-    """
-    Map link href -> inferred widget contexts from ancestor markup.
-    Context values can include: "mrc", known component types.
-    """
+    """Map link href -> inferred widget contexts from ancestor markup."""
     if not html:
         return {}
     soup = BeautifulSoup(html, "lxml")
@@ -1095,8 +1117,6 @@ def _collect_link_contexts_from_html(html: str) -> dict[str, set[str]]:
         if not href:
             continue
         flags = contexts.setdefault(href, set())
-        if _is_mrc_widget_node(a):
-            flags.add("mrc")
         ctype = _component_type_of_nearest_container(a)
         if ctype:
             flags.add(ctype)
@@ -1125,67 +1145,17 @@ def _card_link_urls(card: dict) -> list[str]:
     return urls
 
 
-def _looks_like_mrc_card(card: dict, link_contexts: dict[str, set[str]]) -> bool:
-    for href in _card_link_urls(card):
-        if "mrc" in (link_contexts.get(href) or set()):
-            return True
-
-    blob = " ".join(
-        [
-            str(card.get("network") or ""),
-            str(card.get("brand_name") or ""),
-            str(card.get("product_name") or ""),
-            str(card.get("cta_text") or ""),
-        ]
-    ).lower()
-    return bool(
-        re.search(r"\bmrc\b", blob)
-        or "mortgage research center" in blob
-        or "mortgage rates near you" in blob
-    )
-
-
-def _looks_like_ad_card(card: dict, link_contexts: dict[str, set[str]]) -> bool:
-    for href in _card_link_urls(card):
-        contexts = link_contexts.get(href) or set()
-        if any(ctx.startswith("ad") or "kevel" in ctx or "adzerk" in ctx for ctx in contexts):
-            return True
-        if any(tok in href for tok in ("adzerk", "kevel", "doubleclick", "googlesyndication")):
-            return True
-
-    blob = " ".join(
-        [
-            str(card.get("network") or ""),
-            str(card.get("brand_name") or ""),
-            str(card.get("product_name") or ""),
-            str(card.get("cta_text") or ""),
-        ]
-    ).lower()
-    return any(tok in blob for tok in ("kevel", "adzerk", "advertisement", "sponsored ad", "ad slot"))
-
-
 def _reclassify_cards_by_widget_context(cards: list[dict], html: str) -> list[dict]:
     """
-    Final safety pass:
-    - Drop MRC widget rows completely.
-    - Keep business-critical row type overrides only.
+    Optional retyping from link/widget context (featured partners, verdict, cta).
     """
     link_contexts = _collect_link_contexts_from_html(html)
     out: list[dict] = []
-    dropped_mrc = 0
-    dropped_ads = 0
     retyped_featured_partners_fpo = 0
     retyped_verdict = 0
     retyped_cta = 0
 
     for card in cards:
-        if _looks_like_mrc_card(card, link_contexts):
-            dropped_mrc += 1
-            continue
-        if _looks_like_ad_card(card, link_contexts):
-            dropped_ads += 1
-            continue
-
         card_type = str(card.get("card_type") or "").strip().lower()
         contexts: set[str] = set()
         for href in _card_link_urls(card):
@@ -1222,10 +1192,6 @@ def _reclassify_cards_by_widget_context(cards: list[dict], html: str) -> list[di
 
         out.append(card)
 
-    if dropped_mrc:
-        logger.info("[content] Dropped {} MRC widget rows", dropped_mrc)
-    if dropped_ads:
-        logger.info("[content] Dropped {} ad widget rows", dropped_ads)
     if retyped_featured_partners_fpo:
         logger.info("[content] Reclassified {} featured-partners rows to fpo", retyped_featured_partners_fpo)
     if retyped_verdict:
@@ -1558,6 +1524,7 @@ async def process_content_url(
     cards = _reclassify_cards_by_widget_context(cards, html or "")
     cards = _safety_add_missing_product_cards_from_cc_widgets(url, html or "", cards)
     cards = _normalise_cards(cards)
+    cards = _assign_positions_per_widget_family(cards)
     if isinstance(data, dict):
         data["cards"] = cards
         data["is_llm_template"] = _detect_llm_template(html or "")

@@ -133,7 +133,7 @@ def build_content_schema() -> Dict[str, Any]:
                             "type": "integer",
                             "description": "Always 0 (carousel rows are not extracted).",
                         },
-                        # position: 0 for FPO; 1..N for product_card; cta_builder blocks in page order
+                        # Per-widget-family order (server reassigns): FPO+credit_card_fpo share 1..N; product_card 1..N; cta_builder 1..N.
                         "position": {"type": "integer"},
                         "is_monetised": {"type": "boolean"},
 

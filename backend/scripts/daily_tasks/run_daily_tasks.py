@@ -1,24 +1,42 @@
 #!/usr/bin/env python3
 """
-Version 2.6.0
+Version 3.0.0
 
 Master orchestrator for daily tasks v 1.2.0
 Runs in sequence:
 1. Airtable sync - Check for new URLs in Airtable
 2. Crawler + Partner Hubs - Updated URLs from both APIs (deduped), mark for recatalogue
-3. Cataloguing - Process all uncatalogued URLs through LLM
+3. Cataloguing - Process all uncatalogued URLs through LLM (SEM / process_uncatalogued)
 
+Task 7 (content catalogue) — see ``CONTENT_CATALOGUE_DEFAULTS`` and ``CATALOGUER_CONCURRENCY`` below
+(hardcoded so scheduled runs do not need env vars). Default input: ``content_catalogue_batch.default_content_catalogue_input_path()``
+(``scripts/daily_tasks/data/`` — ``Working Finserve URLs - Sheet2`` .xlsx / .xls / .csv).
 
-HTML fetch (cataloguing): normal URLs try S3 archive first, then ScrapingBee if missing or too short.
-URLs with ?check=b use ScrapingBee only. See app/crawler/scrape.py fetch_html.
+**CLI (optional overrides):** ``--no-content-catalogue``, ``--content-catalogue-batch``,
+``--content-catalogue-file``, ``--content-catalogue-max N``, ``--content-catalogue-concurrency N``,
+``--content-catalogue-only-uncatalogued``, ``--content-catalogue-reextract``,
+``--content-catalogue-all`` (include URLs already content-catalogued).
+
+**DB kill switch (same MySQL as the app):** insert/update row ``id=1`` in ``daily_tasks_control``
+``SET stop_requested=1`` while the job is running. While the orchestrator is active, every ORM
+``commit`` is checked (see ``app/services/daily_tasks_killswitch.py``); the row is cleared when the
+run's kill context ends. See ``app/services/daily_tasks_control.py``.
+
+HTML fetch (cataloguing): ScrapingBee. See app/crawler/scrape.py fetch_html.
+
+  python scripts/daily_tasks/run_daily_tasks.py
+  python scripts/daily_tasks/run_daily_tasks.py --no-content-catalogue
 """
+import argparse
+import asyncio
 import logging
-import sys
 import os
+import sys
 from datetime import datetime
+from typing import Any, Dict, Optional
 
 # Add the backend directory to the Python path
-backend_dir = os.path.join(os.path.dirname(__file__), '..', '..')
+backend_dir = os.path.join(os.path.dirname(__file__), "..", "..")
 sys.path.insert(0, os.path.abspath(backend_dir))
 
 from app.services.task_logger import log_task_execution
@@ -30,133 +48,328 @@ from scripts.database.sync_sessions_from_bigquery import sync_sessions  # ENABLE
 from scripts.check_and_sync_check_b_sessions import check_and_sync_check_b_sessions  # ENABLED
 from scripts.daily_tasks.check_low_sessions_db import check_and_update_low_sessions_db  # DB-only
 from app.tools.process_uncatalogued import process_uncatalogued
+from app.services.daily_tasks_control import ensure_daily_tasks_control_row
+from app.services.daily_tasks_killswitch import (
+    DailyTasksKilled,
+    daily_tasks_kill_context,
+    install_daily_tasks_kill_listener,
+)
 
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler()
-    ]
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    handlers=[logging.StreamHandler()],
 )
 
 logger = logging.getLogger(__name__)
 
-async def main():
-    """Main entry point for daily tasks orchestration"""
+# ---------------------------------------------------------------------------
+# Config (edit here; no env vars required for scheduled runs)
+# ---------------------------------------------------------------------------
+# SEM LLM uncatalogue worker (Task 6)
+CATALOGUER_CONCURRENCY = 10
+
+# Task 7: content DB pipeline (content_pages) from spreadsheet; see content_catalogue_batch.py
+CONTENT_CATALOGUE_DEFAULTS = {
+    "run_by_default": True,
+    "max_urls": 20,  # None = no cap after filters; or set e.g. 200 for a per-run limit
+    "concurrency": 5,
+    "only_uncatalogued": True,  # only rows not yet content_pages.catalogued=1
+    # "reextract" is not defaulted here: use --content-catalogue-reextract (skip_if_exists off)
+}
+# ---------------------------------------------------------------------------
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Daily tasks orchestrator (SEM + optional content batch)")
+    p.add_argument(
+        "--content-catalogue-batch",
+        action="store_true",
+        help="After SEM cataloguing, run content catalogue from Excel/CSV (content DB only).",
+    )
+    p.add_argument(
+        "--no-content-catalogue",
+        action="store_true",
+        help="Never run task 7 (content batch); SEM tasks only.",
+    )
+    p.add_argument(
+        "--content-catalogue-file",
+        type=str,
+        default=None,
+        help="Path to .xlsx / .csv. Default: data/Working Finserve… (see content_catalogue_batch).",
+    )
+    p.add_argument(
+        "--content-catalogue-max",
+        type=int,
+        default=None,
+        metavar="N",
+        help="At most N URLs (after filters). Default: from CONTENT_CATALOGUE_DEFAULTS['max_urls'].",
+    )
+    p.add_argument(
+        "--content-catalogue-concurrency",
+        type=int,
+        default=None,
+        help="Concurrent content workers. Default: CONTENT_CATALOGUE_DEFAULTS['concurrency'].",
+    )
+    p.add_argument(
+        "--content-catalogue-only-uncatalogued",
+        action="store_true",
+        help="Only URLs not yet content_pages.catalogued=1. Default: on; see --content-catalogue-all.",
+    )
+    p.add_argument(
+        "--content-catalogue-all",
+        action="store_true",
+        help="Process every row in the file (overrides only-uncatalogued).",
+    )
+    p.add_argument(
+        "--content-catalogue-reextract",
+        action="store_true",
+        help="If set, do not skip URLs already catalogued in content DB (still respects file/max filters).",
+    )
+    args = p.parse_args()
+
+    d = CONTENT_CATALOGUE_DEFAULTS
+    if args.no_content_catalogue:
+        args.content_catalogue_batch = False
+    else:
+        args.content_catalogue_batch = bool(
+            args.content_catalogue_batch or d["run_by_default"]
+        )
+
+    if args.content_catalogue_max is None:
+        args.content_catalogue_max = d["max_urls"]
+
+    if args.content_catalogue_concurrency is None:
+        args.content_catalogue_concurrency = int(d["concurrency"])
+
+    if args.content_catalogue_all:
+        args.content_catalogue_only_uncatalogued = False
+    elif args.content_catalogue_only_uncatalogued:
+        args.content_catalogue_only_uncatalogued = True
+    else:
+        args.content_catalogue_only_uncatalogued = bool(d["only_uncatalogued"])
+    # --content-catalogue-reextract: default False; skip already-catalogued rows unless set
+    return args
+
+
+async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
+    """Main entry point for daily tasks orchestration."""
+    if args is None:
+        args = parse_args()
+
     print("=" * 80)
     print("🚀 STARTING DAILY TASKS")
     print("=" * 80)
-    
-    # Diagnostics suppressed to avoid exposing environment details in logs
-    
-    with log_task_execution("daily_tasks_orchestrator") as task_log:
-        all_stats = {}
-        
-        # TASK 1: Sync Airtable
-        print("\n" + "=" * 80)
-        print("📊 TASK 1/4: AIRTABLE SYNC")
-        print("=" * 80)
-        try:
-            airtable_stats = sync_airtable_data()
-            print(f"✅ Airtable sync completed: {airtable_stats}")
-            all_stats["airtable"] = airtable_stats
-            task_log.update_stats({"airtable": airtable_stats})
-        except Exception as e:
-            logger.error(f"❌ Airtable sync failed: {e}", exc_info=True)
-            all_stats["airtable"] = {"error": str(e)}
-        
-        # TASK 2: Check for updated URLs (Crawler + Partner Hubs, deduped)
-        print("\n" + "=" * 80)
-        print("🔄 TASK 2/4: CRAWLER + PARTNER HUBS UPDATE CHECK")
-        print("=" * 80)
-        try:
-            crawler_stats = check_updated_urls(days=1)
-            print(f"✅ Update check completed: {crawler_stats}")
-            all_stats["crawler"] = crawler_stats
-            task_log.update_stats({"crawler": crawler_stats, "updates_check": crawler_stats})
-        except Exception as e:
-            logger.error(f"❌ Crawler + Partner Hubs update check failed: {e}", exc_info=True)
-            all_stats["crawler"] = {"error": str(e)}
-        
-        # TASK 3: Sync sessions from BigQuery
-        print("\n" + "=" * 80)
-        print("📊 TASK 3/6: SESSIONS SYNC FROM BIGQUERY")
-        print("=" * 80)
-        try:
-            sessions_stats = sync_sessions(use_cache=False)
-            print(f"✅ Sessions sync completed: {sessions_stats}")
-            all_stats["sessions_sync"] = sessions_stats
-            task_log.update_stats({"sessions_sync": sessions_stats})
-        except Exception as e:
-            logger.error(f"❌ Sessions sync failed: {e}", exc_info=True)
-            all_stats["sessions_sync"] = {"error": str(e)}
-        
-        # TASK 4: Sync check=b URLs sessions from base URLs
-        print("\n" + "=" * 80)
-        print("🔄 TASK 4/6: CHECK=B SESSIONS SYNC")
-        print("=" * 80)
-        try:
-            check_b_stats = check_and_sync_check_b_sessions(use_cache=True, dry_run=False)
-            print(f"✅ check=b sync completed: {check_b_stats}")
-            all_stats["check_b_sync"] = check_b_stats
-            task_log.update_stats({"check_b_sync": check_b_stats})
-        except Exception as e:
-            logger.error(f"❌ check=b sync failed: {e}", exc_info=True)
-            all_stats["check_b_sync"] = {"error": str(e)}
-        
-        # TASK 5: Low sessions / NA (DB). Reads Airtable for NA rows when LOW_SESSIONS_NA_USE_AIRTABLE_STATUS=true (default);
-        # no Airtable writes. Fallback: pause Active on NULL if LOW_SESSIONS_PAUSE_ON_NULL=true.
-        print("\n" + "=" * 80)
-        print("📊 TASK 5/6: LOW SESSIONS CHECK (DB)")
-        print("=" * 80)
-        try:
-            low_sessions_stats = check_and_update_low_sessions_db(threshold=60)
-            print(f"✅ Low sessions check completed: {low_sessions_stats}")
-            all_stats["low_sessions"] = low_sessions_stats
-            task_log.update_stats({"low_sessions": low_sessions_stats})
-        except Exception as e:
-            logger.error(f"❌ Low sessions check failed: {e}", exc_info=True)
-            all_stats["low_sessions"] = {"error": str(e)}
-        # TASK 6: Catalogue uncatalogued URLs
-        print("\n" + "=" * 80)
-        print("🤖 TASK 6/6: LLM CATALOGUING")
-        print("=" * 80)
-        try:
-            # Get concurrency from environment variable, default to 50
-            concurrency = int(os.environ.get('CATALOGUER_CONCURRENCY', '10'))
-            print(f"Using concurrency: {concurrency}")
-            cataloguer_stats = await process_uncatalogued(count=None, concurrency=concurrency, enable_logging=True)
-            print(f"✅ Cataloguing completed: {cataloguer_stats}")
-            all_stats["cataloguer"] = cataloguer_stats
-            task_log.update_stats({"cataloguer": cataloguer_stats})
-        except Exception as e:
-            logger.error(f"❌ Cataloguing failed: {e}", exc_info=True)
-            all_stats["cataloguer"] = {"error": str(e)}
-        
-        # Final summary
-        print("\n" + "=" * 80)
-        print("✅ DAILY TASKS COMPLETED")
-        print("=" * 80)
-        print(f"📊 Airtable: {all_stats.get('airtable', {})}")
-        print(f"🔄 Crawler + Partner Hubs: {all_stats.get('crawler', {})}")
-        # print(f"📊 Sessions Sync: {all_stats.get('sessions_sync', {})}")  # DISABLED
-        print(f"📉 Low Sessions: {all_stats.get('low_sessions', {})}")
-        print(f"🤖 Cataloguer: {all_stats.get('cataloguer', {})}")
-        print("=" * 80)
-        
+
+    ensure_daily_tasks_control_row()
+    all_stats: Dict[str, Any] = {}
+
+    def _abort_return() -> Dict[str, Any]:
         return {
             "success": True,
             "timestamp": datetime.utcnow().isoformat(),
-            "stats": all_stats
+            "stats": all_stats,
+            "aborted": True,
         }
 
+    def _on_kill_print() -> None:
+        print(
+            "⛔ Daily tasks stop (MySQL: daily_tasks_control id=1, stop_requested=1) — "
+            "in-flight work rolled back; run ending."
+        )
+
+    install_daily_tasks_kill_listener()
+    try:
+        with daily_tasks_kill_context(all_stats):
+            with log_task_execution("daily_tasks_orchestrator") as task_log:
+                # TASK 1: Sync Airtable
+                print("\n" + "=" * 80)
+                print("📊 TASK 1/4: AIRTABLE SYNC")
+                print("=" * 80)
+                try:
+                    airtable_stats = sync_airtable_data()
+                    print(f"✅ Airtable sync completed: {airtable_stats}")
+                    all_stats["airtable"] = airtable_stats
+                    task_log.update_stats({"airtable": airtable_stats})
+                except DailyTasksKilled:
+                    raise
+                except Exception as e:
+                    logger.error("❌ Airtable sync failed: %s", e, exc_info=True)
+                    all_stats["airtable"] = {"error": str(e)}
+
+                # TASK 2: Check for updated URLs (Crawler + Partner Hubs, deduped)
+                print("\n" + "=" * 80)
+                print("🔄 TASK 2/4: CRAWLER + PARTNER HUBS UPDATE CHECK")
+                print("=" * 80)
+                try:
+                    crawler_stats = check_updated_urls(days=1)
+                    print(f"✅ Update check completed: {crawler_stats}")
+                    all_stats["crawler"] = crawler_stats
+                    task_log.update_stats(
+                        {"crawler": crawler_stats, "updates_check": crawler_stats}
+                    )
+                except DailyTasksKilled:
+                    raise
+                except Exception as e:
+                    logger.error("❌ Crawler + Partner Hubs update check failed: %s", e, exc_info=True)
+                    all_stats["crawler"] = {"error": str(e)}
+
+                # TASK 3: Sync sessions from BigQuery
+                print("\n" + "=" * 80)
+                print("📊 TASK 3/6: SESSIONS SYNC FROM BIGQUERY")
+                print("=" * 80)
+                try:
+                    sessions_stats = sync_sessions(use_cache=False)
+                    print(f"✅ Sessions sync completed: {sessions_stats}")
+                    all_stats["sessions_sync"] = sessions_stats
+                    task_log.update_stats({"sessions_sync": sessions_stats})
+                except DailyTasksKilled:
+                    raise
+                except Exception as e:
+                    logger.error("❌ Sessions sync failed: %s", e, exc_info=True)
+                    all_stats["sessions_sync"] = {"error": str(e)}
+
+                # TASK 4: Sync check=b URLs sessions from base URLs
+                print("\n" + "=" * 80)
+                print("🔄 TASK 4/6: CHECK=B SESSIONS SYNC")
+                print("=" * 80)
+                try:
+                    check_b_stats = check_and_sync_check_b_sessions(use_cache=True, dry_run=False)
+                    print(f"✅ check=b sync completed: {check_b_stats}")
+                    all_stats["check_b_sync"] = check_b_stats
+                    task_log.update_stats({"check_b_sync": check_b_stats})
+                except DailyTasksKilled:
+                    raise
+                except Exception as e:
+                    logger.error("❌ check=b sync failed: %s", e, exc_info=True)
+                    all_stats["check_b_sync"] = {"error": str(e)}
+
+                # TASK 5: Low sessions / NA (DB)
+                print("\n" + "=" * 80)
+                print("📊 TASK 5/6: LOW SESSIONS CHECK (DB)")
+                print("=" * 80)
+                try:
+                    low_sessions_stats = check_and_update_low_sessions_db(threshold=60)
+                    print(f"✅ Low sessions check completed: {low_sessions_stats}")
+                    all_stats["low_sessions"] = low_sessions_stats
+                    task_log.update_stats({"low_sessions": low_sessions_stats})
+                except DailyTasksKilled:
+                    raise
+                except Exception as e:
+                    logger.error("❌ Low sessions check failed: %s", e, exc_info=True)
+                    all_stats["low_sessions"] = {"error": str(e)}
+
+                # TASK 6: Catalogue uncatalogued URLs (SEM)
+                print("\n" + "=" * 80)
+                print("🤖 TASK 6/6: LLM CATALOGUING (SEM)")
+                print("=" * 80)
+                try:
+                    concurrency = int(CATALOGUER_CONCURRENCY)
+                    print(f"Using SEM cataloguer concurrency: {concurrency}")
+                    cataloguer_stats = await process_uncatalogued(
+                        count=None,
+                        concurrency=concurrency,
+                        enable_logging=True,
+                    )
+                    print(f"✅ Cataloguing completed: {cataloguer_stats}")
+                    all_stats["cataloguer"] = cataloguer_stats
+                    task_log.update_stats({"cataloguer": cataloguer_stats})
+                except DailyTasksKilled:
+                    raise
+                except Exception as e:
+                    logger.error("❌ Cataloguing failed: %s", e, exc_info=True)
+                    all_stats["cataloguer"] = {"error": str(e)}
+
+                if all_stats.get("stopped_by") == "daily_tasks_control":
+                    _on_kill_print()
+                    return {
+                        "success": True,
+                        "timestamp": datetime.utcnow().isoformat(),
+                        "stats": all_stats,
+                        "aborted": True,
+                    }
+
+                # TASK 7 (optional): Content catalogue from spreadsheet
+                if args.content_catalogue_batch:
+                    from scripts.daily_tasks.content_catalogue_batch import (
+                        default_content_catalogue_input_path,
+                        run_content_catalogue_from_file,
+                    )
+
+                    batch_file = args.content_catalogue_file or default_content_catalogue_input_path()
+                    print("\n" + "=" * 80)
+                    print("📚 TASK 7: CONTENT CATALOGUE BATCH (content_pages)")
+                    print("=" * 80)
+                    print(f"  File: {batch_file}")
+                    print(f"  Max URLs: {args.content_catalogue_max}")
+                    print(f"  Concurrency: {args.content_catalogue_concurrency}")
+                    print(f"  Only uncatalogued (content DB): {args.content_catalogue_only_uncatalogued}")
+                    print(f"  Skip if exists: {not args.content_catalogue_reextract}")
+                    try:
+                        content_stats = await run_content_catalogue_from_file(
+                            batch_file,
+                            max_urls=args.content_catalogue_max,
+                            concurrency=args.content_catalogue_concurrency,
+                            only_uncatalogued=args.content_catalogue_only_uncatalogued,
+                            skip_if_exists=not args.content_catalogue_reextract,
+                            verbose=True,
+                        )
+                        print(
+                            f"✅ Content catalogue batch: {content_stats.get('ok')} ok, "
+                            f"{content_stats.get('failed')} failed"
+                        )
+                        all_stats["content_catalogue_batch"] = content_stats
+                        task_log.update_stats({"content_catalogue_batch": content_stats})
+                    except DailyTasksKilled:
+                        raise
+                    except Exception as e:
+                        logger.error("❌ Content catalogue batch failed: %s", e, exc_info=True)
+                        all_stats["content_catalogue_batch"] = {"error": str(e)}
+
+                if all_stats.get("stopped_by") == "daily_tasks_control":
+                    _on_kill_print()
+                    return {
+                        "success": True,
+                        "timestamp": datetime.utcnow().isoformat(),
+                        "stats": all_stats,
+                        "aborted": True,
+                    }
+
+                # Final summary
+                print("\n" + "=" * 80)
+                if all_stats.get("stopped_by") == "daily_tasks_control":
+                    print("⛔ DAILY TASKS STOPPED (kill switch)")
+                else:
+                    print("✅ DAILY TASKS COMPLETED")
+                print("=" * 80)
+                print(f"📊 Airtable: {all_stats.get('airtable', {})}")
+                print(f"🔄 Crawler + Partner Hubs: {all_stats.get('crawler', {})}")
+                print(f"📉 Low Sessions: {all_stats.get('low_sessions', {})}")
+                print(f"🤖 Cataloguer (SEM): {all_stats.get('cataloguer', {})}")
+                if "content_catalogue_batch" in all_stats:
+                    print(f"📚 Content batch: {all_stats.get('content_catalogue_batch', {})}")
+                print("=" * 80)
+
+                return {
+                    "success": True,
+                    "timestamp": datetime.utcnow().isoformat(),
+                    "stats": all_stats,
+                    "aborted": bool(
+                        all_stats.get("stopped_by") == "daily_tasks_control"
+                    ),
+                }
+    except DailyTasksKilled:
+        _on_kill_print()
+        if all_stats.get("stopped_by") != "daily_tasks_control":
+            all_stats["stopped_by"] = "daily_tasks_control"
+        return _abort_return()
+
+
 if __name__ == "__main__":
-    import asyncio
-    result = asyncio.run(main())
-    
-    # Exit with non-zero code if any task had errors
-    if not result.get("success"):
+    _cli = parse_args()
+    _result = asyncio.run(main(_cli))
+
+    if not _result.get("success"):
         sys.exit(1)
-    else:
-        sys.exit(0)
+    sys.exit(0)

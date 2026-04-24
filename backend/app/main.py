@@ -29,6 +29,7 @@ def check_and_create_tables():
         )
         from app.models.page_groups import PageGroupLink
         from app.models.task_logs import TaskLog
+        from app.models.daily_tasks_control import DailyTasksControl
         
         # Get inspector to check existing tables
         inspector = inspect(engine)
@@ -47,6 +48,7 @@ def check_and_create_tables():
             "content_pages",
             "content_page_extracts",
             "content_listings",
+            "daily_tasks_control",
         }
         
         # Find missing tables

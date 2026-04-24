@@ -7,7 +7,7 @@ Uses the existing batch processor logic but queries the database instead of read
 import asyncio
 import sys
 import os
-from typing import List
+from typing import List, Optional
 from pathlib import Path
 import tempfile
 
@@ -41,7 +41,11 @@ def get_uncatalogued_urls(limit: int = None) -> List[tuple]:
         return result.fetchall()
 
 
-async def process_uncatalogued(count: int = None, concurrency: int = 2, enable_logging: bool = False):
+async def process_uncatalogued(
+    count: int = None,
+    concurrency: int = 2,
+    enable_logging: bool = False,
+):
     """Process uncatalogued URLs using the existing batch processor
     
     Args:
@@ -53,13 +57,21 @@ async def process_uncatalogued(count: int = None, concurrency: int = 2, enable_l
     if enable_logging:
         # Use task logging
         with log_task_execution("llm_cataloguing") as task_log:
-            return await _process_uncatalogued_inner(count, concurrency, task_log)
+            return await _process_uncatalogued_inner(
+                count, concurrency, task_log
+            )
     else:
         # No logging (for manual runs)
-        return await _process_uncatalogued_inner(count, concurrency, None)
+        return await _process_uncatalogued_inner(
+            count, concurrency, None
+        )
 
 
-async def _process_uncatalogued_inner(count: int, concurrency: int, task_log=None):
+async def _process_uncatalogued_inner(
+    count: int,
+    concurrency: int,
+    task_log=None,
+):
     """Inner function that does the actual processing"""
     from datetime import date
     
@@ -205,7 +217,7 @@ async def _process_uncatalogued_inner(count: int, concurrency: int, task_log=Non
             concurrency=concurrency,
             out_csv=out_file,
             quiet=False,  # Show INFO logs (AI timing, etc.) when running via daily task
-            force=True  # Reprocess even if exists
+            force=True,  # Reprocess even if exists
         )
         # Don't show CSV save message - internal detail
         

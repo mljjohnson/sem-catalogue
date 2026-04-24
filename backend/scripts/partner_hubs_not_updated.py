@@ -11,7 +11,7 @@ A URL is "not updated" if:
 Usage (from backend/):
     python scripts/partner_hubs_not_updated.py
     python scripts/partner_hubs_not_updated.py --direct
-    python scripts/partner_hubs_not_updated.py --api-url http://localhost:8081/sem-api/partner-hubs/list-pages
+    python scripts/partner_hubs_not_updated.py --api-url http://localhost:8083/sem-api/partner-hubs/list-pages
     python scripts/partner_hubs_not_updated.py --direct --write-recatalogue-json
 
 Output: data/exports/partner_hubs_vs_db.xlsx with url, partner_hubs_last_modified, db_last_seen, status (Latest/Not updated)
@@ -47,7 +47,7 @@ from app.services.partner_hubs_fetch import fetch_all_partner_hub_pages_sync
 from app.utils.canonical import normalize_url
 
 
-DEFAULT_API_URL = "http://localhost:8081/sem-api/partner-hubs/list-pages"
+DEFAULT_API_URL = "http://localhost:8083/sem-api/partner-hubs/list-pages"
 
 
 def _parse_ph_date(s: str | None) -> datetime | None:

@@ -56,3 +56,11 @@
   Numeric rating as a string, e.g. '5.0', '4.7'. Set '' if not shown on the card.
   Always extract the rating if it is visible on the card, regardless of card type —
   credit card FPOs and product cards commonly have ratings, and some standard FPOs do too.
+
+## position
+
+  Output cards in **true page top-to-bottom order** within the ``cards`` array. The server assigns
+  **1-based** ``position`` **separately** for each widget family: (a) all ``fpo`` and
+  ``credit_card_fpo`` together as one sequence, (b) ``product_card``, (c) ``cta_builder`` — e.g. first
+  FPO is 1, second FPO is 2, while the first product card is also 1, not 3. Do not use one running
+  index across FPO, product, and CTA types.

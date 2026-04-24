@@ -2,7 +2,7 @@
 
 ## Credit cards
 
-  Credit card pages often have dense ratings and promos. Same classification: fpo / credit_card_fpo vs product_card; CTA Builder → cta_builder.
+  Credit card pages often have dense ratings and promos. Same classification: **true Featured Partners** → fpo / credit_card_fpo; **side-by-side compare / “Alternatives to …”** strips (e.g. `cc-compare-widget`, `widget_pdpcompare`) → **product_card**, not FPO, even on card verticals. CTA Builder → cta_builder.
 
 ## Strictness
 
@@ -16,4 +16,6 @@
   - Extract primary_category and vertical from page metadata when visible
     (dataLayer, pageLevelData, breadcrumbs, URL structure).
   - `cards` may be empty [] if there are no extractable FPO, product, or CTA builder lines.
-  - Do not emit cards for comparison tables or carousel-only product rails.
+    A page with **only** a comparison **table** of products (e.g. mkpl market / simple-table) and **no** true stacked
+    product widget section should yield **no** `product_card` rows — do not fill from table `<tr>`s.
+  - Do not emit cards for comparison tables or carousel-only product rails, and do not map table rows to `product_card`.

@@ -32,7 +32,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 
 
-DEFAULT_API_URL = "http://localhost:8081/sem-api/partner-hubs/list-pages"
+DEFAULT_API_URL = "http://localhost:8083/sem-api/partner-hubs/list-pages"
 
 
 def fetch_partner_hubs_pages(since_date: str, api_url: str, access_token: str) -> list[dict]:

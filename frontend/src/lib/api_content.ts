@@ -19,7 +19,7 @@ function deriveContentApiBase(): string {
   }
 
   // 3) Local default
-  return "http://localhost:8081/content-api";
+  return "http://localhost:8083/content-api";
 }
 
 export const CONTENT_API_BASE = deriveContentApiBase();

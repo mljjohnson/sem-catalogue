@@ -6,9 +6,10 @@ import time
 import sys
 from collections import deque
 from pathlib import Path
-from typing import List
+from typing import Callable, List, Optional
 
 from app.ai.process import process_url
+from app.services.daily_tasks_killswitch import DailyTasksKilled
 from loguru import logger
 
 
@@ -30,6 +31,8 @@ async def _wrap_process(u: str, *, force: bool) -> dict:
             "redirect": res.get("redirect"),
             "error": None,
         }
+    except DailyTasksKilled:
+        raise
     except Exception as e:
         return {"url": u, "error": str(e), "skipped": False}
 
@@ -64,7 +67,15 @@ def read_seed_list(seed_path: Path, count: int) -> List[str]:
     return urls[:count]
 
 
-async def main(seed: Path, count: int, concurrency: int, out_csv: Path, quiet: bool, force: bool) -> None:
+async def main(
+    seed: Path,
+    count: int,
+    concurrency: int,
+    out_csv: Path,
+    quiet: bool,
+    force: bool,
+    stop_check: Optional[Callable] = None,
+) -> None:
     if quiet:
         try:
             logger.remove()
@@ -105,7 +116,18 @@ async def main(seed: Path, count: int, concurrency: int, out_csv: Path, quiet: b
                 u = await q.get()
             except Exception:
                 return
-            r = await _wrap_process(u, force=force)
+            if stop_check and stop_check():
+                if not quiet:
+                    print("Kill switch: stopping SEM batch (discarding queued URL).", flush=True)
+                q.task_done()
+                return
+            try:
+                r = await _wrap_process(u, force=force)
+            except DailyTasksKilled:
+                if not quiet:
+                    print("Kill switch: stopping SEM batch (no further commits).", flush=True)
+                q.task_done()
+                return
             status = "ok"
             if r.get("error"):
                 status = "fail"
