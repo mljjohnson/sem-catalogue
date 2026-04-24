@@ -38,7 +38,7 @@ else:
 
 # Config
 OLD_CRAWLER_URL = "http://sandbox-crawler-alb-567754458.us-east-1.elb.amazonaws.com/graphql"
-DEFAULT_NEW_URL = "http://localhost:8081/sem-api/partner-hubs/list-pages"
+DEFAULT_NEW_URL = "http://localhost:8083/sem-api/partner-hubs/list-pages"
 DATES = ["2026-03-12", "2026-03-13", "2026-03-14", "2026-03-15", "2026-03-16", "2026-03-17"]
 
 

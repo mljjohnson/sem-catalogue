@@ -4,9 +4,17 @@ IMPORTANT: Having an affiliate link or an 'Apply Now' button does NOT make a car
 Only cards with a visible 'FEATURED PARTNER OFFER' (or clear Featured Partner) label are fpo/credit_card_fpo.
 NEVER infer FPO from generic editorial badges such as 'Best ...', category badges, ranking labels,
 or superlatives like 'Best Travel Credit Card for ...'. Those are normal product badges, not FPO markers.
-All other ranked or comparable products (including in tables or horizontal card rails) are **product_card** in this mode.
-# Legacy (disabled types): "Inside summary comparison tables, 'Partner Offer' ..." still applies: do not upgrade to
-# FPO without the real Featured Partners markers.
+
+**CRITICAL — tables vs product widgets (read before classifying):**  
+`product_card` is **not** “any product mention on the page.” **Comparison / ranking tables** (HTML `<table>` grids
+with header cells like ACCOUNT, FORBES ADVISOR RATING, BEST FOR, ANNUAL PERCENTAGE YIELD, LEARN MORE, etc., and
+**tbody** product rows) are **forbidden** sources for `product_card`. The same is true of products that appear
+**only** in horizontal **carousel / swiper / slick** rails: **do not** emit `product_card` for those either.
+
+`product_card` applies only to **true vertical product-widget** modules (stacked cards / Forbes product-card UIs
+with the allowed `componentType` values, e.g. `cc-widget-wrapper` / `all-cardboxes` / standard product cards — **not**
+`<tr>` table rows, **not** `mkpl` comparison table rows). If the only “products” on the page live inside a table
+or carousel, **return zero** `product_card` rows for that page — do **not** relabel table rows as product widgets.
 
 Never merge, deduplicate, or transfer fields between rows you choose to output.
 
@@ -22,5 +30,16 @@ including ids/classes/text like featured-partners, full-width-featured-partners,
 or heading text 'Featured Partners'/'Featured Partner Offers', it MUST be fpo/credit_card_fpo and NEVER product_card.
 HARD RULE (No broad FPO): outside Featured Partners context, do NOT assign fpo/credit_card_fpo unless
 that exact card has an explicit visible 'Featured Partner Offer'/'Featured Partner' marker.
+
+HARD RULE (PDP compare / “Alternatives to …” is NOT FPO):
+Side-by-side **credit-card comparison** strips — markup such as **`.cc-compare-widget`**, **`.widget_pdpcompare`**, **`.compare-section`**
+**, `.cc-card-container`**, or `data-ecom-container` with copy like *Alternatives to the …* / product-vs-product grids — are
+**product comparison** modules. Cards in these strips are **`product_card`** (or follow the product `componentType` allowlist), **not**
+`fpo` / `credit_card_fpo`. A horizontal row of 3 product tiles here is **not** the “Featured Partners” module.
+
+HARD RULE (“Partner Offer” in a compare tile ≠ Featured Partners):
+A small per-card label **"Partner Offer"** or a generic **partner** badge on a card **inside a compare / alternatives** block is **not**
+sufficient for `fpo` / `credit_card_fpo`. Do **not** conflate that phrase with the **Featured** strip’s **"Featured Partner Offer"** /
+**"Featured Partners"** heading. Only the **dedicated** Featured Partners section (or equivalent explicit FPO copy above) uses FPO.
 HARD RULE (Verdict vs Featured Partners): 'Our Verdict' applies only to true review/verdict blocks.
 Do NOT treat generic review sections as verdict context when a Featured Partners heading/module is present nearby.

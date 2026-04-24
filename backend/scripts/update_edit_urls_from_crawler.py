@@ -293,7 +293,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Refresh edit-urls.csv from crawler endpoint and sample unique 100.")
     parser.add_argument(
         "--api-url",
-        default="http://localhost:8081/sem-api/partner-hubs/list-pages",
+        default="http://localhost:8082/sem-api/partner-hubs/list-pages",
         help="Crawler endpoint URL returning {pages:[...]}",
     )
     parser.add_argument(
