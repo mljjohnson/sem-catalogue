@@ -12,6 +12,9 @@ backend/__pycache__/
 
 # Data & local DBs
 data/
+# Track Finserve URL list for daily task 7 (Docker/ECS); generic `data/` above would ignore this dir
+!backend/scripts/daily_tasks/data/
+!backend/scripts/daily_tasks/data/**
 *.db
 
 # Misc
