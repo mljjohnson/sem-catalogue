@@ -77,7 +77,7 @@ CATALOGUER_CONCURRENCY = 10
 # Task 7: content DB pipeline (content_pages) from spreadsheet; see content_catalogue_batch.py
 CONTENT_CATALOGUE_DEFAULTS = {
     "run_by_default": True,
-    "max_urls": 100,  # None = no cap after filters; or set e.g. 200 for a per-run limit
+    "max_urls": 200,  # None = no cap after filters; or set e.g. 200 for a per-run limit
     "concurrency": 10,
     "only_uncatalogued": True,  # only rows not yet content_pages.catalogued=1
     # "reextract" is not defaulted here: use --content-catalogue-reextract (skip_if_exists off)
