@@ -561,6 +561,11 @@ function ContentDashboard() {
           <Typography.Text type="secondary">
             Forbes Advisor content pages — FPOs, product cards, link compliance
           </Typography.Text>
+          <div style={{ marginTop: 10 }}>
+            <Link href="/content/utils" style={{ fontSize: 13 }}>
+              Content tools →
+            </Link>
+          </div>
         </div>
 
         {isFetching && <div className="loading-bar" />}

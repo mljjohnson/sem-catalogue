@@ -104,6 +104,23 @@ export type ContentFacetsResponse = {
   verticals: string[];
 };
 
+/** Pages with at least one listing row matching NofollowStatusTag (latest extract). */
+export type NofollowIssuePageRow = {
+  page_id: string;
+  url: string;
+  vertical: string | null;
+  primary_category: string | null;
+  last_seen: string | null;
+  affected_listing_count: number;
+};
+
+export type NofollowIssuesResponse = {
+  total: number;
+  limit: number;
+  offset: number;
+  pages: NofollowIssuePageRow[];
+};
+
 export type ContentFilters = {
   search?: string;
   brand_name?: string;

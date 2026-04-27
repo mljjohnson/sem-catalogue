@@ -179,6 +179,27 @@ def _latest_extract_is_llm_template_exists(want: bool):
     return q.where(or_(flag == False, flag.is_(None))).exists()  # noqa: E712
 
 
+def _content_listing_row_nofollow_issue():
+    """True when any link slot matches NofollowStatusTag on the content detail page:
+    - internal + nofollow
+    - external + nofollow is not strictly true (false or unknown / NULL)
+    """
+    def slot(type_col, nf_col):
+        return or_(
+            and_(type_col == "internal", nf_col == True),  # noqa: E712
+            and_(
+                type_col == "external",
+                or_(nf_col == False, nf_col.is_(None)),  # noqa: E712
+            ),
+        )
+
+    return or_(
+        slot(ContentListing.image_link_type, ContentListing.image_link_nofollow),
+        slot(ContentListing.button_link_type, ContentListing.button_link_nofollow),
+        slot(ContentListing.name_link_type, ContentListing.name_link_nofollow),
+    )
+
+
 # ---------------------------------------------------------------------------
 # On-demand cataloguing
 # ---------------------------------------------------------------------------
@@ -248,6 +269,128 @@ async def catalogue_on_demand(body: ContentCatalogueRequest):
 @router.get("/healthz")
 def health():
     return {"status": "ok"}
+
+
+def _nofollow_issue_counts_subqueries():
+    """Latest `content_pages` row per page + per-page count of listing rows with a nofollow issue (latest extract)."""
+    latest_pages_sq = (
+        select(func.max(ContentPage.id).label("max_id"))
+        .group_by(ContentPage.page_id)
+        .subquery()
+    )
+    latest_extract_sq = _latest_extract_sq()
+    issue_rows = (
+        select(ContentListing.page_id, ContentListing.id)
+        .join(
+            latest_extract_sq,
+            and_(
+                ContentListing.page_id == latest_extract_sq.c.page_id,
+                ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+            ),
+        )
+        .where(_content_listing_row_nofollow_issue())
+        .subquery("issue_rows")
+    )
+    counts_sq = (
+        select(
+            issue_rows.c.page_id,
+            func.count(issue_rows.c.id).label("affected_listing_count"),
+        )
+        .group_by(issue_rows.c.page_id)
+        .subquery("counts")
+    )
+    return latest_pages_sq, counts_sq
+
+
+def _nofollow_issue_pages_stmt(latest_pages_sq, counts_sq, *, limit: Optional[int], offset: int = 0):
+    q = (
+        select(ContentPage, counts_sq.c.affected_listing_count)
+        .join(counts_sq, ContentPage.page_id == counts_sq.c.page_id)
+        .where(ContentPage.id.in_(select(latest_pages_sq.c.max_id)))
+        .order_by(ContentPage.last_seen.desc(), ContentPage.id.desc())
+    )
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
+    return q
+
+
+@router.get("/utils/nofollow-issues")
+def get_nofollow_issue_pages(
+    limit: int = Query(200, ge=1, le=2000),
+    offset: int = Query(0, ge=0),
+):
+    """
+    List distinct catalogued pages whose *latest* extract has at least one listing row
+    with a nofollow issue — same rules as the content detail NofollowStatusTag.
+    """
+    with get_session() as session:
+        latest_pages_sq, counts_sq = _nofollow_issue_counts_subqueries()
+        total = session.execute(select(func.count()).select_from(counts_sq)).scalar() or 0
+        result_rows = session.execute(
+            _nofollow_issue_pages_stmt(latest_pages_sq, counts_sq, limit=limit, offset=offset)
+        ).all()
+
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "pages": [
+                {
+                    "page_id": p.page_id,
+                    "url": p.url,
+                    "vertical": p.vertical,
+                    "primary_category": p.primary_category,
+                    "last_seen": p.last_seen.isoformat() if p.last_seen else None,
+                    "affected_listing_count": int(cnt or 0),
+                }
+                for p, cnt in result_rows
+            ],
+        }
+
+
+@router.get("/utils/nofollow-issues/export.csv")
+def export_nofollow_issue_pages():
+    """
+    CSV of all pages with nofollow issues (latest extract), up to 50k rows.
+    Same selection rules as GET /utils/nofollow-issues.
+    """
+    with get_session() as session:
+        latest_pages_sq, counts_sq = _nofollow_issue_counts_subqueries()
+        result_rows = session.execute(
+            _nofollow_issue_pages_stmt(latest_pages_sq, counts_sq, limit=50_000, offset=0)
+        ).all()
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(
+            [
+                "page_id",
+                "url",
+                "primary_category",
+                "vertical",
+                "last_seen",
+                "affected_listing_count",
+            ]
+        )
+        for p, cnt in result_rows:
+            writer.writerow(
+                [
+                    p.page_id,
+                    p.url,
+                    p.primary_category or "",
+                    p.vertical or "",
+                    p.last_seen.isoformat() if p.last_seen else "",
+                    int(cnt or 0),
+                ]
+            )
+
+        output.seek(0)
+        filename = f"nofollow_issues_{date.today().isoformat()}.csv"
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
 
 
 @router.get("/facets")

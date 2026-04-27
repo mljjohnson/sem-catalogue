@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "../src/header.css";
@@ -34,10 +35,17 @@ export default function RootLayout({
         <div style={{ minHeight: "100vh", background: "#ffffff" }}>
           <div style={{ padding: 0, background: "#ffffff" }}>
             <div className="header">
-              <div className="header-background"></div>
-              <div className="header-content">
-                <img alt="Marketplace Innovate Logo" loading="lazy" width="32" height="32" decoding="async" className="header-logo" style={{ color: "transparent" }} src="/catalogue/mi-logo.svg" />
-                <div className="header-title"><span>Marketplace</span><span>Innovate</span></div>
+              <div className="header-background" />
+              <div className="header-bar">
+                <div className="header-content">
+                  <img alt="Marketplace Innovate Logo" loading="lazy" width="32" height="32" decoding="async" className="header-logo" style={{ color: "transparent" }} src="/catalogue/mi-logo.svg" />
+                  <div className="header-title"><span>Marketplace</span><span>Innovate</span></div>
+                </div>
+                <nav className="header-nav" aria-label="Main">
+                  <Link href="/content/utils" className="header-nav-cta">
+                    Content tools
+                  </Link>
+                </nav>
               </div>
             </div>
           </div>
