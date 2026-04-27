@@ -33,6 +33,9 @@ from app.utils.canonical import normalize_url
 
 logger = logging.getLogger(__name__)
 
+# Written by :func:`write_content_uncatalogued_queue_csv` / ``--content-catalogue-generate-queue`` (Visit-only CSV)
+CONTENT_QUEUE_CSV_NAME = "content_queue_uncatalogued.csv"
+
 
 def _load_urls_from_excel(fp: Path) -> List[str]:
     import pandas as pd
@@ -285,3 +288,33 @@ def default_content_catalogue_input_path() -> Optional[str]:
 def default_finserve_csv_path() -> Optional[str]:
     """Backward-compatible alias; prefers Excel then CSV under data/."""
     return default_content_catalogue_input_path()
+
+
+def default_content_queue_csv_path() -> Path:
+    """Path for the generated ``Visit``-only queue (uncatalogued content URLs)."""
+    return Path(__file__).resolve().parent / "data" / CONTENT_QUEUE_CSV_NAME
+
+
+def build_uncatalogued_queue_from_source(source_path: str) -> List[str]:
+    """
+    Load URLs from the Finserve spreadsheet/CSV, then keep only those not yet
+    ``content_pages.catalogued == 1`` (same as task 7 with ``only_uncatalogued``).
+    Preserves file order, dedupes as :func:`collect_urls_from_file`.
+    """
+    urls = collect_urls_from_file(source_path)
+    return filter_not_fully_catalogued(urls)
+
+
+def write_content_uncatalogued_queue_csv(urls: List[str], out_path: Optional[Path] = None) -> Path:
+    """
+    Write a CSV with a ``Visit`` column (one URL per row) for use as task 7 input.
+    """
+    out = out_path or default_content_queue_csv_path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["Visit"])
+        w.writeheader()
+        for u in urls:
+            w.writerow({"Visit": u})
+    logger.info("[content] Wrote %s uncatalogued URL(s) to %s", len(urls), out)
+    return out
