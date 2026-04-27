@@ -1,4 +1,7 @@
 url,page_id,html_status,html_bytes,screenshot_bytes,has_coupons,has_promotions,listings_count,brands_count,skipped,error
 https:///advisor/l/best-pet-insurance-m-2024/?check=b,,0,,,,,,0,True,
-https://www.forbes.com/health/l/best-probiotic-supplements-akkermansia/?check=b,,404,,,,,,0,True,
-https://www.forbes.com/health/l/best-probiotic-supplements-akkermansia/,,404,,,,,,0,True,
+https://www.forbes.com/advisor/l/best-home-warranty-mock-up/,,404,,,,,,0,True,
+https://www.forbes.com/advisor/l/vivint-review/?check=b,unified_003076,,,,,True,,1,False,
+https://www.forbes.com/health/l/best-hearing-aids-nebroo/?check=b,unified_003078,,,,,True,,12,False,
+https://www.forbes.com/health/l/best-hearing-aids-nebroo/,unified_003077,,,,,True,,12,False,
+https://www.forbes.com/advisor/l/best-home-warranty-mock-up/?check=b,unified_003079,,,,,True,,9,False,

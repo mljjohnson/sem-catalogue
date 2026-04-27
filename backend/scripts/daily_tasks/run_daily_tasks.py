@@ -15,7 +15,11 @@ Task 7 (content catalogue) — see ``CONTENT_CATALOGUE_DEFAULTS`` and ``CATALOGU
 **CLI (optional overrides):** ``--no-content-catalogue``, ``--content-catalogue-batch``,
 ``--content-catalogue-file``, ``--content-catalogue-max N``, ``--content-catalogue-concurrency N``,
 ``--content-catalogue-only-uncatalogued``, ``--content-catalogue-reextract``,
-``--content-catalogue-all`` (include URLs already content-catalogued).
+``--content-catalogue-all`` (include URLs already content-catalogued),
+``--content-catalogue-generate-queue`` (write ``data/content_queue_uncatalogued.csv`` from Finserve, then batch that;
+or set env ``CONTENT_CATALOGUE_GENERATE_QUEUE=1``, or ``CONTENT_CATALOGUE_DEFAULTS['use_generated_queue']=True``).
+
+Manual export only: ``python scripts/daily_tasks/export_uncatalogued_content_urls.py``.
 
 **Task 7 input in Docker/ECS:** bundle a file under ``data/`` or set env ``CONTENT_CATALOGUE_FILE`` to a path
 inside the container (or EFS mount). If no file exists, task 7 is skipped with a stats entry (no traceback).
@@ -77,9 +81,12 @@ CATALOGUER_CONCURRENCY = 10
 # Task 7: content DB pipeline (content_pages) from spreadsheet; see content_catalogue_batch.py
 CONTENT_CATALOGUE_DEFAULTS = {
     "run_by_default": True,
-    "max_urls": 200,  # None = no cap after filters; or set e.g. 200 for a per-run limit
+    "max_urls": 500,  # None = no cap after filters; or set e.g. 200 for a per-run limit
     "concurrency": 10,
     "only_uncatalogued": True,  # only rows not yet content_pages.catalogued=1
+    # If True: write data/content_queue_uncatalogued.csv (Visit-only) from Finserve, then process that
+    # file (same as manual export). Env CONTENT_CATALOGUE_GENERATE_QUEUE=1 also turns this on.
+    "use_generated_queue": True,
     # "reextract" is not defaulted here: use --content-catalogue-reextract (skip_if_exists off)
 }
 # ---------------------------------------------------------------------------
@@ -131,6 +138,16 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="If set, do not skip URLs already catalogued in content DB (still respects file/max filters).",
     )
+    p.add_argument(
+        "--content-catalogue-generate-queue",
+        action="store_true",
+        help=(
+            "Build data/content_queue_uncatalogued.csv (Visit column only) from the Finserve source, "
+            "with URLs not yet content_catalogued, then run task 7 on that file. "
+            "Overrides --content-catalogue-only-uncatalogued for the run (list is pre-filtered). "
+            "Ignored if --content-catalogue-all."
+        ),
+    )
     args = p.parse_args()
 
     d = CONTENT_CATALOGUE_DEFAULTS
@@ -153,6 +170,14 @@ def parse_args() -> argparse.Namespace:
         args.content_catalogue_only_uncatalogued = True
     else:
         args.content_catalogue_only_uncatalogued = bool(d["only_uncatalogued"])
+    if os.environ.get("CONTENT_CATALOGUE_GENERATE_QUEUE", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        args.content_catalogue_generate_queue = True
+    if d.get("use_generated_queue") and not args.content_catalogue_all:
+        args.content_catalogue_generate_queue = True
     # --content-catalogue-reextract: default False; skip already-catalogued rows unless set
     return args
 
@@ -297,38 +322,73 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                 # TASK 7 (optional): Content catalogue from spreadsheet
                 if args.content_catalogue_batch:
                     from scripts.daily_tasks.content_catalogue_batch import (
+                        build_uncatalogued_queue_from_source,
                         default_content_catalogue_input_path,
+                        default_content_queue_csv_path,
                         run_content_catalogue_from_file,
+                        write_content_uncatalogued_queue_csv,
                     )
 
-                    batch_file = args.content_catalogue_file or default_content_catalogue_input_path()
+                    finserve_source = args.content_catalogue_file or default_content_catalogue_input_path()
+                    use_generated_queue = bool(
+                        args.content_catalogue_generate_queue
+                    ) and not args.content_catalogue_all
+
                     print("\n" + "=" * 80)
                     print("📚 TASK 7: CONTENT CATALOGUE BATCH (content_pages)")
                     print("=" * 80)
-                    print(f"  File: {batch_file or '(not configured)'}")
+                    print(
+                        f"  Finserve / source: {finserve_source or '(not configured)'}",
+                    )
+                    if use_generated_queue:
+                        print(
+                            "  Mode: generate Visit-only queue (uncatalogued) → "
+                            f"{default_content_queue_csv_path().name} → batch",
+                        )
                     print(f"  Max URLs: {args.content_catalogue_max}")
                     print(f"  Concurrency: {args.content_catalogue_concurrency}")
-                    print(f"  Only uncatalogued (content DB): {args.content_catalogue_only_uncatalogued}")
+                    print(
+                        f"  Only uncatalogued (content DB): {False if use_generated_queue else args.content_catalogue_only_uncatalogued} "
+                        f"{'(N/A: queue CSV is pre-filtered)' if use_generated_queue else ''}",
+                    )
                     print(f"  Skip if exists: {not args.content_catalogue_reextract}")
-                    if not batch_file or not Path(batch_file).is_file():
+                    if not finserve_source or not Path(finserve_source).is_file():
                         reason = "content catalogue input file missing (set CONTENT_CATALOGUE_FILE or add data/Working Finserve… under scripts/daily_tasks/)"
-                        logger.warning("⏭️ Task 7 skipped: %s (path=%r)", reason, batch_file)
+                        logger.warning("⏭️ Task 7 skipped: %s (path=%r)", reason, finserve_source)
                         all_stats["content_catalogue_batch"] = {
                             "skipped": True,
                             "reason": "input_file_missing",
-                            "path": batch_file,
+                            "path": finserve_source,
                         }
                         task_log.update_stats({"content_catalogue_batch": all_stats["content_catalogue_batch"]})
                     else:
                         try:
+                            if use_generated_queue:
+                                q_urls = build_uncatalogued_queue_from_source(finserve_source)
+                                q_path = write_content_uncatalogued_queue_csv(q_urls)
+                                batch_path = str(q_path)
+                                only_u = False
+                                all_stats["content_catalogue_queue"] = {
+                                    "source_file": finserve_source,
+                                    "queue_file": batch_path,
+                                    "uncatalogued_in_queue": len(q_urls),
+                                }
+                                print(
+                                    f"  Queue built: {len(q_urls)} URL(s) not content-catalogued → {batch_path}",
+                                )
+                            else:
+                                batch_path = finserve_source
+                                only_u = args.content_catalogue_only_uncatalogued
                             content_stats = await run_content_catalogue_from_file(
-                                batch_file,
+                                batch_path,
                                 max_urls=args.content_catalogue_max,
                                 concurrency=args.content_catalogue_concurrency,
-                                only_uncatalogued=args.content_catalogue_only_uncatalogued,
+                                only_uncatalogued=only_u,
                                 skip_if_exists=not args.content_catalogue_reextract,
                                 verbose=True,
                             )
+                            if use_generated_queue and all_stats.get("content_catalogue_queue"):
+                                content_stats = {**content_stats, "queue": all_stats["content_catalogue_queue"]}
                             print(
                                 f"✅ Content catalogue batch: {content_stats.get('ok')} ok, "
                                 f"{content_stats.get('failed')} failed"
