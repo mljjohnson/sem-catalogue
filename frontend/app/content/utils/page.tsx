@@ -2,8 +2,8 @@
 
 import "@ant-design/v5-patch-for-react-19";
 import Link from "next/link";
-import { Button, Card, ConfigProvider, Typography } from "antd";
-import { ArrowRightOutlined } from "@ant-design/icons";
+import { Button, Card, ConfigProvider, Tag, Typography } from "antd";
+import { ArrowRightOutlined, ToolOutlined, SafetyOutlined } from "@ant-design/icons";
 
 const { Paragraph, Text } = Typography;
 
@@ -24,21 +24,39 @@ export default function ContentUtilsPage() {
       }}
     >
       <div style={{ padding: "60px 24px 24px", maxWidth: 720, margin: "0 auto" }}>
-        <Typography.Title level={2} style={{ margin: "0 0 8px" }}>
-          Content tools
-        </Typography.Title>
-        <Paragraph type="secondary" style={{ marginBottom: 20, maxWidth: 520 }}>
-          Utilities and reports for the content catalogue. Each tool has its own page under{" "}
-          <code style={{ fontSize: 13 }}>/content/utils/…</code>
-        </Paragraph>
-        <Paragraph style={{ marginBottom: 24 }}>
+        <div className="hero" style={{ marginTop: 20, marginBottom: 18 }}>
+          <div
+            style={{
+              width: 64,
+              height: 64,
+              borderRadius: 999,
+              display: "grid",
+              placeItems: "center",
+              color: "#fff",
+              background: "linear-gradient(90deg, #F7971E 0%, #FF512F 50%, #DD2476 100%)",
+            }}
+          >
+            <ToolOutlined style={{ fontSize: 30 }} />
+          </div>
+          <Typography.Title level={2} style={{ margin: "0" }}>
+            Content tools
+          </Typography.Title>
+          <Paragraph type="secondary" style={{ marginBottom: 0, maxWidth: 560, textAlign: "center" }}>
+            Utilities and reports for content QA and compliance checks.
+          </Paragraph>
+        </div>
+
+        <Paragraph style={{ marginBottom: 16 }}>
           <Link href="/content" style={{ fontSize: 14 }}>
             ← Content catalogue
           </Link>
         </Paragraph>
 
-        <Card size="small" className="elevate fade-in" title="Reports & checks">
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <Card size="small" className="elevate fade-in" title="Reports & checks" style={{ borderRadius: 14 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <Tag color="volcano" icon={<SafetyOutlined />} style={{ width: "fit-content" }}>
+              Compliance
+            </Tag>
             <Link href="/content/utils/nofollow-issues" style={{ display: "block" }}>
               <Button
                 type="primary"
@@ -52,8 +70,8 @@ export default function ContentUtilsPage() {
               </Button>
             </Link>
             <Text type="secondary" style={{ fontSize: 13, lineHeight: 1.55, display: "block" }}>
-              List pages (latest extract) where an internal link has nofollow, or an external link is missing
-              nofollow — same rules as the detail view.
+              List pages from the latest extract where an internal link has nofollow, or an external link
+              is missing nofollow (same logic as detail view flags).
             </Text>
           </div>
         </Card>

@@ -33,6 +33,11 @@ function buildQuery(params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {
     if (v === undefined || v === null || v === "") return;
+    if (Array.isArray(v)) {
+      if (!v.length) return;
+      usp.append(k, v.join(","));
+      return;
+    }
     usp.append(k, String(v));
   });
   return usp.toString();

@@ -8,8 +8,13 @@ import base64
 from typing import Optional, Dict, Any
 from fastapi import Request, Header
 import logging
+from sqlalchemy import select, func
 
 logger = logging.getLogger(__name__)
+
+from app.core.config import settings
+from app.models.db import get_session
+from app.models.tables import AdminUser
 
 try:
     import jwt
@@ -31,10 +36,13 @@ async def extract_user_info(
     env = os.getenv("ENV", "")
     
     if env == "development":
+        dev_email = (os.getenv("DEV_USER_EMAIL") or "dev@example.com").strip().lower()
         return {
-            "email": "dev@example.com",
+            "email": dev_email,
             "name": "Development User",
-            "authorized": True
+            "authorized": True,
+            # Local/dev: enable all admin menus/routes for faster testing.
+            "is_admin": True,
         }
 
     # 1) Try decoding OIDC JWT first
@@ -97,21 +105,53 @@ async def extract_user_info(
     logger.debug(f"Extracted user email: {email!r}")
     logger.debug(f"Extracted user name: {name!r}")
 
-    # For now, allow all users (you can add your authorization logic here)
-    allowed = True  # Replace with your authorization logic
-    
-    if not allowed:
+    # Service/admin token can bypass email lookup for headless tools.
+    x_admin_token = request.headers.get("x-admin-token")
+    if (
+        settings.admin_api_token
+        and x_admin_token
+        and x_admin_token == settings.admin_api_token
+    ):
+        return {
+            "email": email,
+            "name": name,
+            "authorized": True,
+            "is_admin": True,
+            "token_info": token_payload,
+        }
+
+    normalized_email = (email or "").strip().lower()
+    is_admin = False
+    if normalized_email:
+        try:
+            with get_session() as session:
+                is_admin = bool(
+                    session.execute(
+                        select(AdminUser.id)
+                        .where(func.lower(AdminUser.email) == normalized_email)
+                        .where(AdminUser.is_active == True)  # noqa: E712
+                        .limit(1)
+                    ).scalar()
+                )
+        except Exception as e:
+            logger.warning("Admin lookup failed for %r: %s", normalized_email, e)
+            is_admin = False
+
+    is_authenticated = bool((email or "").strip())
+    if not is_authenticated:
         return {
             "email": email,
             "name": name,
             "authorized": False,
-            "detail": "Access forbidden"
+            "is_admin": False,
+            "detail": "No authenticated user found"
         }
 
     return {
         "email": email,
         "name": name,
         "authorized": True,
+        "is_admin": bool(is_admin),
         "token_info": token_payload
     }
 

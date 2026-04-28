@@ -127,7 +127,8 @@ export type ContentFilters = {
   /** Substring match on listing item_id (Product ID) from the latest extract */
   product_id?: string;
   vertical?: string;
-  primary_category?: string;
+  /** Single or multi category filter (sent as comma-separated query). */
+  primary_category?: string | string[];
   /** Listing card kind; new extractions: fpo | credit_card_fpo | product_card only. */
   card_type?: string;
   /** Page template: Best Listing V2 vs standard (not the same as card_type). */

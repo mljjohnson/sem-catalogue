@@ -118,6 +118,12 @@ export default function ContentPageDetail() {
     { key: "fpo", title: "FPO" },
     { key: "credit_card_fpo", title: "Credit Card FPO" },
   ];
+  const nonEmptySections = sectionConfigs
+    .map((section) => ({
+      section,
+      listings: sortedListings.filter((l) => l.card_type === section.key),
+    }))
+    .filter((s) => s.listings.length > 0);
   const legacyListings = sortedListings.filter(
     (l) => l.card_type == null || !ACTIVE_WIDGET_TYPES.has(l.card_type),
   );
@@ -434,8 +440,10 @@ export default function ContentPageDetail() {
             style={{ marginBottom: 16 }}
           >
             <Space direction="vertical" size={16} style={{ width: "100%" }}>
-              {sectionConfigs.map((section) => {
-                const sectionListings = sortedListings.filter((l) => l.card_type === section.key);
+              {nonEmptySections.length === 0 && legacyListings.length === 0 ? (
+                <Typography.Text type="secondary">No listings found for this page.</Typography.Text>
+              ) : null}
+              {nonEmptySections.map(({ section, listings: sectionListings }) => {
                 return (
                   <Card
                     key={section.key}

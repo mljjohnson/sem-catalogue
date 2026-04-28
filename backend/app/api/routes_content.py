@@ -46,6 +46,13 @@ def _normalize_search_filter(search: Optional[str]) -> Optional[str]:
     return s
 
 
+def _parse_csv_values(raw: Optional[str]) -> list[str]:
+    """Parse comma-separated query values into non-empty trimmed tokens."""
+    if not raw:
+        return []
+    return [v.strip() for v in raw.split(",") if v and v.strip()]
+
+
 def _latest_extract_sq():
     """Latest content_page_extracts.id per page (canonical snapshot for listings + filters).
 
@@ -452,7 +459,7 @@ def get_pages(
     ),
     brand_name: Optional[str] = Query(None, description="Filter pages where any listing matches this brand (partial match)"),
     vertical: Optional[str] = Query(None),
-    primary_category: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None, description="Single category or comma-separated categories"),
     card_type: Optional[str] = Query(
         None,
         description="fpo | product_card | credit_card_fpo | cta_builder",
@@ -499,8 +506,11 @@ def get_pages(
             base = base.where(ContentPage.url.ilike(f"%{search_norm}%"))
         if vertical:
             base = base.where(ContentPage.vertical == vertical)
-        if primary_category:
-            base = base.where(ContentPage.primary_category == primary_category)
+        categories = _parse_csv_values(primary_category)
+        if len(categories) == 1:
+            base = base.where(ContentPage.primary_category == categories[0])
+        elif len(categories) > 1:
+            base = base.where(ContentPage.primary_category.in_(categories))
         if catalogued is not None:
             base = base.where(ContentPage.catalogued == catalogued)
         if is_llm_template is not None:
@@ -627,7 +637,7 @@ def export_pages(
     search: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
     vertical: Optional[str] = Query(None),
-    primary_category: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None, description="Single category or comma-separated categories"),
     card_type: Optional[str] = Query(None),
     product_id: Optional[str] = Query(None),
     has_promotions: Optional[bool] = Query(None),
@@ -647,8 +657,11 @@ def export_pages(
             base = base.where(ContentPage.url.ilike(f"%{search_norm}%"))
         if vertical:
             base = base.where(ContentPage.vertical == vertical)
-        if primary_category:
-            base = base.where(ContentPage.primary_category == primary_category)
+        categories = _parse_csv_values(primary_category)
+        if len(categories) == 1:
+            base = base.where(ContentPage.primary_category == categories[0])
+        elif len(categories) > 1:
+            base = base.where(ContentPage.primary_category.in_(categories))
         if catalogued is not None:
             base = base.where(ContentPage.catalogued == catalogued)
         if is_llm_template is not None:

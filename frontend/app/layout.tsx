@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "../src/header.css";
 import StagingBanner from "../src/components/StagingBanner";
 import SlackHelpButton from "../src/components/SlackHelpButton";
+import HeaderNav from "../src/components/HeaderNav";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,11 +41,7 @@ export default function RootLayout({
                   <img alt="Marketplace Innovate Logo" loading="lazy" width="32" height="32" decoding="async" className="header-logo" style={{ color: "transparent" }} src="/catalogue/mi-logo.svg" />
                   <div className="header-title"><span>Marketplace</span><span>Innovate</span></div>
                 </div>
-                <nav className="header-nav" aria-label="Main">
-                  <Link href="/content/utils" className="header-nav-cta">
-                    Content tools
-                  </Link>
-                </nav>
+                <HeaderNav />
               </div>
             </div>
           </div>
