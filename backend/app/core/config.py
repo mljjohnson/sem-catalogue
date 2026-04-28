@@ -7,6 +7,7 @@ from app.core.environment import env
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    env: Optional[str] = Field(default=None, validation_alias="ENV")
 
     # MySQL specific envs
     mysql_host: Optional[str] = Field(default=None, validation_alias="MYSQL_HOST")

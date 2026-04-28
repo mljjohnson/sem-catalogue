@@ -204,12 +204,16 @@ function SplitListingsByWidget({ listings }: { listings: ListingSummary[] }) {
     return (a.position ?? 0) - (b.position ?? 0);
   });
 
+  const nonEmptySections = WIDGET_SECTION_CONFIG.map((section) => ({
+    section,
+    listings: sorted.filter((listing) => listing.card_type === section.key),
+  })).filter((s) => s.listings.length > 0);
+
   const legacy = sorted.filter((l) => l.card_type == null || !ACTIVE_WIDGET_TYPES.has(l.card_type));
 
   return (
     <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      {WIDGET_SECTION_CONFIG.map((section) => {
-        const sectionListings = sorted.filter((listing) => listing.card_type === section.key);
+      {nonEmptySections.map(({ section, listings: sectionListings }) => {
         return (
           <Card
             key={section.key}
@@ -698,11 +702,20 @@ function ContentDashboard() {
             <div className="filters-row-2">
               <div style={{ gridColumn: "span 3" }}>
                 <Select
-                  showSearch allowClear placeholder="Categories…"
+                  mode="multiple"
+                  showSearch
+                  allowClear
+                  placeholder="Categories…"
                   optionFilterProp="label"
                   style={{ width: "100%" }}
                   options={categoryOptions}
-                  value={filters.primary_category ?? undefined}
+                  value={
+                    Array.isArray(filters.primary_category)
+                      ? filters.primary_category
+                      : filters.primary_category
+                        ? [filters.primary_category]
+                        : undefined
+                  }
                   onChange={(v) => setFilter("primary_category", v)}
                 />
               </div>

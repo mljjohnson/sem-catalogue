@@ -31,10 +31,10 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.models.db import get_session, engine
-from app.models.tables import PageSEMInventory, PageView, PageAIExtract
+from app.models.tables import PageSEMInventory, PageView, PageAIExtract, AdminUser
 from app.models.db import get_session, engine
 from app.models.tables import PageSEMInventory, PageView, PageAIExtract
-from sqlalchemy import select
+from sqlalchemy import select, func
 from pydantic import BaseModel
 
 from app.services.airtable import airtable_service
@@ -127,6 +127,138 @@ class AdminQueryRequest(BaseModel):
     order_by: Optional[List[AdminOrder]] = None
     limit: int = 200
     offset: int = 0
+
+
+class AdminUserCreateRequest(BaseModel):
+    email: str
+    name: Optional[str] = None
+    is_active: bool = True
+
+
+class AdminUserUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+def _has_admin_access(user_info: dict, x_admin_token: Optional[str]) -> bool:
+    if settings.admin_api_token and x_admin_token and x_admin_token == settings.admin_api_token:
+        return True
+    return bool(user_info.get("is_admin"))
+
+
+@router.get("/admin/me")
+def admin_me(
+    user_info: dict = Depends(extract_user_info),
+):
+    return {
+        "email": user_info.get("email"),
+        "name": user_info.get("name"),
+        "authorized": bool(user_info.get("authorized")),
+        "is_admin": bool(user_info.get("is_admin")),
+    }
+
+
+@router.get("/admin/users")
+def admin_list_users(
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    if not _has_admin_access(user_info, x_admin_token):
+        return JSONResponse(status_code=403, content={"error": "Unauthorized. Admin access required."})
+
+    with get_session() as session:
+        rows = session.execute(
+            select(AdminUser).order_by(AdminUser.is_active.desc(), AdminUser.email.asc())
+        ).scalars().all()
+        return {
+            "users": [
+                {
+                    "id": r.id,
+                    "email": r.email,
+                    "name": r.name,
+                    "is_active": bool(r.is_active),
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+                }
+                for r in rows
+            ]
+        }
+
+
+@router.post("/admin/users")
+def admin_create_user(
+    body: AdminUserCreateRequest,
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    if not _has_admin_access(user_info, x_admin_token):
+        return JSONResponse(status_code=403, content={"error": "Unauthorized. Admin access required."})
+
+    email = (body.email or "").strip().lower()
+    if not email:
+        return JSONResponse(status_code=400, content={"error": "email is required"})
+
+    with get_session() as session:
+        existing = session.execute(
+            select(AdminUser).where(func.lower(AdminUser.email) == email).limit(1)
+        ).scalars().first()
+        if existing:
+            existing.name = body.name
+            existing.is_active = bool(body.is_active)
+            session.commit()
+            session.refresh(existing)
+            row = existing
+            created = False
+        else:
+            row = AdminUser(email=email, name=body.name, is_active=bool(body.is_active))
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+            created = True
+
+    return {
+        "created": created,
+        "user": {
+            "id": row.id,
+            "email": row.email,
+            "name": row.name,
+            "is_active": bool(row.is_active),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        },
+    }
+
+
+@router.patch("/admin/users/{user_id}")
+def admin_update_user(
+    user_id: int,
+    body: AdminUserUpdateRequest,
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    if not _has_admin_access(user_info, x_admin_token):
+        return JSONResponse(status_code=403, content={"error": "Unauthorized. Admin access required."})
+
+    with get_session() as session:
+        row = session.execute(select(AdminUser).where(AdminUser.id == user_id).limit(1)).scalars().first()
+        if not row:
+            return JSONResponse(status_code=404, content={"error": "Admin user not found"})
+        if body.name is not None:
+            row.name = body.name
+        if body.is_active is not None:
+            row.is_active = bool(body.is_active)
+        session.commit()
+        session.refresh(row)
+        return {
+            "user": {
+                "id": row.id,
+                "email": row.email,
+                "name": row.name,
+                "is_active": bool(row.is_active),
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+        }
 
 
 def _normalize_airtable_url(url: str) -> str:
@@ -279,7 +411,7 @@ def admin_query(
     - Validates requested columns and filters against an allowlist
     - Enforces a maximum LIMIT to avoid accidental full-table scans
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(status_code=403, content={"error": "Forbidden"})
 
     max_limit = 1000
@@ -434,7 +566,7 @@ def admin_airtable_missing_urls(
     - Normalizes URLs using the same logic as the crawler
     - Returns lists of URLs that exist in Airtable but not in the SEM DB
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(status_code=403, content={"error": "Forbidden"})
 
     if airtable_service is None:
@@ -511,7 +643,7 @@ async def get_pages_without_ai_extracts(
     3. Filters to only pages whose URL matches an Airtable URL
     4. Checks AI extracts using page_id matching ONLY (same as listing page, no URL fallback)
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(
             status_code=403,
             content={"error": "Unauthorized. Admin access required."}
@@ -537,7 +669,7 @@ async def get_pages_with_empty_brands_products(
     Find all URLs where the latest record has both brand_list and product_list empty (0 brands, 0 products).
     Groups by URL (not page_id) and checks the latest record for each URL.
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(
             status_code=403,
             content={"error": "Unauthorized. Admin access required."}
@@ -864,7 +996,7 @@ async def ensure_all_airtable_in_db_endpoint(
     In both cases this endpoint immediately returns {"status": "triggered"}
     and progress is visible in the application logs.
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(
             status_code=403,
             content={"error": "Unauthorized. Admin access required."}
@@ -891,7 +1023,7 @@ def fix_all_missing_airtable_ids_endpoint(
     - file: optional Airtable export (Excel/CSV). When provided, reads from file instead
       of calling Airtable API. Avoids memory issues in ECS.
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(
             status_code=403,
             content={"error": "Unauthorized. Admin access required."}
@@ -951,7 +1083,7 @@ async def backfill_item_ids_from_excel_endpoint(
     This immediately returns {"status": "triggered"} and progress goes
     to the application logs (same pattern as other admin maintenance jobs).
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(
             status_code=403,
             content={"error": "Unauthorized. Admin access required."},
@@ -1001,7 +1133,7 @@ async def missing_airtable_summary(
     This is fast and safe to call from Swagger to verify the impact
     of running ensure_all_airtable_in_db (dry-run or fix).
     """
-    if not user_info.get("authorized"):
+    if not user_info.get("is_admin"):
         return JSONResponse(
             status_code=403,
             content={"error": "Unauthorized. Admin access required."}

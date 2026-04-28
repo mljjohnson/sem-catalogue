@@ -1,5 +1,10 @@
 import axios from "axios";
-import type { ContentFacetsResponse, ContentFilters, ContentPagesResponse } from "../types_content";
+import type {
+  ContentFacetsResponse,
+  ContentFilters,
+  ContentPagesResponse,
+  NofollowIssuesResponse,
+} from "../types_content";
 
 function deriveContentApiBase(): string {
   // 1) Explicit content API URL wins
@@ -28,6 +33,11 @@ function buildQuery(params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {
     if (v === undefined || v === null || v === "") return;
+    if (Array.isArray(v)) {
+      if (!v.length) return;
+      usp.append(k, v.join(","));
+      return;
+    }
     usp.append(k, String(v));
   });
   return usp.toString();
@@ -58,6 +68,15 @@ export async function fetchContentFacets(): Promise<ContentFacetsResponse> {
   return data;
 }
 
+export async function fetchNofollowIssuePages(
+  limit = 200,
+  offset = 0,
+): Promise<NofollowIssuesResponse> {
+  const query = buildQuery({ limit, offset });
+  const { data } = await axios.get<NofollowIssuesResponse>(`${CONTENT_API_BASE}/utils/nofollow-issues?${query}`);
+  return data;
+}
+
 export function buildContentExportCsvUrl(filters: ContentFilters): string {
   const query = buildQuery({
     search: filters.search,
@@ -73,4 +92,9 @@ export function buildContentExportCsvUrl(filters: ContentFilters): string {
     catalogued: filters.catalogued ?? undefined,
   });
   return `${CONTENT_API_BASE}/pages/export.csv?${query}`;
+}
+
+/** Full nofollow-issues list (latest extract, up to 50k rows) — not limited to the current table page. */
+export function buildNofollowIssuesExportCsvUrl(): string {
+  return `${CONTENT_API_BASE}/utils/nofollow-issues/export.csv`;
 }

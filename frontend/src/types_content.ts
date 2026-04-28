@@ -104,13 +104,31 @@ export type ContentFacetsResponse = {
   verticals: string[];
 };
 
+/** Pages with at least one listing row matching NofollowStatusTag (latest extract). */
+export type NofollowIssuePageRow = {
+  page_id: string;
+  url: string;
+  vertical: string | null;
+  primary_category: string | null;
+  last_seen: string | null;
+  affected_listing_count: number;
+};
+
+export type NofollowIssuesResponse = {
+  total: number;
+  limit: number;
+  offset: number;
+  pages: NofollowIssuePageRow[];
+};
+
 export type ContentFilters = {
   search?: string;
   brand_name?: string;
   /** Substring match on listing item_id (Product ID) from the latest extract */
   product_id?: string;
   vertical?: string;
-  primary_category?: string;
+  /** Single or multi category filter (sent as comma-separated query). */
+  primary_category?: string | string[];
   /** Listing card kind; new extractions: fpo | credit_card_fpo | product_card only. */
   card_type?: string;
   /** Page template: Best Listing V2 vs standard (not the same as card_type). */
