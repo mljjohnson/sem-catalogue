@@ -116,7 +116,7 @@ def check_and_create_tables():
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ACE-SEM API",
-        version="3.1.0",
+        version="3.2.0",
         docs_url="/sem-api/docs",
         redoc_url="/sem-api/redoc",
         openapi_url="/sem-api/openapi.json",
