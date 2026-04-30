@@ -3,7 +3,6 @@ import os
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
-import pandas as pd
 import sqlalchemy as sa
 from fastapi import APIRouter, Query
 
@@ -163,80 +162,77 @@ BIGQUERY_DATASETS = [
 
 @router.get("/metrics/bigquery-status")
 def get_bigquery_status() -> Dict[str, Any]:
-    """BigQuery status for the same project + credentials as sessions sync (Silver or Gold)."""
+    """
+    BigQuery status for sessions sync.
+
+    IMPORTANT: This endpoint is snapshot-only. It does NOT query BigQuery on-demand.
+    It reports configured sources plus the latest successful sync time from task_logs.
+    """
     from app.services.bigquery_page_views import (
-        BigQueryPageViews,
         bq_sessions_use_gold_source,
         sessions_bigquery_project_id,
         sessions_sync_service_account_email,
     )
 
     last_partition_dates: List[Dict[str, Any]] = []
-    datasets: List[Dict[str, Any]] = []
     error: Optional[str] = None
     query_project_id = sessions_bigquery_project_id()
     sessions_source = "gold" if bq_sessions_use_gold_source() else "silver"
     service_account_email = sessions_sync_service_account_email()
 
-    try:
-        bq = BigQueryPageViews(
-            project_id=query_project_id,
-            credentials_path=os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),
-        )
-        if bq_sessions_use_gold_source():
-            datasets = [dict(p) for p in BIGQUERY_DATASETS]
-            for prop in BIGQUERY_DATASETS:
-                table = f"fm-gold-layer.{prop['dataset']}.{prop['table']}"
-                query = f"SELECT MAX(partition_date) AS last_partition_date FROM `{table}`"
-                df = bq.run_query(query)
-                last_date = df["last_partition_date"].iloc[0]
-                if last_date is None or pd.isna(last_date):
-                    ld: Optional[str] = None
-                else:
-                    ld = last_date.isoformat() if hasattr(last_date, "isoformat") else str(last_date)
-                last_partition_dates.append({"property": prop["property"], "last_partition_date": ld, "date_column": "partition_date"})
-        else:
-            table = os.getenv("SILVER_PAGE_VIEWS_TABLE", "fm-silver-layer.ga_base.page_views").strip().strip("`")
-            parts = table.split(".")
-            ds_name = parts[1] if len(parts) >= 2 else ""
-            tbl_name = parts[2] if len(parts) >= 3 else table
-            datasets = [
-                {
-                    "property": "silver",
-                    "dataset": ds_name,
-                    "table": tbl_name,
-                    "domain": "sessions sync (event_date window)",
-                }
-            ]
-            query = f"SELECT MAX(event_date) AS last_event_date FROM `{table}`"
-            df = bq.run_query(query)
-            v = df["last_event_date"].iloc[0]
-            if v is None or (hasattr(pd, "isna") and pd.isna(v)):
-                ld_silver = None
-            else:
-                ld_silver = v.isoformat() if hasattr(v, "isoformat") else str(v)
-            last_partition_dates.append(
-                {"property": "silver", "last_partition_date": ld_silver, "date_column": "event_date"}
+    # Dataset metadata comes from config/env only (no live BQ call).
+    if bq_sessions_use_gold_source():
+        datasets: List[Dict[str, Any]] = [dict(p) for p in BIGQUERY_DATASETS]
+    else:
+        table = os.getenv("SILVER_PAGE_VIEWS_TABLE", "fm-silver-layer.ga_base.page_views").strip().strip("`")
+        parts = table.split(".")
+        datasets = [
+            {
+                "property": "silver",
+                "dataset": parts[1] if len(parts) >= 2 else "",
+                "table": parts[2] if len(parts) >= 3 else table,
+                "domain": "sessions sync (event_date window)",
+            }
+        ]
+
+    # Last run snapshot: most recent successful sessions sync task.
+    with get_session() as session:
+        row = session.execute(
+            sa.text(
+                """
+                SELECT completed_at
+                FROM task_logs
+                WHERE task_name IN ('sessions_sync', 'sync_sessions_from_bigquery')
+                  AND status = 'completed'
+                  AND completed_at IS NOT NULL
+                ORDER BY completed_at DESC
+                LIMIT 1
+                """
             )
-    except Exception as e:
-        error = str(e)
-        if bq_sessions_use_gold_source():
-            datasets = [dict(p) for p in BIGQUERY_DATASETS]
-            last_partition_dates = [
-                {"property": p["property"], "last_partition_date": None, "date_column": "partition_date"} for p in BIGQUERY_DATASETS
-            ]
-        else:
-            table = os.getenv("SILVER_PAGE_VIEWS_TABLE", "fm-silver-layer.ga_base.page_views").strip().strip("`")
-            parts = table.split(".")
-            datasets = [
-                {
-                    "property": "silver",
-                    "dataset": parts[1] if len(parts) >= 2 else "",
-                    "table": parts[2] if len(parts) >= 3 else table,
-                    "domain": "sessions sync (event_date window)",
-                }
-            ]
-            last_partition_dates = [{"property": "silver", "last_partition_date": None, "date_column": "event_date"}]
+        ).fetchone()
+    latest_sync_completed_at = row[0] if row else None
+    latest_sync_str = (
+        latest_sync_completed_at.isoformat() if hasattr(latest_sync_completed_at, "isoformat")
+        else (str(latest_sync_completed_at) if latest_sync_completed_at is not None else None)
+    )
+
+    if bq_sessions_use_gold_source():
+        last_partition_dates = [
+            {
+                "property": p["property"],
+                "last_partition_date": latest_sync_str,
+                "date_column": "last_successful_sync_at",
+            }
+            for p in BIGQUERY_DATASETS
+        ]
+    else:
+        last_partition_dates = [
+            {
+                "property": "silver",
+                "last_partition_date": latest_sync_str,
+                "date_column": "last_successful_sync_at",
+            }
+        ]
 
     session_coverage = _session_coverage_counts()
 

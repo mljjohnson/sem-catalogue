@@ -191,6 +191,19 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
     print("🚀 STARTING DAILY TASKS")
     print("=" * 80)
 
+    runtime_env = (
+        os.getenv("ENVIRONMENT")
+        or os.getenv("environment")
+        or os.getenv("ENV")
+        or ""
+    ).strip().lower()
+    run_bq_session_tasks = runtime_env in ("prod", "production")
+    logger.info(
+        "Daily tasks environment=%r | run_bq_session_tasks=%s",
+        runtime_env or "(unset)",
+        run_bq_session_tasks,
+    )
+
     ensure_daily_tasks_control_row()
     all_stats: Dict[str, Any] = {}
 
@@ -244,50 +257,67 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                     logger.error("❌ Crawler + Partner Hubs update check failed: %s", e, exc_info=True)
                     all_stats["crawler"] = {"error": str(e)}
 
-                # TASK 3: Sync sessions from BigQuery
-                print("\n" + "=" * 80)
-                print("📊 TASK 3/6: SESSIONS SYNC FROM BIGQUERY")
-                print("=" * 80)
-                try:
-                    sessions_stats = sync_sessions(use_cache=False)
-                    print(f"✅ Sessions sync completed: {sessions_stats}")
-                    all_stats["sessions_sync"] = sessions_stats
-                    task_log.update_stats({"sessions_sync": sessions_stats})
-                except DailyTasksKilled:
-                    raise
-                except Exception as e:
-                    logger.error("❌ Sessions sync failed: %s", e, exc_info=True)
-                    all_stats["sessions_sync"] = {"error": str(e)}
+                if run_bq_session_tasks:
+                    # TASK 3: Sync sessions from BigQuery
+                    print("\n" + "=" * 80)
+                    print("📊 TASK 3/6: SESSIONS SYNC FROM BIGQUERY")
+                    print("=" * 80)
+                    try:
+                        sessions_stats = sync_sessions(use_cache=False)
+                        print(f"✅ Sessions sync completed: {sessions_stats}")
+                        all_stats["sessions_sync"] = sessions_stats
+                        task_log.update_stats({"sessions_sync": sessions_stats})
+                    except DailyTasksKilled:
+                        raise
+                    except Exception as e:
+                        logger.error("❌ Sessions sync failed: %s", e, exc_info=True)
+                        all_stats["sessions_sync"] = {"error": str(e)}
 
-                # TASK 4: Sync check=b URLs sessions from base URLs
-                print("\n" + "=" * 80)
-                print("🔄 TASK 4/6: CHECK=B SESSIONS SYNC")
-                print("=" * 80)
-                try:
-                    check_b_stats = check_and_sync_check_b_sessions(use_cache=True, dry_run=False)
-                    print(f"✅ check=b sync completed: {check_b_stats}")
-                    all_stats["check_b_sync"] = check_b_stats
-                    task_log.update_stats({"check_b_sync": check_b_stats})
-                except DailyTasksKilled:
-                    raise
-                except Exception as e:
-                    logger.error("❌ check=b sync failed: %s", e, exc_info=True)
-                    all_stats["check_b_sync"] = {"error": str(e)}
+                    # TASK 4: Sync check=b URLs sessions from base URLs
+                    print("\n" + "=" * 80)
+                    print("🔄 TASK 4/6: CHECK=B SESSIONS SYNC")
+                    print("=" * 80)
+                    try:
+                        check_b_stats = check_and_sync_check_b_sessions(use_cache=True, dry_run=False)
+                        print(f"✅ check=b sync completed: {check_b_stats}")
+                        all_stats["check_b_sync"] = check_b_stats
+                        task_log.update_stats({"check_b_sync": check_b_stats})
+                    except DailyTasksKilled:
+                        raise
+                    except Exception as e:
+                        logger.error("❌ check=b sync failed: %s", e, exc_info=True)
+                        all_stats["check_b_sync"] = {"error": str(e)}
 
-                # TASK 5: Low sessions / NA (DB)
-                print("\n" + "=" * 80)
-                print("📊 TASK 5/6: LOW SESSIONS CHECK (DB)")
-                print("=" * 80)
-                try:
-                    low_sessions_stats = check_and_update_low_sessions_db(threshold=60)
-                    print(f"✅ Low sessions check completed: {low_sessions_stats}")
-                    all_stats["low_sessions"] = low_sessions_stats
-                    task_log.update_stats({"low_sessions": low_sessions_stats})
-                except DailyTasksKilled:
-                    raise
-                except Exception as e:
-                    logger.error("❌ Low sessions check failed: %s", e, exc_info=True)
-                    all_stats["low_sessions"] = {"error": str(e)}
+                    # TASK 5: Low sessions / NA (DB)
+                    print("\n" + "=" * 80)
+                    print("📊 TASK 5/6: LOW SESSIONS CHECK (DB)")
+                    print("=" * 80)
+                    try:
+                        low_sessions_stats = check_and_update_low_sessions_db(threshold=60)
+                        print(f"✅ Low sessions check completed: {low_sessions_stats}")
+                        all_stats["low_sessions"] = low_sessions_stats
+                        task_log.update_stats({"low_sessions": low_sessions_stats})
+                    except DailyTasksKilled:
+                        raise
+                    except Exception as e:
+                        logger.error("❌ Low sessions check failed: %s", e, exc_info=True)
+                        all_stats["low_sessions"] = {"error": str(e)}
+                else:
+                    skip_reason = f"skipped_outside_prod (ENV/environment={runtime_env or 'unset'})"
+                    print("\n" + "=" * 80)
+                    print("⏭️ TASK 3/4/5: BQ SESSION TASKS SKIPPED")
+                    print("=" * 80)
+                    print(f"Reason: {skip_reason}")
+                    all_stats["sessions_sync"] = {"skipped": True, "reason": skip_reason}
+                    all_stats["check_b_sync"] = {"skipped": True, "reason": skip_reason}
+                    all_stats["low_sessions"] = {"skipped": True, "reason": skip_reason}
+                    task_log.update_stats(
+                        {
+                            "sessions_sync": all_stats["sessions_sync"],
+                            "check_b_sync": all_stats["check_b_sync"],
+                            "low_sessions": all_stats["low_sessions"],
+                        }
+                    )
 
                 # TASK 6: Catalogue uncatalogued URLs (SEM)
                 print("\n" + "=" * 80)
