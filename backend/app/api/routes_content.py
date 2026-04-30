@@ -321,6 +321,22 @@ def _nofollow_issue_pages_stmt(latest_pages_sq, counts_sq, *, limit: Optional[in
     return q
 
 
+def _nofollow_issue_text(link_type: Optional[str], nofollow: Optional[bool]) -> str:
+    if link_type == "internal" and nofollow:
+        return "internal_has_nofollow"
+    if link_type == "external" and nofollow is not True:
+        return "external_missing_nofollow"
+    return ""
+
+
+def _humanize_nofollow_issue(issue_code: str) -> str:
+    if issue_code == "internal_has_nofollow":
+        return "Internal link has nofollow"
+    if issue_code == "external_missing_nofollow":
+        return "External link missing nofollow"
+    return ""
+
+
 @router.get("/utils/nofollow-issues")
 def get_nofollow_issue_pages(
     limit: int = Query(200, ge=1, le=2000),
@@ -358,36 +374,92 @@ def get_nofollow_issue_pages(
 @router.get("/utils/nofollow-issues/export.csv")
 def export_nofollow_issue_pages():
     """
-    CSV of all pages with nofollow issues (latest extract), up to 50k rows.
-    Same selection rules as GET /utils/nofollow-issues.
+    CSV of listing-level nofollow issues from latest extract per page.
+    Removes page_id from export and includes product/card details plus issue slots.
     """
     with get_session() as session:
-        latest_pages_sq, counts_sq = _nofollow_issue_counts_subqueries()
+        latest_pages_sq = (
+            select(func.max(ContentPage.id).label("max_id"))
+            .group_by(ContentPage.page_id)
+            .subquery()
+        )
+        latest_extract_sq = _latest_extract_sq()
+
         result_rows = session.execute(
-            _nofollow_issue_pages_stmt(latest_pages_sq, counts_sq, limit=50_000, offset=0)
+            select(ContentPage, ContentListing)
+            .join(latest_extract_sq, ContentPage.page_id == latest_extract_sq.c.page_id)
+            .join(
+                ContentListing,
+                and_(
+                    ContentListing.page_id == latest_extract_sq.c.page_id,
+                    ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+                ),
+            )
+            .where(ContentPage.id.in_(select(latest_pages_sq.c.max_id)))
+            .where(_content_listing_row_nofollow_issue())
+            .order_by(ContentPage.last_seen.desc(), ContentPage.id.desc(), ContentListing.position.asc())
+            .limit(200_000)
         ).all()
 
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(
             [
-                "page_id",
-                "url",
-                "primary_category",
-                "vertical",
-                "last_seen",
-                "affected_listing_count",
+                "Page URL",
+                "Category",
+                "Vertical",
+                "Last Seen",
+                "Listing Section",
+                "Carousel Rail",
+                "Listing Position",
+                "Card Type",
+                "Brand",
+                "Product",
+                "Product ID",
+                "Issue Summary",
+                "Image Link Issue",
+                "Button Link Issue",
+                "Name Link Issue",
+                "Image Link URL",
+                "Button Link URL",
+                "Name Link URL",
             ]
         )
-        for p, cnt in result_rows:
+        for p, listing in result_rows:
+            image_issue_code = _nofollow_issue_text(listing.image_link_type, listing.image_link_nofollow)
+            button_issue_code = _nofollow_issue_text(listing.button_link_type, listing.button_link_nofollow)
+            name_issue_code = _nofollow_issue_text(listing.name_link_type, listing.name_link_nofollow)
+            image_issue = _humanize_nofollow_issue(image_issue_code)
+            button_issue = _humanize_nofollow_issue(button_issue_code)
+            name_issue = _humanize_nofollow_issue(name_issue_code)
+            issue_summary_parts = []
+            if image_issue:
+                issue_summary_parts.append(f"Image: {image_issue}")
+            if button_issue:
+                issue_summary_parts.append(f"Button: {button_issue}")
+            if name_issue:
+                issue_summary_parts.append(f"Name: {name_issue}")
+            issue_slots = "; ".join(issue_summary_parts)
             writer.writerow(
                 [
-                    p.page_id,
                     p.url,
                     p.primary_category or "",
                     p.vertical or "",
                     p.last_seen.isoformat() if p.last_seen else "",
-                    int(cnt or 0),
+                    (getattr(listing, "listing_section", None) or "main"),
+                    listing.carousel_rail_index if getattr(listing, "carousel_rail_index", None) is not None else "",
+                    listing.position if listing.position is not None else "",
+                    listing.card_type or "",
+                    listing.brand_name or "",
+                    listing.product_name or "",
+                    listing.item_id or "",
+                    issue_slots,
+                    image_issue,
+                    button_issue,
+                    name_issue,
+                    listing.image_link_url or "",
+                    listing.button_link_url or "",
+                    listing.name_link_url or "",
                 ]
             )
 
@@ -747,47 +819,46 @@ def export_pages(
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow([
-            "url",
-            "canonical_url",
-            "vertical",
-            "primary_category",
-            "is_llm_template",
-            "fpo_count",
-            "product_card_count",
-            "carousel_card_count",
-            "has_promotions",
-            "has_lto",
-            "sessions",
-            "last_seen",
-            "audited_verified_at",
-            "catalogued",
-            "listing_section",
-            "carousel_rail_index",
-            "listing_position",
-            "card_type",
-            "is_monetised",
-            "network",
-            "brand_name",
-            "product_name",
-            "item_id",
-            "superlative",
-            "star_rating",
-            "cta_text",
-            "image_link_url",
-            "image_link_type",
-            "image_link_nofollow",
-            "image_link_follow",
-            "button_link_url",
-            "button_link_type",
-            "button_link_nofollow",
-            "button_link_follow",
-            "name_link_url",
-            "name_link_type",
-            "name_link_nofollow",
-            "name_link_follow",
-            "has_promotion",
-            "is_lto",
-            "promotion_text",
+            "Page URL",
+            "Canonical URL",
+            "Vertical",
+            "Category",
+            "LLM Template",
+            "FPO Count",
+            "Product Card Count",
+            "Has Promotions",
+            "Has LTO",
+            "Sessions",
+            "Last Seen",
+            "Audited & Verified At",
+            "Catalogued Status",
+            "Listing Section",
+            "Carousel Rail",
+            "Listing Position",
+            "Card Type",
+            "Monetised",
+            "Network",
+            "Brand",
+            "Product",
+            "Product ID",
+            "Superlative",
+            "Star Rating",
+            "CTA Text",
+            "Image Link URL",
+            "Image Link Type",
+            "Image Link Nofollow",
+            "Image Link Follow",
+            "Button Link URL",
+            "Button Link Type",
+            "Button Link Nofollow",
+            "Button Link Follow",
+            "Name Link URL",
+            "Name Link Type",
+            "Name Link Nofollow",
+            "Name Link Follow",
+            "Has Promotion",
+            "Is LTO",
+            "Promotion Text",
         ])
 
         for page in pages:
@@ -801,7 +872,6 @@ def export_pages(
                 is_llm_template_by_page.get(page.page_id, False),
                 page.fpo_count or 0,
                 page.product_card_count or 0,
-                getattr(page, "carousel_card_count", 0) or 0,
                 bool(page.has_promotions),
                 has_lto_any,
                 page.sessions if page.sessions is not None else "",
