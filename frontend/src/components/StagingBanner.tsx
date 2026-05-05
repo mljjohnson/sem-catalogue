@@ -1,10 +1,12 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { getCurrentEnvironment } from '../lib/utils';
 import { LinkOutlined, CloseOutlined } from '@ant-design/icons';
 
 export default function StagingBanner() {
+  const pathname = usePathname();
   const [isVisible, setIsVisible] = useState(false);
   const [env, setEnv] = useState<ReturnType<typeof getCurrentEnvironment> | null>(null);
 
@@ -14,12 +16,15 @@ export default function StagingBanner() {
     // eslint-disable-next-line no-console
     console.log('[StagingBanner] Environment detected:', environment);
     setEnv(environment);
-    
+
     // Show banner if on staging domain or localhost
     if (environment.isStaging || environment.isLocalhost || environment.hostname.includes('staging.marketplaceinnovate.co')) {
       setIsVisible(true);
     }
   }, []);
+
+  // Hide banner on the content-beta route — that surface has its own header.
+  if (pathname?.startsWith('/content-beta')) return null;
 
   if (!isVisible || !env) return null;
 

@@ -4,7 +4,8 @@ import React from "react";
 import Link from "next/link";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
-import { SettingOutlined } from "@ant-design/icons";
+import { SettingOutlined, ExperimentOutlined } from "@ant-design/icons";
+import WhatsNewButton from "./WhatsNew";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
@@ -57,6 +58,11 @@ export default function HeaderNav() {
     ? [
         { type: "divider" as const },
         {
+          key: "content-beta",
+          label: <Link href="/content-beta">Content beta</Link>,
+          icon: <ExperimentOutlined />,
+        },
+        {
           key: "daily-tasks",
           label: <Link href="/daily-tasks">Daily tasks</Link>,
           icon: <SettingOutlined />,
@@ -75,7 +81,8 @@ export default function HeaderNav() {
     : [];
 
   return (
-    <nav className="header-nav" aria-label="Main">
+    <nav className="header-nav" aria-label="Main" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+      <WhatsNewButton />
       <Dropdown
         menu={{ items: [...commonItems, ...adminItems] }}
         trigger={["click"]}
