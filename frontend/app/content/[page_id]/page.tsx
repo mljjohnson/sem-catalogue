@@ -68,9 +68,14 @@ function NofollowStatusTag({
 
 function ListingPromoCell({ r }: { r: ListingDetail }) {
   if (!r.has_promotion) return <>—</>;
+  const promoTooltip = r.is_lto
+    ? "LTO: limited-time offer detected on this listing."
+    : "Promo: non-LTO promotion detected on this listing.";
   return (
     <Space direction="vertical" size={2} style={{ maxWidth: 280 }}>
-      <Tag color={r.is_lto ? "orange" : "purple"}>{r.is_lto ? "LTO" : "Promo"}</Tag>
+      <Tooltip title={promoTooltip}>
+        <Tag color={r.is_lto ? "orange" : "purple"}>{r.is_lto ? "LTO" : "Promo"}</Tag>
+      </Tooltip>
       {r.promotion_text ? (
         <Typography.Text style={{ fontSize: 12, whiteSpace: "normal" }}>{r.promotion_text}</Typography.Text>
       ) : null}
@@ -202,7 +207,19 @@ export default function ContentPageDetail() {
       ),
     },
     {
-      title: "Promo",
+      title: (
+        <Tooltip
+          title={
+            <div style={{ fontSize: 11, lineHeight: 1.5 }}>
+              <b>Promo</b>: listing has a non-LTO promotion.
+              <br />
+              <b>LTO</b>: listing has a limited-time offer.
+            </div>
+          }
+        >
+          <span style={{ borderBottom: "1px dotted #94a3b8", cursor: "help" }}>Promo</span>
+        </Tooltip>
+      ),
       dataIndex: "has_promotion",
       key: "has_promotion",
       width: 280,

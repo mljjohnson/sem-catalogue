@@ -9,6 +9,7 @@ Shows what the LLM extracts from HTML and screenshots, exactly as daily tasks do
 Usage:
     python scripts/test_daily_tasks_manual.py "https://url1.com" "https://url2.com"
     python scripts/test_daily_tasks_manual.py --urls "url1,url2,url3"
+    python scripts/test_daily_tasks_manual.py --json-file "scripts/daily_tasks/data/content_urls_test.json"
 """
 
 import sys
@@ -669,6 +670,25 @@ async def process_url_detailed(
     return result
 
 
+def _load_urls_from_json_file(path: str) -> List[str]:
+    """Load URLs from JSON payload like {\"urls\": [...]} or raw URL list."""
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+
+    if isinstance(payload, dict):
+        raw_urls = payload.get("urls", [])
+    elif isinstance(payload, list):
+        raw_urls = payload
+    else:
+        raise ValueError(f"Unsupported JSON format in {path}. Use {{\"urls\":[...]}} or [...].")
+
+    urls: List[str] = []
+    for u in raw_urls:
+        if isinstance(u, str) and u.strip():
+            urls.append(u.strip())
+    return urls
+
+
 async def main():
     """Main entry point."""
     import argparse
@@ -683,6 +703,9 @@ Examples:
   
   # Process URLs from comma-separated list
   python scripts/test_daily_tasks_manual.py --urls "url1,url2,url3"
+
+  # Process URLs from JSON file
+  python scripts/test_daily_tasks_manual.py --json-file "scripts/daily_tasks/data/content_urls_test.json"
         """
     )
     
@@ -698,6 +721,11 @@ Examples:
         help="Comma-separated list of URLs"
     )
     parser.add_argument(
+        "--json-file",
+        type=str,
+        help="Path to JSON with URLs (supports {'urls': [...]} or [...])",
+    )
+    parser.add_argument(
         "--write-sem",
         action="store_true",
         help="Persist results to SEM tables (pages_sem_inventory/page_ai_extracts). Default is NO DB WRITE."
@@ -707,6 +735,12 @@ Examples:
     
     # Collect URLs
     urls = []
+    if args.json_file:
+        try:
+            urls.extend(_load_urls_from_json_file(args.json_file))
+        except Exception as e:
+            print(f"\n❌ Error loading JSON file: {e}")
+            sys.exit(1)
     if args.urls:
         urls.extend([u.strip() for u in args.urls.split(",") if u.strip()])
     if args.urls_positional:

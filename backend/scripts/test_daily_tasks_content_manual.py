@@ -27,6 +27,8 @@ import sys
 from pathlib import Path
 from typing import List
 
+from sqlalchemy import text
+
 # Add backend to path
 backend_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(backend_dir))
@@ -37,6 +39,36 @@ from scripts.daily_tasks.content_catalogue_batch import (
     filter_not_fully_catalogued,
     run_content_catalogue_batch,
 )
+
+
+def _print_db_identity() -> None:
+    """Configured target + actual session (proves cataloguing writes hit this DB)."""
+    from app.core.config import settings
+    from app.models.db import get_session
+
+    print_section("DATABASE IDENTITY (before catalogue run)")
+    print(f"  From settings: MYSQL_HOST={settings.mysql_host!r}")
+    print(f"  From settings: MYSQL_DATABASE={settings.mysql_database!r}")
+    print(f"  From settings: MYSQL_USER={settings.mysql_user!r}")
+    if settings.database_url:
+        masked = settings.database_url
+        if settings.mysql_password and settings.mysql_password in masked:
+            masked = masked.replace(settings.mysql_password, "***")
+        print(f"  Effective DATABASE_URL={masked}")
+
+    print("\n  Live session (same pool as catalogue writes):")
+    try:
+        with get_session() as s:
+            row = s.execute(
+                text(
+                    "select database() as db, @@hostname as srv_host, "
+                    "@@port as port, current_user() as current_user_name"
+                )
+            ).mappings().first()
+            if row:
+                print(f"    {dict(row)}")
+    except Exception as e:
+        print(f"    ❌ Cannot connect (VPN / security group / wrong host?): {e}")
 
 
 def print_section(title: str, char: str = "="):
@@ -52,7 +84,11 @@ async def main():
     )
     parser.add_argument("urls_positional", nargs="*", help="URLs to process (space-separated)")
     parser.add_argument("--urls", type=str, help="Comma-separated list of URLs")
-    parser.add_argument("--file", type=str, help="Path to CSV/TXT/XLSX containing URLs")
+    parser.add_argument(
+        "--file",
+        type=str,
+        help="Path to CSV, TXT (one URL per line), XLS(X), or JSON ({\"urls\": [...]} / list)",
+    )
     parser.add_argument(
         "--skip-if-exists",
         action="store_true",
@@ -93,6 +129,14 @@ async def main():
         default=None,
         help="Folder with {page_id}.html from download_content_html_cache.py; uses local HTML when present.",
     )
+    parser.add_argument(
+        "--print-db-identity",
+        action="store_true",
+        help=(
+            "Print MYSQL_* settings and run SELECT database(), @@hostname via the "
+            "same DB pool used for writes (run this once to prove which DB catalogue hits)."
+        ),
+    )
     args = parser.parse_args()
 
     urls: List[str] = collect_urls_from_file(
@@ -120,6 +164,10 @@ async def main():
     print("  SEM tables are not used by this script.")
     if batch_note:
         print(batch_note, end="")
+    if args.print_db_identity:
+        _print_db_identity()
+        print()
+
     skip_if_exists = bool(args.skip_if_exists) and not bool(args.force)
     print(f"  Mode: {'skip if already catalogued' if skip_if_exists else 're-extract and write to DB'}")
     print(f"  Concurrency: {args.concurrency}")

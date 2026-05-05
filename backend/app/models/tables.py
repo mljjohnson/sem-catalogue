@@ -207,6 +207,21 @@ class ContentListing(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class ContentBetaRun(Base):
+    """One row per beta extraction pipeline run."""
+
+    __tablename__ = "content_beta_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    url = Column(Text, nullable=False)
+    run_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    model_name = Column(String(128), nullable=True)
+    contexts_sent = Column(Integer, nullable=False, default=0)
+    cards_returned = Column(Integer, nullable=False, default=0)
+    cards = Column(JSON, nullable=False, default=list)
+    debug = Column(JSON, nullable=False, default=dict)
+
+
 class AdminUser(Base):
     """Email-based admin access for protected SEM admin routes and UI nav."""
 

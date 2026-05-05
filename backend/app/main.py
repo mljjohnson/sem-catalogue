@@ -6,6 +6,7 @@ from sqlalchemy import inspect, text
 from app.core.config import settings
 from app.api.routes import router as api_router
 from app.api.routes_content import router as content_router
+from app.api.routes_content_beta import router as content_beta_router
 from app.models.db import engine
 from app.models.tables import Base
 
@@ -27,6 +28,7 @@ def check_and_create_tables():
             ContentPage,
             ContentPageExtract,
             ContentListing,
+            ContentBetaRun,
         )
         from app.models.page_groups import PageGroupLink
         from app.models.task_logs import TaskLog
@@ -50,6 +52,7 @@ def check_and_create_tables():
             "content_pages",
             "content_page_extracts",
             "content_listings",
+            "content_beta_runs",
             "daily_tasks_control",
         }
         
@@ -132,9 +135,11 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router, prefix="/sem-api")
     app.include_router(content_router)
+    app.include_router(content_beta_router)
     # TEMP COMPAT: expose content routes under /sem-api/content-api/* as well.
     # TODO: Remove this alias once staging/proxy supports direct /content-api/* routing.
     app.include_router(content_router, prefix="/sem-api")
+    app.include_router(content_beta_router, prefix="/sem-api")
     
     # Check and create tables on startup
     @app.on_event("startup")

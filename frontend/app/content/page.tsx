@@ -320,7 +320,7 @@ type ListModal = {
 };
 
 function ContentDashboard() {
-  const [filters, setFilters] = React.useState<ContentFilters>({ limit: 50, offset: 0 });
+  const [filters, setFilters] = React.useState<ContentFilters>({ limit: 50, offset: 0, region: "us" });
   const [listModal, setListModal] = React.useState<ListModal>({ open: false, title: "" });
 
   const { data, isFetching } = useQuery({
@@ -601,7 +601,30 @@ function ContentDashboard() {
                 size={10}
                 style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
               >
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 44 }}>Promo</Typography.Text>
+                <Tooltip
+                  title={(
+                    <div style={{ fontSize: 11, lineHeight: 1.5 }}>
+                      Filters pages by whether any extracted listing has a promotion badge/copy.
+                      <br />
+                      <b>Yes</b>: has at least one non-LTO promotion.
+                      <br />
+                      <b>No</b>: has no non-LTO promotions.
+                    </div>
+                  )}
+                >
+                  <Typography.Text
+                    type="secondary"
+                    style={{
+                      fontSize: 12,
+                      whiteSpace: "nowrap",
+                      minWidth: 44,
+                      borderBottom: "1px dotted #94a3b8",
+                      cursor: "help",
+                    }}
+                  >
+                    Promo
+                  </Typography.Text>
+                </Tooltip>
                 <Segmented
                   className="segmented-gradient"
                   options={[
@@ -625,13 +648,30 @@ function ContentDashboard() {
                 size={10}
                 style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
               >
-                <Typography.Text
-                  type="secondary"
-                  style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 36 }}
-                  title="Limited Time Offer (card-level)"
+                <Tooltip
+                  title={(
+                    <div style={{ fontSize: 11, lineHeight: 1.5 }}>
+                      Filters pages by card-level Limited Time Offer flags.
+                      <br />
+                      <b>Yes</b>: has at least one listing marked as LTO.
+                      <br />
+                      <b>No</b>: has no listings marked as LTO.
+                    </div>
+                  )}
                 >
-                  LTO
-                </Typography.Text>
+                  <Typography.Text
+                    type="secondary"
+                    style={{
+                      fontSize: 12,
+                      whiteSpace: "nowrap",
+                      minWidth: 36,
+                      borderBottom: "1px dotted #94a3b8",
+                      cursor: "help",
+                    }}
+                  >
+                    LTO
+                  </Typography.Text>
+                </Tooltip>
                 <Segmented
                   className="segmented-gradient"
                   options={[
@@ -682,19 +722,22 @@ function ContentDashboard() {
               </Space>
               <div style={{ gridColumn: "span 2" }}>
                 <Select
+                  mode="multiple"
                   allowClear
-                  placeholder="Card type…"
-                  aria-label="Filter by card type"
+                  placeholder="Components…"
+                  aria-label="Filter by components"
+                  optionFilterProp="label"
                   style={{ width: "100%" }}
-                  value={filters.card_type ?? undefined}
-                  onChange={(v) => setFilter("card_type", v)}
-                >
-                  <Select.Option value="">All</Select.Option>
-                  <Select.Option value="fpo">FPO</Select.Option>
-                  <Select.Option value="credit_card_fpo">Credit Card FPO</Select.Option>
-                  <Select.Option value="product_card">Product Card</Select.Option>
-                  <Select.Option value="cta_builder">CTA Builder</Select.Option>
-                </Select>
+                  value={filters.component_filters ?? undefined}
+                  onChange={(v) => setFilter("component_filters", v as string[])}
+                  options={[
+                    { label: "Has FPO", value: "has_fpo" },
+                    { label: "Has Credit Card FPO", value: "has_credit_card_fpo" },
+                    { label: "Has Product Card", value: "has_product_card" },
+                    { label: "Has CTA Builder", value: "has_cta_builder" },
+                    { label: "Without FPO", value: "no_fpo" },
+                  ]}
+                />
               </div>
             </div>
 
@@ -729,7 +772,20 @@ function ContentDashboard() {
                   onChange={(v) => setFilter("vertical", v)}
                 />
               </div>
-              <div style={{ gridColumn: "span 3" }}>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  placeholder="Country/Region…"
+                  style={{ width: "100%" }}
+                  value={filters.region ?? "us"}
+                  onChange={(v) => setFilter("region", (v as ContentFilters["region"]) || "us")}
+                  options={[
+                    { label: "US (default)", value: "us" },
+                    { label: "UK", value: "uk" },
+                    { label: "All regions", value: "all" },
+                  ]}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
                 <Input.Search
                   allowClear
                   placeholder="Filter by Product ID…"
@@ -738,7 +794,6 @@ function ContentDashboard() {
                   style={{ width: "100%" }}
                 />
               </div>
-              <div style={{ gridColumn: "span 1" }} />
               <Space size={8} style={{ gridColumn: "span 2", justifySelf: "end" }}>
                 <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">
                   Copy URLs

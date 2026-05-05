@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import json
 import logging
 import os
 from pathlib import Path
@@ -97,6 +98,20 @@ def collect_urls_from_file(
                         urls.append(u)
         elif fp.suffix.lower() in (".xlsx", ".xls"):
             urls.extend(_load_urls_from_excel(fp))
+        elif fp.suffix.lower() == ".json":
+            raw = fp.read_text(encoding="utf-8")
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                raw_urls = payload.get("urls", [])
+            elif isinstance(payload, list):
+                raw_urls = payload
+            else:
+                raise ValueError(
+                    f"JSON URL file must be {{\"urls\": [...]}} or a bare list; got {type(payload).__name__}"
+                )
+            for u in raw_urls:
+                if isinstance(u, str) and u.strip():
+                    urls.append(u.strip())
         else:
             with fp.open("r", encoding="utf-8") as f:
                 for line in f:
