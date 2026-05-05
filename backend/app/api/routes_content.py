@@ -53,6 +53,22 @@ def _parse_csv_values(raw: Optional[str]) -> list[str]:
     return [v.strip() for v in raw.split(",") if v and v.strip()]
 
 
+def _apply_region_filter(base_query, region: str):
+    """
+    Region filter based on URL path segments.
+    - us: exclude /uk/ pages
+    - uk: include only /uk/ pages
+    - all: no region filter
+    """
+    region_norm = (region or "us").strip().lower()
+    if region_norm == "all":
+        return base_query
+    if region_norm == "uk":
+        return base_query.where(ContentPage.url.ilike("%/uk/%"))
+    # Default: US-focused report excludes UK URL paths.
+    return base_query.where(~ContentPage.url.ilike("%/uk/%"))
+
+
 def _latest_extract_sq():
     """Latest content_page_extracts.id per page (canonical snapshot for listings + filters).
 
@@ -107,6 +123,50 @@ def _latest_extract_has_lto_listing_exists():
         .where(ContentListing.is_lto == True)  # noqa: E712
     )
     return q.exists()
+
+
+def _latest_extract_has_card_type_exists(card_type: str):
+    """True if latest extract for page has at least one listing row with card_type."""
+    latest_extract_sq = _latest_extract_sq()
+    q = (
+        select(sa.literal(1))
+        .select_from(ContentListing)
+        .join(
+            latest_extract_sq,
+            and_(
+                ContentListing.page_id == latest_extract_sq.c.page_id,
+                ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+            ),
+        )
+        .where(ContentListing.page_id == ContentPage.page_id)
+        .where(ContentListing.card_type == card_type)
+    )
+    return q.exists()
+
+
+def _apply_component_filters(base_query, raw_filters: Optional[str]):
+    """
+    Apply multi-select component filter tokens.
+    Supported values:
+      - has_fpo
+      - has_credit_card_fpo
+      - has_product_card
+      - has_cta_builder
+      - no_fpo
+    """
+    tokens = {t.strip().lower() for t in _parse_csv_values(raw_filters)}
+    for token in tokens:
+        if token == "has_fpo":
+            base_query = base_query.where(_latest_extract_has_card_type_exists("fpo"))
+        elif token == "has_credit_card_fpo":
+            base_query = base_query.where(_latest_extract_has_card_type_exists("credit_card_fpo"))
+        elif token == "has_product_card":
+            base_query = base_query.where(_latest_extract_has_card_type_exists("product_card"))
+        elif token == "has_cta_builder":
+            base_query = base_query.where(_latest_extract_has_card_type_exists("cta_builder"))
+        elif token == "no_fpo":
+            base_query = base_query.where(~_latest_extract_has_card_type_exists("fpo"))
+    return base_query
 
 
 def _latest_listing_match_exists_condition(
@@ -463,11 +523,12 @@ def export_nofollow_issue_pages():
                 ]
             )
 
-        output.seek(0)
+        csv_text = output.getvalue()
+        csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
         filename = f"nofollow_issues_{date.today().isoformat()}.csv"
         return StreamingResponse(
-            iter([output.getvalue()]),
-            media_type="text/csv",
+            iter([csv_bytes]),
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 
@@ -525,6 +586,10 @@ def get_content_facets():
 
 @router.get("/pages")
 def get_pages(
+    region: str = Query(
+        "us",
+        description="Country/region scope by URL path: us=exclude /uk/, uk=only /uk/, all=no region filter",
+    ),
     search: Optional[str] = Query(
         None,
         description="Filter by URL substring. Full URLs are normalized (trailing slash, etc.) to match stored canonical URLs.",
@@ -532,9 +597,10 @@ def get_pages(
     brand_name: Optional[str] = Query(None, description="Filter pages where any listing matches this brand (partial match)"),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None, description="Single category or comma-separated categories"),
-    card_type: Optional[str] = Query(
+    card_type: Optional[str] = Query(None, description="Legacy single component filter"),
+    component_filters: Optional[str] = Query(
         None,
-        description="fpo | product_card | credit_card_fpo | cta_builder",
+        description="Comma-separated component filters: has_fpo,has_credit_card_fpo,has_product_card,has_cta_builder,no_fpo",
     ),
     product_id: Optional[str] = Query(
         None,
@@ -574,6 +640,8 @@ def get_pages(
         base = select(ContentPage).where(ContentPage.id.in_(select(latest_sq.c.max_id)))
 
         search_norm = _normalize_search_filter(search)
+        base = _apply_region_filter(base, region)
+        base = _apply_component_filters(base, component_filters)
         if search_norm:
             base = base.where(ContentPage.url.ilike(f"%{search_norm}%"))
         if vertical:
@@ -647,14 +715,29 @@ def get_pages(
                 .group_by(ContentPageExtract.page_id)
                 .subquery()
             )
+            listings_query = select(ContentListing).join(
+                latest_extract_sq,
+                and_(
+                    ContentListing.page_id == latest_extract_sq.c.page_id,
+                    ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+                ),
+            )
+            # When listing-level filters are active, return only matched listings
+            # so the payload mirrors filter semantics (e.g. fpo vs credit_card_fpo).
+            if brand_name:
+                listings_query = listings_query.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+            if product_id_norm:
+                listings_query = listings_query.where(ContentListing.item_id.ilike(f"%{product_id_norm}%"))
+            if card_type:
+                listings_query = listings_query.where(ContentListing.card_type == card_type)
+            if is_monetised is not None:
+                listings_query = listings_query.where(ContentListing.is_monetised == is_monetised)
+            if has_promotions is True:
+                listings_query = listings_query.where(ContentListing.has_promotion == True)  # noqa: E712
+            if has_lto is True:
+                listings_query = listings_query.where(ContentListing.is_lto == True)  # noqa: E712
             listings_rows = session.execute(
-                select(ContentListing).join(
-                    latest_extract_sq,
-                    and_(
-                        ContentListing.page_id == latest_extract_sq.c.page_id,
-                        ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
-                    ),
-                ).order_by(ContentListing.page_id, ContentListing.position)
+                listings_query.order_by(ContentListing.page_id, ContentListing.position)
             ).scalars().all()
 
             for listing in listings_rows:
@@ -706,11 +789,19 @@ def get_pages(
 
 @router.get("/pages/export.csv")
 def export_pages(
+    region: str = Query(
+        "us",
+        description="Country/region scope by URL path: us=exclude /uk/, uk=only /uk/, all=no region filter",
+    ),
     search: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None, description="Single category or comma-separated categories"),
     card_type: Optional[str] = Query(None),
+    component_filters: Optional[str] = Query(
+        None,
+        description="Comma-separated component filters: has_fpo,has_credit_card_fpo,has_product_card,has_cta_builder,no_fpo",
+    ),
     product_id: Optional[str] = Query(None),
     has_promotions: Optional[bool] = Query(None),
     has_lto: Optional[bool] = Query(None),
@@ -725,6 +816,8 @@ def export_pages(
         base = select(ContentPage).distinct()
 
         search_norm = _normalize_search_filter(search)
+        base = _apply_region_filter(base, region)
+        base = _apply_component_filters(base, component_filters)
         if search_norm:
             base = base.where(ContentPage.url.ilike(f"%{search_norm}%"))
         if vertical:
@@ -779,14 +872,27 @@ def export_pages(
                 .group_by(ContentPageExtract.page_id)
                 .subquery()
             )
+            listings_query = select(ContentListing).join(
+                latest_extract_sq,
+                and_(
+                    ContentListing.page_id == latest_extract_sq.c.page_id,
+                    ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
+                ),
+            )
+            if brand_name:
+                listings_query = listings_query.where(ContentListing.brand_name.ilike(f"%{brand_name}%"))
+            if product_id_norm:
+                listings_query = listings_query.where(ContentListing.item_id.ilike(f"%{product_id_norm}%"))
+            if card_type:
+                listings_query = listings_query.where(ContentListing.card_type == card_type)
+            if is_monetised is not None:
+                listings_query = listings_query.where(ContentListing.is_monetised == is_monetised)
+            if has_promotions is True:
+                listings_query = listings_query.where(ContentListing.has_promotion == True)  # noqa: E712
+            if has_lto is True:
+                listings_query = listings_query.where(ContentListing.is_lto == True)  # noqa: E712
             listings_rows = session.execute(
-                select(ContentListing).join(
-                    latest_extract_sq,
-                    and_(
-                        ContentListing.page_id == latest_extract_sq.c.page_id,
-                        ContentListing.extract_id == latest_extract_sq.c.latest_extract_id,
-                    ),
-                ).order_by(ContentListing.page_id, ContentListing.position)
+                listings_query.order_by(ContentListing.page_id, ContentListing.position)
             ).scalars().all()
             for listing in listings_rows:
                 listings_by_page[listing.page_id].append(listing)
@@ -914,11 +1020,12 @@ def export_pages(
             else:
                 writer.writerow(page_prefix + [""] * 27)
 
-        output.seek(0)
+        csv_text = output.getvalue()
+        csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
         filename = f"content_catalogue_{date.today().isoformat()}.csv"
         return StreamingResponse(
-            iter([output.getvalue()]),
-            media_type="text/csv",
+            iter([csv_bytes]),
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 

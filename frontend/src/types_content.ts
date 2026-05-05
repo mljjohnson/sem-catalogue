@@ -122,6 +122,8 @@ export type NofollowIssuesResponse = {
 };
 
 export type ContentFilters = {
+  /** Country/region scope for URL-path-based filtering: us | uk | all */
+  region?: "us" | "uk" | "all";
   search?: string;
   brand_name?: string;
   /** Substring match on listing item_id (Product ID) from the latest extract */
@@ -129,8 +131,8 @@ export type ContentFilters = {
   vertical?: string;
   /** Single or multi category filter (sent as comma-separated query). */
   primary_category?: string | string[];
-  /** Listing card kind; new extractions: fpo | credit_card_fpo | product_card only. */
-  card_type?: string;
+  /** Multi-select page component filter options (has/no component conditions). */
+  component_filters?: string[];
   /** Page template: Best Listing V2 vs standard (not the same as card_type). */
   is_llm_template?: boolean | null;
   has_promotions?: boolean | null;
