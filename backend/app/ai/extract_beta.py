@@ -510,10 +510,22 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
         if len(el_html) > MAX_PRODUCT_HTML_CHARS:
             el_html = el_html[:MAX_PRODUCT_HTML_CHARS] + "…[truncated]"
 
+        title_hint = _extract_title_text(el)
+        # Fallback chain for item_id (used as a stable display key):
+        #   itemId from JSON  →  itemName from JSON  →  visible product title
+        # We deliberately do NOT fall back to raw_attr here — that would dump
+        # the entire data-ecom-product JSON dict into the Product ID column.
+        item_id = (
+            structured.get("itemId")
+            or structured.get("itemName")
+            or title_hint
+            or ""
+        )
+
         contexts.append(
             {
                 # Structured signals — LLM reads these directly
-                "item_id": structured.get("itemId") or structured.get("itemName") or raw_attr[:80],
+                "item_id": item_id,
                 "item_name": structured.get("itemName", ""),
                 "item_brand": structured.get("itemBrand", ""),
                 "star_rating": str(structured.get("starRating", "")),
@@ -526,7 +538,7 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
                 # Pre-extracted from DOM — authoritative, model should use as-is
                 "link_signals": _extract_link_signals(el),
                 "superlative_hint": _extract_superlative(el),
-                "title_text_hint": _extract_title_text(el),
+                "title_text_hint": title_hint,
                 # Small HTML snippet for context the LLM might need
                 "html_snippet": el_html,
             }
