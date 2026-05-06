@@ -392,6 +392,58 @@ def _is_anchor_only_node(el: Tag) -> bool:
     return all(h.startswith("#") or not h for h in hrefs)
 
 
+_TITLE_CLASS_RE = re.compile(
+    r"(product-card-title|product-title|card-title|listing-title|item-title|"
+    r"cc-card__title|er-card-brand-name|mkpl-product-name|product-name)",
+    re.IGNORECASE,
+)
+
+# Footnotes / sources / citations sections that carry data-ecom-product on each
+# <li> for click tracking. These are NOT product widgets and should be skipped.
+_FOOTNOTE_CLASS_RE = re.compile(
+    r"(footnote|footnotes-wrapper|source__container|addsource-wrapper|"
+    r"references-wrapper|citation)",
+    re.IGNORECASE,
+)
+
+
+def _is_footnote_node(el: Tag) -> bool:
+    """True if this data-ecom-product node lives inside a footnote/sources block."""
+    own_id = (el.get("id") or "").lower()
+    if own_id.startswith("footnote") or own_id.startswith("citation"):
+        return True
+    own_cls = " ".join(el.get("class") or []).lower()
+    if _FOOTNOTE_CLASS_RE.search(own_cls):
+        return True
+    for anc in el.parents:
+        if not isinstance(anc, Tag):
+            continue
+        anc_id = (anc.get("id") or "").lower()
+        anc_cls = " ".join(anc.get("class") or []).lower()
+        if anc_id.startswith("footnote") or anc_id == "footnote":
+            return True
+        if _FOOTNOTE_CLASS_RE.search(anc_cls) or _FOOTNOTE_CLASS_RE.search(anc_id):
+            return True
+    return False
+
+
+def _extract_title_text(el: Tag) -> str:
+    """Pre-extract the visible product title from common Forbes title containers.
+
+    Looks for the first descendant whose class matches a known title pattern
+    (product-card-title H3, cc-card__title, mkpl-product-name, etc.) and
+    returns its trimmed text. Used as a reliable product_name fallback when
+    the data-ecom-product JSON's itemName is empty or unhelpful.
+    """
+    for descendant in el.find_all(True, limit=40):
+        cls = " ".join(descendant.get("class") or [])
+        if cls and _TITLE_CLASS_RE.search(cls):
+            txt = descendant.get_text(" ", strip=True)
+            if txt and len(txt) < 200:
+                return txt
+    return ""
+
+
 def gather_product_contexts(html: str) -> list[dict[str, Any]]:
     """Find all data-ecom-product nodes, classify each, deduplicate.
 
@@ -407,6 +459,10 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
     contexts: list[dict[str, Any]] = []
 
     for el in soup.select("[data-ecom-product]"):
+        # Skip nodes inside footnote / sources / citations blocks — those carry
+        # data-ecom-product for click tracking but aren't product widgets.
+        if _is_footnote_node(el):
+            continue
         # Skip nodes whose only links are same-page jump anchors (#section).
         if _is_anchor_only_node(el):
             continue
@@ -443,6 +499,7 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
                 # Pre-extracted from DOM — authoritative, model should use as-is
                 "link_signals": _extract_link_signals(el),
                 "superlative_hint": _extract_superlative(el),
+                "title_text_hint": _extract_title_text(el),
                 # Small HTML snippet for context the LLM might need
                 "html_snippet": el_html,
             }
@@ -537,6 +594,16 @@ def _merge_row_cells(cells: list[dict[str, Any]]) -> dict[str, Any]:
     }
     merged["is_image_only"] = False
     merged["is_text_only"] = False
+    # Prefer the title-text hint from the name cell (it carries the visible
+    # product-card-title H3) over the image cell's hint, which is often blank.
+    title_hint = ""
+    for c in cells:
+        h = c.get("title_text_hint") or ""
+        if h:
+            title_hint = h
+            break
+    if title_hint:
+        merged["title_text_hint"] = title_hint
     merged["collapsed_from_cells"] = len(cells)
     # Prefer the name cell's identity for downstream display
     if name_cell:
@@ -602,10 +669,6 @@ def _build_schema() -> dict[str, Any]:
                         "star_rating": {"type": "string"},
                         "has_cta": {"type": "boolean"},
                         "cta_text": {"type": "string"},
-                        "image_link": _LINK_OBJ,
-                        "name_link": _LINK_OBJ,
-                        "button_links": {"type": "array", "items": _LINK_OBJ},
-                        "other_links": {"type": "array", "items": _LINK_OBJ},
                         "has_promotion": {"type": "boolean"},
                         "promotion_text": {"type": "string"},
                     },
@@ -614,7 +677,6 @@ def _build_schema() -> dict[str, Any]:
                         "carousel_rail_index", "position", "is_monetised",
                         "network", "brand_name", "product_name", "superlative",
                         "star_rating", "has_cta", "cta_text",
-                        "image_link", "name_link", "button_links", "other_links",
                         "has_promotion", "promotion_text",
                     ],
                 },
@@ -655,26 +717,48 @@ For EACH context:
    is_text_only:  copy from the input context VERBATIM (boolean).
 
 2. EXTRACT fields:
-   - brand_name: manufacturer / company. item_brand field is often the
-     AFFILIATE NETWORK (Impact, Awin, ZipHearing, Rakuten, CJ, Fintel, Tune)
-     — do NOT use it as brand_name. Derive brand from item_name or html_snippet
-     (e.g. "Phonak Audéo Sphere Infinio" → brand="Phonak", product="Audéo Sphere Infinio").
-   - product_name: model / SKU. If only a combined name is available, split it.
+   - product_name: the FULL product name as shown on the card. DO NOT strip
+     the brand from it. Source order:
+       1. `title_text_hint` if non-empty (extracted from product-card-title /
+          cc-card__title / mkpl-product-name / similar headings)
+       2. `item_name` from the data-ecom-product JSON
+       3. The visible H3/H4 title in `html_snippet` as a last resort
+     Examples: "Sennheiser All-Day Clear", "Sony CRE-E10",
+     "Hilton Honors American Express Card", "American Express® High Yield
+     Savings Account". Never invent or shorten.
+   - brand_name: the provider/manufacturer brand the user sees on the card.
+     ALWAYS populate brand_name (never leave it blank if a name is visible).
+     RULE:
+       1) Decide network first:
+          If `item_brand` is one of the partner-network labels — Rakuten,
+          Impact, CJ, Commission Junction, Fintel, Tune, Short.io, Awin,
+          ZipHearing, "Has Offers", "Advisor Internal Journey" — set the
+          canonical network in `network` and IGNORE item_brand for brand_name.
+          Otherwise set network=''.
+       2) Pick brand_name in this order:
+          a) If `item_brand` is non-empty AND it is NOT a partner network,
+             use `item_brand` verbatim.
+          b) Otherwise infer the brand from the start of `product_name` /
+             `title_text_hint`. Examples:
+                "Sennheiser All-Day Clear" → "Sennheiser"
+                "Sony CRE-E10"             → "Sony"
+                "Elehear Beyond"           → "Elehear"
+                "Phonak Audéo Sphere Infinio" → "Phonak"
+                "Synchrony High Yield Savings" → "Synchrony"
+             For credit cards the brand is usually the issuer
+             (American Express / Capital One / Chase / Citi / Discover).
+     If no distinct product_name exists, set product_name = brand_name.
    - superlative: use superlative_hint if present; otherwise extract badge text
      ("Most Popular", "Best Overall", "Best For X"). "" if none.
    - star_rating: use the star_rating field directly. "" if blank.
    - has_cta / cta_text: primary CTA button text (Shop Now / View More / etc.).
-   - image_link / name_link: COPY the corresponding object from `link_signals`
-     VERBATIM — do not re-derive url, link_type, nofollow, or follow from the
-     html_snippet. The link_signals were extracted directly from the DOM
-     (data-link-placement attributes and rel tokens) and are the source of
-     truth. If a slot has url="" / link_type="none", return that as-is.
-   - button_links: COPY the array `link_signals.button_links` VERBATIM. May be
-     empty, may have 1+ entries. Order is DOM order (primary CTA first).
-   - other_links: COPY the array `link_signals.other_links` VERBATIM. Catch-all
-     for anchors not classified as image/name/button.
-   - is_monetised: true if any button_links[*].link_type == "external" OR
-     image_link.link_type == "external".
+   - is_monetised: true if any link in `link_signals` has
+     link_type == "external". Look at link_signals.button_links,
+     link_signals.image_link, link_signals.name_link, and link_signals.other_links.
+   - DO NOT emit image_link, name_link, button_links, or other_links in your
+     output. The server will inject those deterministically from the input
+     `link_signals` after you respond. This keeps responses compact and
+     prevents URL truncation.
    - network: ONLY one of Rakuten/Impact/CJ/Fintel/Tune/Short.io if affiliation
      field matches. Otherwise "".
    - has_promotion / promotion_text: LTO or promo text if visible. Usually false/"".
@@ -701,6 +785,9 @@ async def extract_beta(
     """
     if not settings.openai_api_key:
         raise RuntimeError("OPENAI_API_KEY not configured")
+
+    import time
+    started_at = time.time()
 
     raw_contexts = gather_product_contexts(html)
     contexts = _collapse_table_rows(raw_contexts)
@@ -751,9 +838,8 @@ async def extract_beta(
                 "schema": schema,
             }
         },
-        # Each card serialises to ~250 tokens; reserve enough headroom for
-        # large pages with 80+ contexts so the response isn't truncated.
-        max_output_tokens=32000,
+        # No max_output_tokens cap — links are merged in Python so each card is
+        # ~50-150 tokens of pure metadata. Let the API use its model default.
     )
 
     text = getattr(resp, "output_text", None) or (
@@ -767,21 +853,50 @@ async def extract_beta(
     except Exception:
         data = {"cards": []}
 
+    cards = data.get("cards", []) or []
+
+    # Inject link_signals back into each card in input order. The LLM no longer
+    # emits links (huge token savings), so we merge them deterministically here.
+    for i, card in enumerate(cards):
+        if i >= len(contexts):
+            break
+        ls = contexts[i].get("link_signals") or {}
+        card["image_link"] = ls.get("image_link") or _empty_link()
+        card["name_link"] = ls.get("name_link") or _empty_link()
+        card["button_links"] = list(ls.get("button_links") or [])
+        card["other_links"] = list(ls.get("other_links") or [])
+
+    duration_ms = int((time.time() - started_at) * 1000)
+
+    # Surface every token field the Responses API exposes — useful for evals
+    # later (cost analysis, cache-hit rate, reasoning vs output split, etc.).
+    def _opt_attr(obj: Any, name: str) -> Any:
+        return getattr(obj, name, None) if obj else None
+
+    in_details = _opt_attr(usage, "input_tokens_details") if usage else None
+    out_details = _opt_attr(usage, "output_tokens_details") if usage else None
+
     return {
         "url": url,
-        "cards": data.get("cards", []),
+        "cards": cards,
         "other_promotions": [],
         "debug": {
             "raw_contexts": len(raw_contexts),
             "contexts_sent": len(contexts),
-            "cards_returned": len(data.get("cards", [])),
+            "cards_returned": len(cards),
             "widget_type_hints": {
                 c["widget_type_hint"]: sum(1 for x in contexts if x["widget_type_hint"] == c["widget_type_hint"])
                 for c in contexts
             },
             "response_status": resp_status,
             "incomplete_reason": getattr(incomplete, "reason", None) if incomplete else None,
-            "output_tokens": getattr(usage, "output_tokens", None) if usage else None,
-            "input_tokens": getattr(usage, "input_tokens", None) if usage else None,
+            # Token usage — for evals
+            "model": model_name,
+            "input_tokens": _opt_attr(usage, "input_tokens"),
+            "output_tokens": _opt_attr(usage, "output_tokens"),
+            "total_tokens": _opt_attr(usage, "total_tokens"),
+            "cached_input_tokens": _opt_attr(in_details, "cached_tokens"),
+            "reasoning_tokens": _opt_attr(out_details, "reasoning_tokens"),
+            "duration_ms": duration_ms,
         },
     }

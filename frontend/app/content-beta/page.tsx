@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import "@ant-design/v5-patch-for-react-19";
-import { Table, Card, Space, Spin, Tag, Tooltip, Typography, Modal, Button, Steps, Input, message } from "antd";
+import { Table, Card, Space, Spin, Tag, Tooltip, Typography, Modal, Button, Steps, Input, message, Popconfirm } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import {
   ExperimentOutlined,
@@ -29,6 +29,7 @@ import {
   BellOutlined,
   PictureOutlined,
   FontSizeOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 
 const { Text } = Typography;
@@ -556,11 +557,17 @@ function TypePills({ cards }: { cards: Card_[] }) {
 
 // ─── list view row ────────────────────────────────────────────────────────────
 
-function RunListItem({ run, index, onClick }: { run: Run; index: number; onClick: () => void }) {
+function RunListItem({ run, index, onClick, onDelete }: { run: Run; index: number; onClick: () => void; onDelete: () => void }) {
   const [hovered, setHovered] = useState(false);
+  const status = (run.debug as { status?: string } | undefined)?.status;
+  const isPending = status === "pending" || status === "running";
+  const isFailed = status === "failed";
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={{
@@ -588,6 +595,18 @@ function RunListItem({ run, index, onClick }: { run: Run; index: number; onClick
           textOverflow: "ellipsis", whiteSpace: "nowrap",
         }}>
           {urlLabel(run.url)}
+          {isPending && (
+            <Tag style={{ marginLeft: 8, fontSize: 10, padding: "0 7px", lineHeight: "16px",
+              background: "#eef2ff", borderColor: "#c7d2fe", color: "#4338ca", fontWeight: 600 }}>
+              <Spin size="small" style={{ marginRight: 4 }} />{status === "running" ? "Running…" : "Queued…"}
+            </Tag>
+          )}
+          {isFailed && (
+            <Tag style={{ marginLeft: 8, fontSize: 10, padding: "0 7px", lineHeight: "16px",
+              background: "#fef2f2", borderColor: "#fecaca", color: "#b91c1c", fontWeight: 600 }}>
+              Failed
+            </Tag>
+          )}
         </div>
         <TypePills cards={run.cards} />
         <div style={{ marginTop: 7, display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
@@ -612,8 +631,30 @@ function RunListItem({ run, index, onClick }: { run: Run; index: number; onClick
           </Tooltip>
         </div>
       </div>
+      <Popconfirm
+        title="Delete this run?"
+        description="This permanently removes the run and its cards from the database."
+        okText="Delete"
+        okButtonProps={{ danger: true }}
+        cancelText="Cancel"
+        onConfirm={(e) => { e?.stopPropagation(); onDelete(); }}
+        onCancel={(e) => e?.stopPropagation()}
+      >
+        <Button
+          type="text"
+          size="small"
+          icon={<DeleteOutlined />}
+          aria-label="Delete run"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            flexShrink: 0,
+            color: hovered ? "#dc2626" : "#cbd5e1",
+            transition: "color 0.12s ease",
+          }}
+        />
+      </Popconfirm>
       <RightOutlined style={{ flexShrink: 0, fontSize: 12, color: hovered ? "#6366f1" : "#cbd5e1", transition: "color 0.12s ease" }} />
-    </button>
+    </div>
   );
 }
 
@@ -856,6 +897,251 @@ function PipelineModal({ open, onClose }: { open: boolean; onClose: () => void }
   );
 }
 
+// ─── evals modal ──────────────────────────────────────────────────────────────
+
+type EvalsRun = {
+  id: number;
+  url: string;
+  run_at: string | null;
+  model: string;
+  contexts_sent: number;
+  cards_returned: number;
+  completion: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  total_tokens: number;
+  duration_ms: number | null;
+  cost_usd: number;
+  response_status: string | null;
+  incomplete_reason: string | null;
+};
+
+type EvalsByModel = {
+  model: string;
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  avg_completion: number;
+  avg_duration_ms: number | null;
+  cards_total: number;
+  contexts_total: number;
+};
+
+type EvalsByUrl = {
+  url: string;
+  latest_run_id: number;
+  latest_run_at: string | null;
+  contexts: number;
+  cards: number;
+  completion: number;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  duration_ms: number | null;
+  cost_usd: number;
+};
+
+type EvalsData = {
+  summary: {
+    total_runs: number;
+    total_input_tokens: number;
+    total_output_tokens: number;
+    total_cached_input_tokens: number;
+    total_tokens: number;
+    total_cost_usd: number;
+    avg_completion: number;
+    avg_duration_ms: number | null;
+    cache_hit_rate: number;
+    cards_total: number;
+    field_completeness: Record<string, number>;
+    by_card_type: Record<string, number>;
+  };
+  by_model: EvalsByModel[];
+  by_url: EvalsByUrl[];
+  runs: EvalsRun[];
+};
+
+function fmtNum(n: number | null | undefined): string {
+  if (n == null) return "—";
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M";
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + "k";
+  return String(n);
+}
+
+function fmtMs(ms: number | null | undefined): string {
+  if (ms == null) return "—";
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function fmtPct(v: number | null | undefined): string {
+  if (v == null) return "—";
+  return `${(v * 100).toFixed(1)}%`;
+}
+
+function fmtUsd(v: number | null | undefined): string {
+  if (v == null) return "—";
+  if (v < 0.01) return `$${v.toFixed(4)}`;
+  return `$${v.toFixed(3)}`;
+}
+
+function StatTile({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div style={{
+      flex: "1 1 140px", minWidth: 140,
+      border: "1px solid #e2e8f0", borderRadius: 10, padding: "10px 12px",
+      background: "#fafbff",
+    }}>
+      <div style={{ fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.04em", fontWeight: 600 }}>{label}</div>
+      <div style={{ fontSize: 18, fontWeight: 700, color: "#0f172a", marginTop: 2, fontFamily: "var(--font-geist-mono)" }}>{value}</div>
+      {sub && <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 2 }}>{sub}</div>}
+    </div>
+  );
+}
+
+function EvalsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [data, setData] = useState<EvalsData | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setLoading(true);
+    fetch(`${API_BASE}/content-beta-api/evals`)
+      .then((r) => r.json())
+      .then((d) => { setData(d); setLoading(false); })
+      .catch(() => setLoading(false));
+  }, [open]);
+
+  return (
+    <Modal
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={1100}
+      title={
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <ApartmentOutlined style={{ color: "#6366f1" }} />
+          <span style={{ fontWeight: 700, color: "#0f172a" }}>Evals</span>
+          <span style={{ fontSize: 11, color: "#64748b", fontWeight: 400 }}>
+            tokens, cost, completion & quality across all runs
+          </span>
+        </span>
+      }
+    >
+      {loading && <div style={{ padding: 30, textAlign: "center" }}><Spin /></div>}
+      {data && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 18, paddingTop: 4 }}>
+          {/* Top tiles */}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <StatTile label="Runs" value={String(data.summary.total_runs)} />
+            <StatTile label="Cards extracted" value={String(data.summary.cards_total)} />
+            <StatTile label="Completion" value={fmtPct(data.summary.avg_completion)} sub="total cards / total contexts" />
+            <StatTile label="Total tokens" value={fmtNum(data.summary.total_tokens)} sub={`${fmtNum(data.summary.total_input_tokens)} in / ${fmtNum(data.summary.total_output_tokens)} out`} />
+            <StatTile label="Cache hit" value={fmtPct(data.summary.cache_hit_rate)} sub={`${fmtNum(data.summary.total_cached_input_tokens)} cached`} />
+            <StatTile label="Total cost" value={fmtUsd(data.summary.total_cost_usd)} sub="estimated" />
+            <StatTile label="Avg duration" value={fmtMs(data.summary.avg_duration_ms)} />
+          </div>
+
+          {/* Field completeness */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>
+              Field completeness ({data.summary.cards_total} cards)
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {Object.entries(data.summary.field_completeness).map(([k, v]) => {
+                const isPct = !k.startsWith("avg_");
+                const color = isPct
+                  ? (v >= 0.85 ? "#16a34a" : v >= 0.5 ? "#d97706" : "#dc2626")
+                  : "#0369a1";
+                return (
+                  <Tag key={k} style={{
+                    fontSize: 11, padding: "2px 9px", border: `1px solid ${color}30`,
+                    background: `${color}10`, color, fontWeight: 500,
+                  }}>
+                    {k.replace(/_/g, " ")}: {isPct ? fmtPct(v) : v.toFixed(2)}
+                  </Tag>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* By model */}
+          {data.by_model.length > 0 && (
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>
+                By model
+              </div>
+              <Table
+                size="small"
+                dataSource={data.by_model}
+                rowKey="model"
+                pagination={false}
+                columns={[
+                  { title: "Model", dataIndex: "model", render: (v) => <code style={{ fontSize: 11 }}>{v}</code> },
+                  { title: "Runs", dataIndex: "runs", align: "right" },
+                  { title: "Cards", dataIndex: "cards_total", align: "right", render: (v, r) => `${v} / ${r.contexts_total}` },
+                  { title: "Avg completion", dataIndex: "avg_completion", align: "right", render: (v) => fmtPct(v) },
+                  { title: "Tokens", dataIndex: "total_tokens", align: "right", render: (_, r) => `${fmtNum(r.input_tokens)} in / ${fmtNum(r.output_tokens)} out` },
+                  { title: "Cached", dataIndex: "cached_input_tokens", align: "right", render: (v) => fmtNum(v) },
+                  { title: "Cost", dataIndex: "cost_usd", align: "right", render: (v) => fmtUsd(v) },
+                  { title: "Avg dur", dataIndex: "avg_duration_ms", align: "right", render: (v) => fmtMs(v) },
+                ]}
+              />
+            </div>
+          )}
+
+          {/* All runs */}
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>
+              All runs ({data.runs.length})
+            </div>
+            <Table
+              size="small"
+              dataSource={data.runs}
+              rowKey="id"
+              pagination={{ pageSize: 15 }}
+              columns={[
+                { title: "#", dataIndex: "id", width: 50 },
+                {
+                  title: "URL", dataIndex: "url",
+                  render: (v: string) => <span style={{ fontSize: 11, fontFamily: "var(--font-geist-mono)" }}>{v.replace(/^https?:\/\/(www\.)?forbes\.com/, "")}</span>,
+                },
+                { title: "Model", dataIndex: "model", width: 90, render: (v) => <code style={{ fontSize: 10 }}>{v}</code> },
+                {
+                  title: "Cards", width: 100, align: "right",
+                  render: (_, r) => {
+                    const ok = r.completion >= 1.0;
+                    return <span style={{ color: ok ? "#16a34a" : r.completion >= 0.5 ? "#d97706" : "#dc2626", fontWeight: 600, fontSize: 11 }}>
+                      {r.cards_returned} / {r.contexts_sent}
+                    </span>;
+                  },
+                },
+                { title: "In", dataIndex: "input_tokens", width: 70, align: "right", render: (v) => fmtNum(v) },
+                { title: "Out", dataIndex: "output_tokens", width: 70, align: "right", render: (v) => fmtNum(v) },
+                { title: "Cached", dataIndex: "cached_input_tokens", width: 70, align: "right", render: (v) => fmtNum(v) },
+                { title: "Dur", dataIndex: "duration_ms", width: 60, align: "right", render: (v) => fmtMs(v) },
+                { title: "Cost", dataIndex: "cost_usd", width: 70, align: "right", render: (v) => fmtUsd(v) },
+                {
+                  title: "Status", width: 80,
+                  render: (_, r) => r.incomplete_reason
+                    ? <Tag color="warning" style={{ fontSize: 9, margin: 0 }}>{r.incomplete_reason}</Tag>
+                    : r.response_status === "completed"
+                      ? <Tag color="success" style={{ fontSize: 9, margin: 0 }}>ok</Tag>
+                      : <Tag style={{ fontSize: 9, margin: 0 }}>{r.response_status || "—"}</Tag>,
+                },
+              ]}
+            />
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 // ─── page ─────────────────────────────────────────────────────────────────────
 
 export default function ContentBetaPage() {
@@ -864,6 +1150,7 @@ export default function ContentBetaPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ run: Run; index: number } | null>(null);
   const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [evalsOpen, setEvalsOpen] = useState(false);
 
   // on-demand run state
   const [runUrl, setRunUrl] = useState("");
@@ -883,7 +1170,15 @@ export default function ContentBetaPage() {
     fetch(`${API_BASE}/content-beta-api/runs?limit=20`)
       .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Run[]>; })
       // API returns newest-first; preserve that so new runs and DB order both appear at the top.
-      .then((data) => { setRuns(data); setLoading(false); })
+      .then((data) => {
+        setRuns(data);
+        setLoading(false);
+        // Resume polling for any in-flight runs (e.g. user reloaded mid-extraction).
+        for (const r of data) {
+          const s = (r.debug as { status?: string } | undefined)?.status;
+          if (s === "pending" || s === "running") pollRun(r.id);
+        }
+      })
       .catch((e) => { setError(String(e)); setLoading(false); });
   }, []);
 
@@ -903,6 +1198,61 @@ export default function ContentBetaPage() {
       n.onclick = () => { window.focus(); n.close(); };
     } catch {
       // some browsers (e.g. mobile) require ServiceWorker.showNotification — ignore.
+    }
+  };
+
+  // Poll a single pending run until status flips to complete / failed / no_data.
+  // Updates the runs list in place; fires a browser notification on completion.
+  const pollRun = (runId: number) => {
+    let stopped = false;
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const r = await fetch(`${API_BASE}/content-beta-api/runs/${runId}`);
+        if (!r.ok) return;
+        const updated = (await r.json()) as Run;
+        const status = (updated.debug as { status?: string } | undefined)?.status;
+        setRuns((prev) => prev.map((p) => (p.id === runId ? updated : p)));
+        if (status && status !== "pending" && status !== "running") {
+          stopped = true;
+          if (status === "complete") {
+            message.success(`Extraction complete — ${updated.cards_returned} cards`);
+            fireNotification(
+              "Beta extraction complete",
+              `${updated.cards_returned} cards from ${new URL(updated.url).hostname}`,
+            );
+          } else if (status === "failed") {
+            const err = (updated.debug as { error?: string } | undefined)?.error || "unknown error";
+            message.error(`Extraction failed: ${err}`);
+            fireNotification("Beta extraction failed", err);
+          } else if (status === "no_data") {
+            message.warning("Extraction returned no products");
+            fireNotification("Beta extraction — no data", "No data-ecom-product nodes found");
+          }
+          return;
+        }
+      } catch {
+        // ignore transient fetch errors
+      }
+      setTimeout(tick, 4000);
+    };
+    setTimeout(tick, 4000);
+  };
+
+  const handleDelete = async (runId: number) => {
+    try {
+      const r = await fetch(`${API_BASE}/content-beta-api/runs/${runId}`, { method: "DELETE" });
+      if (!r.ok) {
+        const detail = await r.json().catch(() => ({}));
+        throw new Error(detail.detail || `HTTP ${r.status}`);
+      }
+      setRuns((prev) => prev.filter((p) => p.id !== runId));
+      // If the deleted run was the open one, bounce back to the list.
+      setSelected((s) => (s && s.run.id === runId ? null : s));
+      message.success("Run deleted");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      message.error(`Failed to delete: ${msg}`);
     }
   };
 
@@ -926,16 +1276,12 @@ export default function ContentBetaPage() {
       const newRun = (await r.json()) as Run;
       setRuns((prev) => [newRun, ...prev]);
       setRunUrl("");
-      message.success(`Extraction complete — ${newRun.cards_returned} cards`);
-      fireNotification(
-        "Beta extraction complete",
-        `${newRun.cards_returned} cards from ${new URL(newRun.url).hostname}`,
-      );
+      message.info("Extraction queued — running in background");
+      pollRun(newRun.id);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setRunError(msg);
-      message.error(`Extraction failed: ${msg}`);
-      fireNotification("Beta extraction failed", msg);
+      message.error(`Failed to queue extraction: ${msg}`);
     } finally {
       setRunning(false);
     }
@@ -955,9 +1301,17 @@ export default function ContentBetaPage() {
           </span>
           <Button
             size="small"
+            icon={<ApartmentOutlined />}
+            onClick={() => setEvalsOpen(true)}
+            style={{ marginLeft: "auto", border: "1px solid #e2e8f0", color: "#64748b", background: "#fff", borderRadius: 8 }}
+          >
+            Evals
+          </Button>
+          <Button
+            size="small"
             icon={<SettingOutlined />}
             onClick={() => setPipelineOpen(true)}
-            style={{ marginLeft: "auto", border: "1px solid #e2e8f0", color: "#64748b", background: "#fff", borderRadius: 8 }}
+            style={{ border: "1px solid #e2e8f0", color: "#64748b", background: "#fff", borderRadius: 8 }}
           >
             Pipeline
           </Button>
@@ -1059,7 +1413,13 @@ export default function ContentBetaPage() {
               No beta runs found. Run the extraction pipeline first.
             </div>
           : runs.map((run, i) => (
-              <RunListItem key={run.id} run={run} index={i} onClick={() => setSelected({ run, index: i })} />
+              <RunListItem
+                key={run.id}
+                run={run}
+                index={i}
+                onClick={() => setSelected({ run, index: i })}
+                onDelete={() => handleDelete(run.id)}
+              />
             ))
       )}
 
@@ -1068,6 +1428,7 @@ export default function ContentBetaPage() {
       )}
 
       <PipelineModal open={pipelineOpen} onClose={() => setPipelineOpen(false)} />
+      <EvalsModal open={evalsOpen} onClose={() => setEvalsOpen(false)} />
     </div>
   );
 }
