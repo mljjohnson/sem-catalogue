@@ -107,9 +107,9 @@ def get_pipeline() -> dict[str, Any]:
                 "rules": [
                     {"hint": "carousel_card",     "condition": "Ancestor class contains swiper-slide, slick-slide, carousel-item, or er-slide"},
                     {"hint": "table_widget",       "condition": "Ancestor is an HTML <table>, or class matches summary-table / mkpl-market-table"},
-                    {"hint": "table_widget_mob",   "condition": "Ancestor class contains summary-table_mob"},
-                    {"hint": "table_widget_desk",  "condition": "Ancestor class contains summary-table_desk"},
-                    {"hint": "cta_builder",        "condition": "Element's own class/id OR any ancestor's class/id contains cta-builder, cta-wrapper, or hb-cta-wrapper"},
+                    {"hint": "table_widget_mob",   "condition": "Ancestor class contains summary-table_mob, table-container-mob, table-container mob (space-separated), or mkpl-mobile-table-container"},
+                    {"hint": "table_widget_desk",  "condition": "Ancestor class contains summary-table_desk, table-container-desk, table-container desk (space-separated), or mkpl-desktop-table-container"},
+                    {"hint": "cta_builder",        "condition": "Element's own class/id OR any ancestor's class/id contains one of the SPECIFIC banner-CTA tokens: cta-builder, hb-cta-wrapper, journey-cta, journey-wrapper, compare-cta, compare-plans-cta, advisor-cta-banner, or advisor-journey. (We deliberately don't match the generic `cta-wrapper` because Forbes uses it inside product cards too, e.g. `apply-cta-wrapper`.)"},
                     {"hint": "sticky_header",      "condition": "Ancestor class contains sticky-cc-header"},
                     {"hint": "fpo",                "condition": "Element's own text contains 'Featured Partner(s)' (with optional 'offer/offers')"},
                     {"hint": "product_card",       "condition": "No ancestor rule matched — fallback"},
@@ -271,33 +271,7 @@ def seed_runs() -> dict[str, Any]:
 
 # ─── evals ────────────────────────────────────────────────────────────────────
 
-# OpenAI pricing per 1M tokens (USD). Update as new models arrive.
-_PRICING = {
-    "gpt-4.1":      {"input": 2.00, "cached_input": 0.50, "output": 8.00},
-    "gpt-4.1-mini": {"input": 0.40, "cached_input": 0.10, "output": 1.60},
-    "gpt-4.1-nano": {"input": 0.10, "cached_input": 0.025, "output": 0.40},
-    "gpt-4o":       {"input": 2.50, "cached_input": 1.25, "output": 10.00},
-    "gpt-4o-mini":  {"input": 0.15, "cached_input": 0.075, "output": 0.60},
-}
-
-
-def _estimate_cost_usd(model: str | None, input_tok: int | None,
-                       cached_input_tok: int | None, output_tok: int | None) -> float:
-    """Estimate USD cost for one run. Returns 0.0 if pricing unknown."""
-    if not model:
-        return 0.0
-    rates = _PRICING.get(model)
-    if not rates:
-        return 0.0
-    inp = int(input_tok or 0)
-    cached = int(cached_input_tok or 0)
-    out = int(output_tok or 0)
-    fresh_input = max(inp - cached, 0)
-    return (
-        fresh_input * rates["input"] / 1_000_000
-        + cached * rates["cached_input"] / 1_000_000
-        + out * rates["output"] / 1_000_000
-    )
+from app.ai.pricing import PRICING, PRICING_AS_OF, estimate_cost_usd as _estimate_cost_usd  # noqa: E402
 
 
 def _link_filled(link: dict[str, Any] | None) -> bool:
@@ -521,4 +495,11 @@ def evals_summary() -> dict[str, Any]:
         "by_model": by_model_list,
         "by_url": list(by_url_seen.values()),
         "runs": runs_summary,
+        # Pricing context — surfaced so the UI can warn that costs are estimates.
+        "pricing": {
+            "as_of": PRICING_AS_OF,
+            "currency": "USD",
+            "unit": "per_million_tokens",
+            "table": PRICING,
+        },
     }

@@ -62,14 +62,35 @@ def _ancestor_context(el: Tag, max_depth: int = 8) -> str:
 
 
 _CAROUSEL_TOKENS = {"swiper-slide", "slick-slide", "carousel-item", "er-slide"}
-_CTA_BUILDER_TOKENS = {"cta-builder", "cta_builder", "cta-wrapper", "hb-cta-wrapper"}
+_CTA_BUILDER_TOKENS = {
+    # Explicit widget-type names
+    "cta-builder", "cta_builder",
+    # Hero-banner / standalone CTA wrappers — specific enough not to
+    # collide with `apply-cta-wrapper` / `card-cta-wrapper` etc. that
+    # appear INSIDE product cards.
+    "hb-cta-wrapper",
+    "journey-cta", "journey-wrapper",
+    "compare-cta", "compare-plans-cta",
+    "advisor-cta-banner", "advisor-journey",
+}
+
+# itemBrand values that mark Forbes "internal journey" CTAs (lead-gen funnels,
+# Compare Plans / Find Plans / Get Quote forms hosted by Forbes itself).
+_JOURNEY_BRANDS = {
+    "advisor internal journey",
+    "has offers",
+    "internal journey",
+}
 _STICKY_HEADER_TOKENS = {"sticky-cc-header", "sticky_cc_header"}
 # Div-based comparison tables — keyed by the class fragment that appears in ancestor class strings.
 # Returns a specific hint so mobile and desktop renders are tracked separately.
 _DIV_TABLE_VARIANTS: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"summary-table_mob|table-container-mob|mkpl-mobile-table-container",    re.IGNORECASE), "table_widget_mob"),
-    (re.compile(r"summary-table_desk|table-container-desk|mkpl-desktop-table-container", re.IGNORECASE), "table_widget_desk"),
-    (re.compile(r"summary-table|mkpl-market-table|comparison-table|market-table",        re.IGNORECASE), "table_widget"),
+    # `table-container[\s-]+mob\b` matches BOTH `table-container-mob` (single
+    # hyphenated class) AND `table-container mob` (two separate classes joined
+    # by a space when we stringify). \b ensures we don't match `mobile-...`.
+    (re.compile(r"summary-table_mob|table-container[\s-]+mob\b|mkpl-mobile-table-container",    re.IGNORECASE), "table_widget_mob"),
+    (re.compile(r"summary-table_desk|table-container[\s-]+desk\b|mkpl-desktop-table-container", re.IGNORECASE), "table_widget_desk"),
+    (re.compile(r"summary-table|mkpl-market-table|comparison-table|market-table",               re.IGNORECASE), "table_widget"),
 ]
 _SPURIOUS_ITEM_ID_RE = re.compile(
     r"^(sjv|awin\d*|ziphearing|forbes|impact|bn5x|pxf|jdoqocy|linksynergy|qflm)$",
@@ -477,6 +498,12 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
             structured = {}
 
         widget_type, is_image_only, is_text_only = _classify_by_ancestor(el)
+        # NOTE: itemBrand="Advisor Internal Journey" / "Has Offers" is NOT
+        # by itself a cta_builder signal — Forbes uses those labels as the
+        # *network* on any link that routes through their internal funnel,
+        # which includes most product-card Apply Now buttons. We rely on
+        # class-based detection (hb-cta-wrapper, journey-cta, cta-wrapper,
+        # etc.) to identify genuine CTA banner widgets.
 
         # Build compact context
         el_html = str(el)

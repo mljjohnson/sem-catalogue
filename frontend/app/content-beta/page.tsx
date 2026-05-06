@@ -945,6 +945,13 @@ type EvalsByUrl = {
   cost_usd: number;
 };
 
+type EvalsPricing = {
+  as_of: string;
+  currency: string;
+  unit: string;
+  table: Record<string, { input: number; cached_input: number; output: number }>;
+};
+
 type EvalsData = {
   summary: {
     total_runs: number;
@@ -963,6 +970,7 @@ type EvalsData = {
   by_model: EvalsByModel[];
   by_url: EvalsByUrl[];
   runs: EvalsRun[];
+  pricing: EvalsPricing;
 };
 
 function fmtNum(n: number | null | undefined): string {
@@ -1042,7 +1050,11 @@ function EvalsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
             <StatTile label="Completion" value={fmtPct(data.summary.avg_completion)} sub="total cards / total contexts" />
             <StatTile label="Total tokens" value={fmtNum(data.summary.total_tokens)} sub={`${fmtNum(data.summary.total_input_tokens)} in / ${fmtNum(data.summary.total_output_tokens)} out`} />
             <StatTile label="Cache hit" value={fmtPct(data.summary.cache_hit_rate)} sub={`${fmtNum(data.summary.total_cached_input_tokens)} cached`} />
-            <StatTile label="Total cost" value={fmtUsd(data.summary.total_cost_usd)} sub="estimated" />
+            <StatTile
+              label="Total cost"
+              value={fmtUsd(data.summary.total_cost_usd)}
+              sub={`estimated · pricing ${data.pricing?.as_of ?? "n/a"}`}
+            />
             <StatTile label="Avg duration" value={fmtMs(data.summary.avg_duration_ms)} />
           </div>
 
@@ -1091,6 +1103,40 @@ function EvalsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
                   { title: "Avg dur", dataIndex: "avg_duration_ms", align: "right", render: (v) => fmtMs(v) },
                 ]}
               />
+            </div>
+          )}
+
+          {/* Pricing table — shown so users know costs are estimates, not authoritative */}
+          {data.pricing && (
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>Pricing reference</span>
+                <Tag style={{ fontSize: 10, margin: 0, padding: "0 7px", lineHeight: "16px",
+                  background: "#fffbeb", borderColor: "#fde68a", color: "#b45309", fontWeight: 600 }}>
+                  estimates · as of {data.pricing.as_of}
+                </Tag>
+                <span style={{ fontSize: 10, color: "#94a3b8", fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>
+                  {data.pricing.currency} {data.pricing.unit.replace(/_/g, " ")} · edit{" "}
+                  <code style={{ fontFamily: "var(--font-geist-mono)", fontSize: 10, background: "#f1f5f9", border: "1px solid #e2e8f0", borderRadius: 3, padding: "0 3px" }}>
+                    backend/app/ai/pricing.py
+                  </code>{" "}to update
+                </span>
+              </div>
+              <Table
+                size="small"
+                dataSource={Object.entries(data.pricing.table).map(([model, rates]) => ({ model, ...rates }))}
+                rowKey="model"
+                pagination={false}
+                columns={[
+                  { title: "Model", dataIndex: "model", render: (v) => <code style={{ fontSize: 11 }}>{v}</code> },
+                  { title: "Input", dataIndex: "input", align: "right", render: (v: number) => `$${v.toFixed(2)}` },
+                  { title: "Cached input", dataIndex: "cached_input", align: "right", render: (v: number) => `$${v.toFixed(3)}` },
+                  { title: "Output", dataIndex: "output", align: "right", render: (v: number) => `$${v.toFixed(2)}` },
+                ]}
+              />
+              <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 6 }}>
+                Models not listed above contribute $0 to the cost total — switch the model field on a run and update the table to keep estimates accurate.
+              </div>
             </div>
           )}
 
