@@ -56,7 +56,7 @@ def _parse_csv_values(raw: Optional[str]) -> list[str]:
 def _apply_region_filter(base_query, region: str):
     """
     Region filter based on URL path segments.
-    - us: exclude /uk/ pages
+    - us: include /us/ and non-country-prefixed pages; exclude explicit non-US country prefixes
     - uk: include only /uk/ pages
     - all: no region filter
     """
@@ -65,8 +65,16 @@ def _apply_region_filter(base_query, region: str):
         return base_query
     if region_norm == "uk":
         return base_query.where(ContentPage.url.ilike("%/uk/%"))
-    # Default: US-focused report excludes UK URL paths.
-    return base_query.where(~ContentPage.url.ilike("%/uk/%"))
+    # Locale path prefix detector, e.g. /uk/, /ca/, /fr/ immediately after domain.
+    locale_prefix_pattern = r"https?://[^/]+/[a-z]{2}/"
+    has_locale_prefix = func.lower(ContentPage.url).op("REGEXP")(locale_prefix_pattern)
+    # Default US view: include /us/ paths and non-locale-prefixed URLs.
+    return base_query.where(
+        or_(
+            ContentPage.url.ilike("%/us/%"),
+            ~has_locale_prefix,
+        )
+    )
 
 
 def _latest_extract_sq():
