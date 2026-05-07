@@ -72,6 +72,10 @@ _CTA_BUILDER_TOKENS = {
     "journey-cta", "journey-wrapper",
     "compare-cta", "compare-plans-cta",
     "advisor-cta-banner", "advisor-journey",
+    # Forbes "Compare Buy ___" widgets (pre-existing-conditions, etc.)
+    "compare-buy-travel-insurance",
+    "compare-buy-",  # generic prefix catch-all for any compare-buy-X widget
+    "compare-btn",   # the actual <a class="compare-btn"> button element
 }
 
 # itemBrand values that mark Forbes "internal journey" CTAs (lead-gen funnels,
@@ -175,6 +179,13 @@ def _classify_parent_widget(el: Tag) -> str:
         cls = " ".join(node.get("class") or []).lower()
         if any(tok in cls for tok in _CAROUSEL_TOKENS):
             return "carousel_card"
+
+    # If the data-ecom-product is on an <a> element directly, it's a button,
+    # not a product card. Real product cards live inside <div> / <section>;
+    # only standalone CTA links carry the attribute on the anchor itself
+    # (e.g. <a class="compare-btn" data-ecom-product="...">).
+    if el.name == "a":
+        return "cta_builder"
 
     ancestors = [p for p in el.parents if isinstance(p, Tag)]
     # Include the element itself for cta_builder / sticky_header checks because
@@ -522,6 +533,19 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
             or ""
         )
 
+        # Article-section id — used by _promote_section_siblings to group
+        # contexts that share a comparison-table layout even when only some of
+        # them have monetised responsive-table renders.
+        article_section_id = ""
+        for anc in el.parents:
+            if not isinstance(anc, Tag):
+                continue
+            cls = " ".join(anc.get("class") or []).lower()
+            aid = (anc.get("id") or "").lower()
+            if "article-section" in cls and aid:
+                article_section_id = aid
+                break
+
         contexts.append(
             {
                 # Structured signals — LLM reads these directly
@@ -535,6 +559,7 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
                 "is_image_only": is_image_only,
                 "is_text_only": is_text_only,
                 "ancestor_context": _ancestor_context(el),
+                "_article_section_id": article_section_id,
                 # Pre-extracted from DOM — authoritative, model should use as-is
                 "link_signals": _extract_link_signals(el),
                 "superlative_hint": _extract_superlative(el),
@@ -545,6 +570,169 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
         )
 
     return contexts
+
+
+# itemId / itemName values that mark a node as a *generic* widget-level CTA
+# rather than a real product (e.g. the "Compare Plans" funnel that Forbes
+# replicates on every table row). Used to decide whether a <tr> already has a
+# product-specific data-ecom-product or only the shared CTA.
+_GENERIC_CTA_IDS = {"forbes", "advisor", "find the best credit cards"}
+
+
+def _is_product_specific_ecom_node(el: Tag) -> bool:
+    """True when a data-ecom-product node names a real product, not the
+    page-level generic Compare Plans / Find Plans CTA replicated per row."""
+    attr = el.get("data-ecom-product") or ""
+    try:
+        d = json.loads(attr)
+    except Exception:
+        return False
+    iid = (d.get("itemId") or "").strip().lower()
+    iname = (d.get("itemName") or "").strip().lower()
+    if iid in _GENERIC_CTA_IDS or iname in _GENERIC_CTA_IDS:
+        return False
+    if not iid and not iname:
+        return False
+    return True
+
+
+def _promote_section_siblings(contexts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Promote product_card contexts to a sibling table_widget classification.
+
+    Forbes sometimes renders a comparison table where every row uses an
+    identical `cc-wrapper` ancestor (so they all classify as product_card),
+    AND ALSO duplicates the monetised rows in responsive table containers
+    (which classify as table_widget_mob / table_widget_desk). Unmonetised
+    rows in the same visible table only have the cc-wrapper render and would
+    otherwise stay stuck in product_card.
+
+    Heuristic: if any context in an article-section is a table_widget_*, copy
+    every product_card in the same article-section into that table type —
+    skipping item_ids that already exist there to avoid duplicates.
+    """
+    by_section: dict[str, list[dict[str, Any]]] = {}
+    for c in contexts:
+        sec = c.get("_article_section_id") or ""
+        if not sec:
+            continue
+        by_section.setdefault(sec, []).append(c)
+
+    promoted: list[dict[str, Any]] = []
+    for sec, group in by_section.items():
+        # Find the dominant table widget type in this section, if any.
+        table_types = [c["widget_type_hint"] for c in group
+                       if c["widget_type_hint"].startswith("table_widget")]
+        if not table_types:
+            continue
+        target_type = max(set(table_types), key=table_types.count)
+
+        existing_ids_in_target = {
+            c.get("item_id") for c in group
+            if c["widget_type_hint"] == target_type
+        }
+        for c in group:
+            if c["widget_type_hint"] != "product_card":
+                continue
+            if c.get("item_id") and c["item_id"] in existing_ids_in_target:
+                continue
+            promoted_ctx = dict(c)
+            promoted_ctx["widget_type_hint"] = target_type
+            promoted_ctx["_promoted_from"] = "product_card"
+            promoted.append(promoted_ctx)
+    return promoted
+
+
+def _synthesize_missing_table_rows(html: str, contexts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Backfill table rows that lack their own product-specific data-ecom-product.
+
+    Forbes sometimes only tags monetised rows in a comparison table, leaving
+    unmonetised rows (e.g. an editorial pick that doesn't pay an affiliate)
+    in the same table without a product-level data-ecom-product node — only
+    the generic Compare Plans CTA. Visually those rows still appear in the
+    table; they just don't get extracted from the data-ecom-product anchor.
+
+    This pass walks every <table> that already contains at least one
+    product-specific data-ecom-product, then for every <tr> in that table that
+    lacks its own product-specific node we synthesize a context from the
+    visible row HTML (image link, name link, rating, title).
+    """
+    soup = BeautifulSoup(html, "lxml")
+    synthesized: list[dict[str, Any]] = []
+
+    for table in soup.find_all("table"):
+        product_nodes_in_table = [
+            ep for ep in table.select("[data-ecom-product]")
+            if _is_product_specific_ecom_node(ep)
+        ]
+        if not product_nodes_in_table:
+            # Not a product table at all — skip.
+            continue
+
+        # Set of <tr> elements that already carry at least one product-specific
+        # data-ecom-product anywhere in their subtree.
+        captured_trs = set()
+        for ep in product_nodes_in_table:
+            tr = ep.find_parent("tr")
+            if tr is not None:
+                captured_trs.add(id(tr))
+
+        for tr in table.find_all("tr"):
+            if id(tr) in captured_trs:
+                continue
+            # Skip header rows (no <td> direct children, or <th> only)
+            if not tr.find("td"):
+                continue
+            # Skip rows that don't look like a product row (need at least an
+            # image OR a product-name container — otherwise it's a header /
+            # footer / divider).
+            has_image = bool(tr.find("img"))
+            title_hint = _extract_title_text(tr)
+            if not has_image and not title_hint:
+                continue
+
+            # Inherit the widget classification from the first product node
+            # in this same table — e.g. if other rows are table_widget_desk,
+            # the synthesized one should be too.
+            widget_type = "table_widget"
+            for ep in product_nodes_in_table:
+                wt, _, _ = _classify_by_ancestor(ep)
+                if wt.startswith("table_widget"):
+                    widget_type = wt
+                    break
+
+            link_signals = _extract_link_signals(tr)
+            tr_html = str(tr)
+            if len(tr_html) > MAX_PRODUCT_HTML_CHARS:
+                tr_html = tr_html[:MAX_PRODUCT_HTML_CHARS] + "…[truncated]"
+
+            # Try to pull a numeric rating from any [class*=rating] descendant.
+            rating = ""
+            for rel in tr.select("[class*='rating']"):
+                m = re.search(r"\b\d+(?:\.\d+)?\b", rel.get_text(" ", strip=True))
+                if m and 0 < float(m.group(0)) <= 5.0:
+                    rating = m.group(0)
+                    break
+
+            item_id = title_hint or f"synthetic_{len(synthesized) + 1}"
+
+            synthesized.append({
+                "item_id": item_id,
+                "item_name": title_hint,
+                "item_brand": "",
+                "star_rating": rating,
+                "affiliation": "",
+                "widget_type_hint": widget_type,
+                "is_image_only": False,
+                "is_text_only": False,
+                "ancestor_context": _ancestor_context(tr),
+                "link_signals": link_signals,
+                "superlative_hint": _extract_superlative(tr),
+                "title_text_hint": title_hint,
+                "html_snippet": tr_html,
+                "_synthetic": True,  # debug flag — not part of the schema
+            })
+
+    return synthesized
 
 
 def _empty_link() -> dict[str, Any]:
