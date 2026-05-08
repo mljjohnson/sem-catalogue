@@ -146,7 +146,7 @@ def parse_airtable_from_file(content: bytes, filename: str) -> list[dict]:
     category_col = _find_col(df, CATEGORY_COLS)
 
     records = []
-    excluded_domains = ("usatoday.com", "cnn.com")
+    excluded_domains = ("cnn.com",)
     for _, row in df.iterrows():
         url = row.get(url_col)
         if pd.isna(url) or not str(url).strip():

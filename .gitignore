@@ -31,6 +31,19 @@ frontend/.env.*
 
 credentials/
 
+# Service account / secret files that have shown up at root before — never commit
+gcp.yaml
+gcp.yml
+gcp.json
+*-sa.json
+*service-account*.json
+sem-cat-sa.json
+sem-campaign-launcher-sa.json
+
+# Spreadsheet exports / data dumps in the repo root
+prodcat_*.xlsx
+*.xlsx
+
 # Local virtualenvs (if created outside backend/.venv)
 .venv/
 venv/

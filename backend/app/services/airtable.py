@@ -25,30 +25,45 @@ class AirtableService:
             "DE: Channel": "channel",                 # DE Channel
             "DE: Team": "team",                       # DE Team
             "DE: Brand: ": "brand",                   # DE Brand (note the trailing space)
+            "DE: Department": "department",           # DE Department (preferred name)
+            "Department": "department",                # Fallback if not prefixed
             "DE: Vertical": "vertical",               # DE Vertical
             "DE: Category": "primary_category",       # DE Category
             "Page Status": "page_status",             # Page Status (Active/Inactive)
         }
     
-    def fetch_all_records(self) -> List[Dict[str, Any]]:
+    def fetch_all_records(self, resolve_linked_names: bool = False) -> List[Dict[str, Any]]:
         """
         Fetch all records from the Airtable view.
-        
+
+        Args:
+            resolve_linked_names: when True, request cell_format="string" so that
+                linked-record fields (e.g. Department) come back as their human-readable
+                names rather than `rec...` IDs.
+
         Returns:
             List of records with mapped field names
         """
         try:
             # Avoid logging sensitive identifiers (base_id, table_id)
             logger.info("Fetching records from Airtable API")
-            
+
+            kwargs: Dict[str, Any] = {"view": self.view_id}
+            if resolve_linked_names:
+                kwargs.update({
+                    "cell_format": "string",
+                    "time_zone": "Etc/UTC",
+                    "user_locale": "en-us",
+                })
+
             # Fetch all records from the specific view
-            records = self.table.all(view=self.view_id)
+            records = self.table.all(**kwargs)
             
             logger.info(f"Retrieved {len(records)} records from Airtable")
             
             # Transform records to use our field names
             transformed_records = []
-            excluded_domains = ['usatoday.com', 'cnn.com']
+            excluded_domains = ['cnn.com']
             
             for record in records:
                 transformed = self._transform_record(record)
@@ -61,7 +76,7 @@ class AirtableService:
                     
                     transformed_records.append(transformed)
             
-            logger.info(f"Processed {len(transformed_records)} valid records with URLs (filtered out USA Today and CNN)")
+            logger.info(f"Processed {len(transformed_records)} valid records with URLs (filtered out CNN)")
             return transformed_records
             
         except Exception as e:
