@@ -6,7 +6,8 @@ from app.core.environment import env
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    env: Optional[str] = Field(default=None, validation_alias="ENV")
 
     # MySQL specific envs
     mysql_host: Optional[str] = Field(default=None, validation_alias="MYSQL_HOST")
@@ -25,8 +26,8 @@ class Settings(BaseSettings):
     )
     cors_allow_origins: list[str] | str = Field(
         default=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
+            "http://localhost:3009",
+            "http://127.0.0.1:3009",
             "https://staging.marketplaceinnovate.co"
         ],
         validation_alias="CORS_ALLOW_ORIGINS",
@@ -50,6 +51,9 @@ class Settings(BaseSettings):
 
     # Product Catalog API (GraphQL - product data, ratings, affiliate URLs)
     prod_cat_api_key: Optional[str] = Field(default=None, validation_alias="PROD_CAT")
+
+    # Optional: server-to-server admin actions (e.g. curl to staging) without browser OIDC
+    admin_api_token: Optional[str] = Field(default=None, validation_alias="ADMIN_API_TOKEN")
     
     # Google Cloud / BigQuery integration
     google_application_credentials: Optional[str] = Field(default=None, validation_alias="GOOGLE_APPLICATION_CREDENTIALS")

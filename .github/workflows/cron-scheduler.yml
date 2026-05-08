@@ -1,0 +1,116 @@
+name: Update ECS Scheduled Task Cron
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        type: choice
+        required: true
+        options:
+          - stage
+          - prod
+      time:
+        description: 'Daily run time in HH:MM (24h, UTC)'
+        type: string
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-west-2
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      expression: ${{ steps.cron.outputs.expression }}
+      current: ${{ steps.existing.outputs.current }}
+      rule_name: ${{ vars.RULE_NAME }}
+    steps:
+      - name: Validate and build cron expression
+        id: cron
+        run: |
+          TIME="${{ inputs.time }}"
+          if [[ ! "$TIME" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+            echo "::error::Invalid time '$TIME'. Expected HH:MM in 24h format (e.g. 09:30, 14:00, 23:45)."
+            exit 1
+          fi
+          HOUR=$((10#${TIME%:*}))
+          MIN=$((10#${TIME#*:}))
+          CRON="cron($MIN $HOUR * * ? *)"
+          echo "New expression: $CRON"
+          echo "expression=$CRON" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Fetch current schedule
+        id: existing
+        run: |
+          CURRENT=$(aws events describe-rule \
+            --name "${{ vars.RULE_NAME }}" \
+            --query 'ScheduleExpression' --output text)
+          echo "Current expression: $CURRENT"
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+
+  approve-prod:
+    needs: plan
+    if: ${{ inputs.environment == 'prod' }}
+    runs-on: ubuntu-latest
+    environment: prod-approval
+    steps:
+      - name: Approval checkpoint
+        run: |
+          echo "Rule:    ${{ needs.plan.outputs.rule_name }}"
+          echo "Current: ${{ needs.plan.outputs.current }}"
+          echo "New:     ${{ needs.plan.outputs.expression }}"
+
+  apply:
+    needs: [plan, approve-prod]
+    if: ${{ always() && needs.plan.result == 'success' && (inputs.environment != 'prod' || needs.approve-prod.result == 'success') }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Fetch existing rule metadata
+        id: meta
+        run: |
+          aws events describe-rule --name "${{ vars.RULE_NAME }}" > rule.json
+          echo "state=$(jq -r '.State' rule.json)" >> "$GITHUB_OUTPUT"
+          echo "description=$(jq -r '.Description // ""' rule.json)" >> "$GITHUB_OUTPUT"
+          echo "role_arn=$(jq -r '.RoleArn // ""' rule.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Update schedule expression
+        run: |
+          ARGS=(
+            --name "${{ vars.RULE_NAME }}"
+            --schedule-expression "${{ needs.plan.outputs.expression }}"
+            --state "${{ steps.meta.outputs.state }}"
+          )
+          [ -n "${{ steps.meta.outputs.description }}" ] && ARGS+=(--description "${{ steps.meta.outputs.description }}")
+          [ -n "${{ steps.meta.outputs.role_arn }}" ] && ARGS+=(--role-arn "${{ steps.meta.outputs.role_arn }}")
+          aws events put-rule "${ARGS[@]}"
+
+      - name: Verify ECS target still intact
+        run: |
+          aws events list-targets-by-rule \
+            --rule "${{ vars.RULE_NAME }}" \
+            --query 'Targets[].{Id:Id,Arn:Arn,TaskDef:EcsParameters.TaskDefinitionArn}'
+
+      - name: Confirm new schedule
+        run: |
+          aws events describe-rule \
+            --name "${{ vars.RULE_NAME }}" \
+            --query '{Name:Name,Schedule:ScheduleExpression,State:State}'

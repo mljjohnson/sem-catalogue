@@ -226,7 +226,7 @@ export default function HomePage() {
       dataIndex: "url",
       key: "url",
       sorter: true,
-      width: 320,
+      width: 460,
       render: (v: string, r: PageItem) => {
         let display = v;
         try {
@@ -255,9 +255,22 @@ export default function HomePage() {
                 />
               </div>
             )}
-            <Typography.Paragraph ellipsis={{ rows: 1 }} style={{ marginBottom: 0, flex: 1 }} title={v}>
-              <a href={v} target="_blank" rel="noreferrer">{display}</a>
-            </Typography.Paragraph>
+            <div style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+              <a
+                href={v}
+                target="_blank"
+                rel="noreferrer"
+                title={v}
+                style={{
+                  whiteSpace: "normal",
+                  wordBreak: "break-all",
+                  display: "block",
+                  lineHeight: 1.35,
+                }}
+              >
+                {display}
+              </a>
+            </div>
             {r.airtable_id && (
               <Tooltip title="In Airtable">
                 <div style={{

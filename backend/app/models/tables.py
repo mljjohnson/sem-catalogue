@@ -116,9 +116,12 @@ class ContentPage(Base):
     first_seen = Column(Date, nullable=False, default=date.today)
     last_seen = Column(Date, nullable=False, default=date.today)
     sessions = Column(Integer)
+    # On-page editorial stamp (DOM / Audited & Verified), not article:modified_time alone
+    audited_verified_at = Column(DateTime, nullable=True)
     catalogued = Column(Integer, nullable=False, default=0)  # 0=pending, 1=done, 2=error
     fpo_count = Column(Integer, nullable=False, default=0)
     product_card_count = Column(Integer, nullable=False, default=0)
+    carousel_card_count = Column(Integer, nullable=False, default=0)
     has_promotions = Column(Boolean, nullable=False, default=False)
     # Airtable sync fields
     airtable_id = Column(String(255), nullable=True)
@@ -156,13 +159,18 @@ class ContentListing(Base):
     extract_id = Column(Integer, nullable=False, index=True)  # FK to content_page_extracts.id
 
     # Card classification
-    # Values: fpo | product_card | llm_template_card | credit_card_fpo
+    # Values: fpo | product_card | credit_card_fpo (legacy rows may have carousel_card | table_widget | cta_builder)
     card_type = Column(String(64), nullable=False)
-    # 0 = FPO, 1–N = non-monetised product cards (derived from DOM order)
+    # main = hero + main ranked list; carousel = inside a swiper/carousel rail (includes FPO-in-carousel)
+    listing_section = Column(String(16), nullable=False, default="main")
+    # 1-based rail index when listing_section=carousel; NULL when main
+    carousel_rail_index = Column(Integer, nullable=True)
+    # Position within section: main FPO=0, main products 1..N; each carousel rail restarts at 1..M
     position = Column(Integer, nullable=True)
     is_monetised = Column(Boolean, nullable=False, default=False)
 
     # Product identity
+    network = Column(String(128), nullable=True, index=True)   # e.g. Rakuten, Impact, CJ, Fintel, Tune, Short.io
     brand_name = Column(String(255), nullable=True, index=True)
     product_name = Column(String(512), nullable=True)
     superlative = Column(String(512), nullable=True)   # e.g. "BEST 9-MONTH, 18-MONTH AND 5-YEAR CDS"
@@ -177,16 +185,20 @@ class ContentListing(Base):
     image_link_url = Column(Text, nullable=True)
     image_link_type = Column(String(16), nullable=True)      # internal | external | none
     image_link_nofollow = Column(Boolean, nullable=True)
+    # True when rel does not contain nofollow (same anchor as image_link_nofollow); false when none link
+    image_link_follow = Column(Boolean, nullable=True)
 
     # CTA button link
     button_link_url = Column(Text, nullable=True)
     button_link_type = Column(String(16), nullable=True)     # internal | external | none
     button_link_nofollow = Column(Boolean, nullable=True)
+    button_link_follow = Column(Boolean, nullable=True)
 
-    # Product name link (LLM template cards only)
+    # Product name link when present
     name_link_url = Column(Text, nullable=True)
     name_link_type = Column(String(16), nullable=True)       # internal | external | none
     name_link_nofollow = Column(Boolean, nullable=True)
+    name_link_follow = Column(Boolean, nullable=True)
 
     # Promotions / LTO
     has_promotion = Column(Boolean, nullable=False, default=False)
@@ -194,3 +206,36 @@ class ContentListing(Base):
     promotion_text = Column(Text, nullable=True)
 
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class ContentBetaRun(Base):
+    """One row per beta extraction pipeline run."""
+
+    __tablename__ = "content_beta_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    url = Column(Text, nullable=False)
+    run_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    model_name = Column(String(128), nullable=True)
+    contexts_sent = Column(Integer, nullable=False, default=0)
+    cards_returned = Column(Integer, nullable=False, default=0)
+    cards = Column(JSON, nullable=False, default=list)
+    debug = Column(JSON, nullable=False, default=dict)
+
+
+class AdminUser(Base):
+    """Email-based admin access for protected SEM admin routes and UI nav."""
+
+    __tablename__ = "admin_users"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    name = Column(String(255), nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(
+        DateTime,
+        nullable=False,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )

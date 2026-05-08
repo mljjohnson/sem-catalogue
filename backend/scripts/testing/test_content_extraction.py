@@ -43,7 +43,7 @@ CARD_TYPE_LABELS = {
     "fpo":               "FPO (Featured Partner Offer)",
     "credit_card_fpo":   "Credit Card FPO",
     "product_card":      "Product Card",
-    "llm_template_card": "LLM Template Card",
+    "carousel_card":     "Carousel Card",
 }
 
 LINK_TYPE_ICONS = {"internal": "🔵", "external": "🔗", "none": "—"}

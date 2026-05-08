@@ -9,6 +9,7 @@ Shows what the LLM extracts from HTML and screenshots, exactly as daily tasks do
 Usage:
     python scripts/test_daily_tasks_manual.py "https://url1.com" "https://url2.com"
     python scripts/test_daily_tasks_manual.py --urls "url1,url2,url3"
+    python scripts/test_daily_tasks_manual.py --json-file "scripts/daily_tasks/data/content_urls_test.json"
 """
 
 import sys
@@ -411,8 +412,13 @@ def save_html_for_inspection(html: str, url: str, output_dir: Path):
     return filepath
 
 
-async def process_url_detailed(url: str, url_num: int, output_dir: Path = None) -> Dict[str, Any]:
-    """Process a URL using the exact same process_url function as daily tasks - LLM extraction only."""
+async def process_url_detailed(
+    url: str,
+    url_num: int,
+    output_dir: Path = None,
+    write_sem: bool = False,
+) -> Dict[str, Any]:
+    """Process a URL for debugging extraction; SEM writes are opt-in via write_sem."""
     print_section(f"PROCESSING URL {url_num}: {url}", "=")
     
     result = {
@@ -479,87 +485,104 @@ async def process_url_detailed(url: str, url_num: int, output_dir: Path = None) 
             print(f"     ❌ LLM Extraction failed after {t_ai_end - t_ai_start:.2f}s: {e}")
             raise
         
-        # Step 3: Reconcile (same as daily tasks)
-        print(f"\n  🔄 STEP 3: Reconcile and Save to Database...")
+        # Step 3: Reconcile
+        print(f"\n  🔄 STEP 3: Reconcile...")
         from app.ai.reconcile import reconcile_one
         
         merged = reconcile_one(llm_data if isinstance(llm_data, dict) else {})
         print(f"     Merged: {len(merged.get('brand_list', []))} brands, {len(merged.get('product_list', []))} products")
         
-        # Step 4: Save to Database (same as daily tasks)
-        # This is the EXACT same function used in daily tasks
-        process_result = await process_url(url, skip_if_exists=False)
-        
-        result['success'] = True
-        result['page_id'] = process_result.get('page_id')
-        result['has_promotions'] = process_result.get('has_promotions', False)
-        result['brands'] = process_result.get('brands', [])
-        result['products'] = process_result.get('products', [])
-        
-        print(f"\n  ✅ Processing Successful")
-        print(f"     Page ID: {result['page_id']}")
-        print(f"     Has Promotions: {result['has_promotions']}")
-        print(f"     Brands: {len(result['brands'])}")
-        print(f"     Products: {len(result['products'])}")
-        
-        # Get extracted data from database (this is what LLM extracted)
-        if result['page_id']:
-            with get_session() as session:
-                latest_extract = session.execute(
-                    select(PageAIExtract)
-                    .where(PageAIExtract.page_id == result['page_id'])
-                    .order_by(PageAIExtract.id.desc())
-                    .limit(1)
-                ).scalars().first()
-                
-                if latest_extract:
-                    extract_data = latest_extract.data
-                    if isinstance(extract_data, str):
-                        extract_data = json.loads(extract_data)
-                    result['extracted_data'] = extract_data
-                    result['database_extract'] = extract_data
-                    
-                    listings = extract_data.get("listings", [])
-                    other_promos = extract_data.get("other_promotions", [])
-                    
-                    print(f"\n  📋 LLM EXTRACTED DATA:")
-                    print(f"     Listings: {len(listings)}")
-                    print(f"     Other Promotions: {len(other_promos)}")
-                    
-                    # Analyze affiliate links from LLM extraction
-                    affiliate_analysis = analyze_affiliate_links(listings, other_promos)
-                    result['affiliate_analysis'] = affiliate_analysis
-                    
-                    print(f"\n  🔗 AFFILIATE LINKS (EXTRACTED BY LLM):")
-                    print(f"     Total Links: {affiliate_analysis['total_links']}")
-                    print(f"     Full URLs: {affiliate_analysis['full_url_count']}")
-                    print(f"     With Placeholders: {affiliate_analysis['placeholder_count']}")
-                    
-                    if affiliate_analysis['links_with_issues']:
-                        print(f"\n     ⚠️  LINKS WITH PLACEHOLDERS (from LLM extraction):")
-                        for idx, issue in enumerate(affiliate_analysis['links_with_issues'][:5], 1):
-                            if issue['type'] == 'listing':
-                                print(f"     [{idx}] {issue['brand']} | {issue['product']}")
-                            else:
-                                print(f"     [{idx}] {issue['description']}")
-                            print(f"         Link: {issue['link'][:100]}{'...' if len(issue['link']) > 100 else ''}")
-                            print(f"         Placeholders: {', '.join(issue['placeholders'])}")
-                    
-                    # Show ALL listings with their affiliate links
-                    print(f"\n  📋 ALL LISTINGS (LLM EXTRACTION):")
-                    for idx, listing in enumerate(listings, 1):
-                        brand = listing.get("brand_name", "N/A")
-                        product = listing.get("product_name", "N/A")
-                        affiliate = listing.get("affiliate_link", "")
-                        description = listing.get("description", "")
-                        position = listing.get("position", "")
-                        has_ph = any(p in affiliate for p in PLACEHOLDERS) if affiliate else False
-                        status = "⚠️  PLACEHOLDER" if has_ph else "✓ Full URL" if affiliate else "❌ No Link"
-                        print(f"     [{idx}] P{position} | {brand} | {product} - {status}")
-                        if affiliate:
-                            print(f"         Link: {affiliate[:120]}{'...' if len(affiliate) > 120 else ''}")
-                        if description:
-                            print(f"         Description: {description[:80]}{'...' if len(description) > 80 else ''}")
+        if write_sem:
+            # Step 4: Save to SEM database (same as daily tasks)
+            print(f"\n  💾 STEP 4: Save to SEM Database...")
+            process_result = await process_url(url, skip_if_exists=False)
+
+            result['success'] = True
+            result['page_id'] = process_result.get('page_id')
+            result['has_promotions'] = process_result.get('has_promotions', False)
+            result['brands'] = process_result.get('brands', [])
+            result['products'] = process_result.get('products', [])
+
+            print(f"\n  ✅ Processing Successful")
+            print(f"     Page ID: {result['page_id']}")
+            print(f"     Has Promotions: {result['has_promotions']}")
+            print(f"     Brands: {len(result['brands'])}")
+            print(f"     Products: {len(result['products'])}")
+
+            # Get extracted data from database (this is what LLM extracted)
+            if result['page_id']:
+                with get_session() as session:
+                    latest_extract = session.execute(
+                        select(PageAIExtract)
+                        .where(PageAIExtract.page_id == result['page_id'])
+                        .order_by(PageAIExtract.id.desc())
+                        .limit(1)
+                    ).scalars().first()
+
+                    if latest_extract:
+                        extract_data = latest_extract.data
+                        if isinstance(extract_data, str):
+                            extract_data = json.loads(extract_data)
+                        result['extracted_data'] = extract_data
+                        result['database_extract'] = extract_data
+        else:
+            # Default safe mode: do not write anything to SEM tables.
+            result['success'] = True
+            result['page_id'] = None
+            result['has_promotions'] = bool(merged.get('has_promotions'))
+            result['brands'] = merged.get('brand_list', [])
+            result['products'] = merged.get('product_list', [])
+            result['extracted_data'] = llm_data if isinstance(llm_data, dict) else {}
+            print(f"\n  ✅ Extraction Successful (NO DB WRITE)")
+            print(f"     Has Promotions: {result['has_promotions']}")
+            print(f"     Brands: {len(result['brands'])}")
+            print(f"     Products: {len(result['products'])}")
+            print(f"     Mode: Safe test mode (use --write-sem to persist)")
+
+        # Show extracted content from whichever source we have available
+        extract_data = result.get('extracted_data') or {}
+        if isinstance(extract_data, dict):
+            listings = extract_data.get("listings", [])
+            other_promos = extract_data.get("other_promotions", [])
+
+            print(f"\n  📋 LLM EXTRACTED DATA:")
+            print(f"     Listings: {len(listings)}")
+            print(f"     Other Promotions: {len(other_promos)}")
+
+            # Analyze affiliate links from extraction
+            affiliate_analysis = analyze_affiliate_links(listings, other_promos)
+            result['affiliate_analysis'] = affiliate_analysis
+
+            print(f"\n  🔗 AFFILIATE LINKS (EXTRACTED BY LLM):")
+            print(f"     Total Links: {affiliate_analysis['total_links']}")
+            print(f"     Full URLs: {affiliate_analysis['full_url_count']}")
+            print(f"     With Placeholders: {affiliate_analysis['placeholder_count']}")
+
+            if affiliate_analysis['links_with_issues']:
+                print(f"\n     ⚠️  LINKS WITH PLACEHOLDERS (from LLM extraction):")
+                for idx, issue in enumerate(affiliate_analysis['links_with_issues'][:5], 1):
+                    if issue['type'] == 'listing':
+                        print(f"     [{idx}] {issue['brand']} | {issue['product']}")
+                    else:
+                        print(f"     [{idx}] {issue['description']}")
+                    print(f"         Link: {issue['link'][:100]}{'...' if len(issue['link']) > 100 else ''}")
+                    print(f"         Placeholders: {', '.join(issue['placeholders'])}")
+
+            # Show ALL listings with their affiliate links
+            print(f"\n  📋 ALL LISTINGS (LLM EXTRACTION):")
+            for idx, listing in enumerate(listings, 1):
+                brand = listing.get("brand_name", "N/A")
+                product = listing.get("product_name", "N/A")
+                affiliate = listing.get("affiliate_link", "")
+                description = listing.get("description", "")
+                position = listing.get("position", "")
+                has_ph = any(p in affiliate for p in PLACEHOLDERS) if affiliate else False
+                status = "⚠️  PLACEHOLDER" if has_ph else "✓ Full URL" if affiliate else "❌ No Link"
+                print(f"     [{idx}] P{position} | {brand} | {product} - {status}")
+                if affiliate:
+                    print(f"         Link: {affiliate[:120]}{'...' if len(affiliate) > 120 else ''}")
+                if description:
+                    print(f"         Description: {description[:80]}{'...' if len(description) > 80 else ''}")
         
     except Exception as e:
         result['error'] = str(e)
@@ -569,8 +592,8 @@ async def process_url_detailed(url: str, url_num: int, output_dir: Path = None) 
         import traceback
         traceback.print_exc()
     
-    # Even if processing failed, check database for existing data
-    if not result.get('extracted_data'):
+    # Even if processing failed, check SEM database for existing data (write mode only)
+    if write_sem and not result.get('extracted_data'):
         normalized = normalize_url(url)
         with get_session() as session:
             # Find page record
@@ -647,6 +670,25 @@ async def process_url_detailed(url: str, url_num: int, output_dir: Path = None) 
     return result
 
 
+def _load_urls_from_json_file(path: str) -> List[str]:
+    """Load URLs from JSON payload like {\"urls\": [...]} or raw URL list."""
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+
+    if isinstance(payload, dict):
+        raw_urls = payload.get("urls", [])
+    elif isinstance(payload, list):
+        raw_urls = payload
+    else:
+        raise ValueError(f"Unsupported JSON format in {path}. Use {{\"urls\":[...]}} or [...].")
+
+    urls: List[str] = []
+    for u in raw_urls:
+        if isinstance(u, str) and u.strip():
+            urls.append(u.strip())
+    return urls
+
+
 async def main():
     """Main entry point."""
     import argparse
@@ -661,6 +703,9 @@ Examples:
   
   # Process URLs from comma-separated list
   python scripts/test_daily_tasks_manual.py --urls "url1,url2,url3"
+
+  # Process URLs from JSON file
+  python scripts/test_daily_tasks_manual.py --json-file "scripts/daily_tasks/data/content_urls_test.json"
         """
     )
     
@@ -675,11 +720,27 @@ Examples:
         type=str,
         help="Comma-separated list of URLs"
     )
+    parser.add_argument(
+        "--json-file",
+        type=str,
+        help="Path to JSON with URLs (supports {'urls': [...]} or [...])",
+    )
+    parser.add_argument(
+        "--write-sem",
+        action="store_true",
+        help="Persist results to SEM tables (pages_sem_inventory/page_ai_extracts). Default is NO DB WRITE."
+    )
     
     args = parser.parse_args()
     
     # Collect URLs
     urls = []
+    if args.json_file:
+        try:
+            urls.extend(_load_urls_from_json_file(args.json_file))
+        except Exception as e:
+            print(f"\n❌ Error loading JSON file: {e}")
+            sys.exit(1)
     if args.urls:
         urls.extend([u.strip() for u in args.urls.split(",") if u.strip()])
     if args.urls_positional:
@@ -703,11 +764,12 @@ Examples:
     output_dir.mkdir(parents=True, exist_ok=True)
     
     print_section("DAILY TASKS PROCESS - LLM EXTRACTION TEST", "=")
-    print(f"\n  This script runs the EXACT same LLM extraction process as daily tasks (TASK 5)")
+    print(f"\n  This script runs the same LLM extraction logic as daily tasks (TASK 5)")
     print(f"  Uses OpenAI to extract data from HTML and screenshots (NOT regex)")
     print(f"  Shows what the LLM extracts: listings, brands, products, affiliate links")
     print(f"  Compares differences between URLs side-by-side")
     print(f"  Saves HTML files for manual inspection (optional)")
+    print(f"  SEM DB Write Mode: {'ON (--write-sem)' if args.write_sem else 'OFF (safe default)'}")
     print(f"\n  URLs to process ({len(unique_urls)}):")
     for idx, url in enumerate(unique_urls, 1):
         print(f"    {idx}. {url}")
@@ -718,7 +780,7 @@ Examples:
     
     # Process each URL
     for idx, url in enumerate(unique_urls, 1):
-        result = await process_url_detailed(url, idx, output_dir)
+        result = await process_url_detailed(url, idx, output_dir, write_sem=args.write_sem)
         results.append(result)
     
     # Compare LLM extraction results if we have 2 URLs

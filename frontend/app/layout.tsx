@@ -4,6 +4,7 @@ import "./globals.css";
 import "../src/header.css";
 import StagingBanner from "../src/components/StagingBanner";
 import SlackHelpButton from "../src/components/SlackHelpButton";
+import HeaderNav from "../src/components/HeaderNav";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -34,10 +35,13 @@ export default function RootLayout({
         <div style={{ minHeight: "100vh", background: "#ffffff" }}>
           <div style={{ padding: 0, background: "#ffffff" }}>
             <div className="header">
-              <div className="header-background"></div>
-              <div className="header-content">
-                <img alt="Marketplace Innovate Logo" loading="lazy" width="32" height="32" decoding="async" className="header-logo" style={{ color: "transparent" }} src="/catalogue/mi-logo.svg" />
-                <div className="header-title"><span>Marketplace</span><span>Innovate</span></div>
+              <div className="header-background" />
+              <div className="header-bar">
+                <div className="header-content">
+                  <img alt="Marketplace Innovate Logo" loading="lazy" width="32" height="32" decoding="async" className="header-logo" style={{ color: "transparent" }} src="/catalogue/mi-logo.svg" />
+                  <div className="header-title"><span>Marketplace</span><span>Innovate</span></div>
+                </div>
+                <HeaderNav />
               </div>
             </div>
           </div>

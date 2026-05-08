@@ -10,8 +10,10 @@ import {
   CopyOutlined, ExportOutlined, SearchOutlined, LinkOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
+import Link from "next/link";
 import { useQuery, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fetchContentPages, buildContentExportCsvUrl } from "../../src/lib/api_content";
+import { fetchContentPages, fetchContentFacets, buildContentExportCsvUrl } from "../../src/lib/api_content";
+import { formatListingPositionText, isCarouselSection } from "../../src/lib/content_listing";
 import type { ContentPage, ListingSummary, ContentFilters } from "../../src/types_content";
 
 const { Text, Paragraph } = Typography;
@@ -20,20 +22,6 @@ const { Text, Paragraph } = Typography;
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 5 * 60 * 1000 } },
 });
-
-// ── Card type label map ───────────────────────────────────────────────────────
-
-const CARD_TYPE_LABELS: Record<string, { label: string; color: string }> = {
-  fpo:               { label: "FPO",          color: "purple" },
-  credit_card_fpo:   { label: "CC FPO",       color: "magenta" },
-  product_card:      { label: "Product Card", color: "blue" },
-  llm_template_card: { label: "LLM Template", color: "cyan" },
-};
-
-function CardTypeTag({ type }: { type: string }) {
-  const cfg = CARD_TYPE_LABELS[type] ?? { label: type, color: "default" };
-  return <Tag color={cfg.color} style={{ fontSize: 11 }}>{cfg.label}</Tag>;
-}
 
 // ── Promo tags ────────────────────────────────────────────────────────────────
 
@@ -47,18 +35,31 @@ function PromoTag({ isLto, text }: { isLto: boolean; text?: string | null }) {
 
 // ── Affiliate link cell ───────────────────────────────────────────────────────
 
-function AffiliateLink({ url }: { url: string | null | undefined; nofollow?: boolean | null }) {
+function AffiliateLink({
+  url,
+  label,
+}: {
+  url: string | null | undefined;
+  /** Short label in the cell; full URL shown in tooltip on hover */
+  label: string;
+}) {
   if (!url) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
   return (
-    <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#1677ff", wordBreak: "break-all" }}>
-      <LinkOutlined style={{ marginRight: 4 }} />{url}
-    </a>
+    <Tooltip title={<span style={{ wordBreak: "break-all", display: "block", maxWidth: 480 }}>{url}</span>}>
+      <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 11, color: "#1677ff", whiteSpace: "nowrap" }}>
+        <LinkOutlined style={{ marginRight: 4 }} />
+        {label}
+      </a>
+    </Tooltip>
   );
 }
 
 // ── Listings table (used inside modal) ───────────────────────────────────────
 
 function NofollowBadge({ nofollow, type }: { nofollow: boolean | null; type: string | null }) {
+  if (type === "internal" && nofollow) {
+    return <Tag style={{ fontSize: 10, marginLeft: 3, background: "#fff1f0", borderColor: "#ff4d4f", color: "#a8071a" }}>⚠ internal has nofollow</Tag>;
+  }
   if (type !== "external") return null;
   if (!nofollow) return <Tag style={{ fontSize: 10, marginLeft: 3, background: "#fff1f0", borderColor: "#ffa39e", color: "#cf1322" }}>⚠ no nofollow</Tag>;
   return null;
@@ -73,11 +74,22 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     {
       title: "Pos",
       dataIndex: "position",
-      width: 55,
-      render: (v: number | null, r: ListingSummary) =>
-        r.card_type === "fpo" || r.card_type === "credit_card_fpo"
-          ? <span style={{ fontSize: 11, fontWeight: 600, color: "#722ed1" }}>FPO</span>
-          : v != null ? <span style={{ fontSize: 12 }}>P{v}</span> : "—",
+      width: 120,
+      render: (_: number | null, r: ListingSummary) => {
+        const text = formatListingPositionText(r);
+        const fpoInCarousel =
+          isCarouselSection(r) && (r.card_type === "fpo" || r.card_type === "credit_card_fpo");
+        return (
+          <span style={{ fontSize: 11 }}>
+            <span style={{ fontWeight: r.card_type === "fpo" || r.card_type === "credit_card_fpo" ? 600 : 400, color: fpoInCarousel ? "#722ed1" : undefined }}>
+              {text}
+            </span>
+            {fpoInCarousel ? (
+              <Tag color="purple" style={{ marginLeft: 6, fontSize: 10, lineHeight: "16px" }}>Carousel FPO</Tag>
+            ) : null}
+          </span>
+        );
+      },
     },
     {
       title: "Brand",
@@ -88,17 +100,21 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     {
       title: "Product",
       dataIndex: "product_name",
-      width: 200,
-      render: (v: string | null, r: ListingSummary) => (
-        <div>
-          <div style={{ fontSize: 12, color: "#1677ff", fontWeight: 500 }}>{v || "—"}</div>
-          {r.item_id && (
-            <Tag style={{ marginTop: 3, fontSize: 10, fontFamily: "monospace", background: "#f5f5f5", borderColor: "#d9d9d9", color: "#595959" }}>
-              {r.item_id}
-            </Tag>
-          )}
-        </div>
+      width: 180,
+      render: (v: string | null) => (
+        <span style={{ fontSize: 12, color: "#1677ff", fontWeight: 500 }}>{v || "—"}</span>
       ),
+    },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      width: 130,
+      render: (v: string | null) =>
+        v ? (
+          <Text copyable style={{ fontSize: 11, fontFamily: "monospace" }}>{v}</Text>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
     },
     {
       title: "Superlative",
@@ -127,20 +143,20 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
     },
     {
       title: "Image Link",
-      width: 280,
+      width: 200,
       render: (_: unknown, r: ListingSummary) => (
         <div>
-          <AffiliateLink url={r.image_link_url} nofollow={r.image_link_type === "external" ? r.image_link_nofollow : null} />
+          <AffiliateLink url={r.image_link_url} label="Open image link" />
           <NofollowBadge nofollow={r.image_link_nofollow} type={r.image_link_type} />
         </div>
       ),
     },
     {
       title: "Button Link",
-      width: 280,
+      width: 200,
       render: (_: unknown, r: ListingSummary) => (
         <div>
-          <AffiliateLink url={r.button_link_url} nofollow={r.button_link_type === "external" ? r.button_link_nofollow : null} />
+          <AffiliateLink url={r.button_link_url} label="Open button link" />
           <NofollowBadge nofollow={r.button_link_nofollow} type={r.button_link_type} />
         </div>
       ),
@@ -167,18 +183,155 @@ function ListingsTable({ listings }: { listings: ListingSummary[] }) {
   );
 }
 
+const ACTIVE_WIDGET_TYPES = new Set<string>(["product_card", "cta_builder", "fpo", "credit_card_fpo"]);
+
+const WIDGET_SECTION_CONFIG: { key: ListingSummary["card_type"]; title: string }[] = [
+  { key: "product_card", title: "Product" },
+  { key: "cta_builder", title: "CTA Builder" },
+  { key: "fpo", title: "FPO" },
+  { key: "credit_card_fpo", title: "Credit Card FPO" },
+];
+
+function SplitListingsByWidget({ listings }: { listings: ListingSummary[] }) {
+  if (!listings.length) {
+    return <Text type="secondary" style={{ padding: "8px 0", display: "block" }}>No listings extracted.</Text>;
+  }
+
+  const sorted = [...listings].sort((a, b) => {
+    const ra = a.carousel_rail_index ?? 1;
+    const rb = b.carousel_rail_index ?? 1;
+    if (ra !== rb) return ra - rb;
+    return (a.position ?? 0) - (b.position ?? 0);
+  });
+
+  const nonEmptySections = WIDGET_SECTION_CONFIG.map((section) => ({
+    section,
+    listings: sorted.filter((listing) => listing.card_type === section.key),
+  })).filter((s) => s.listings.length > 0);
+
+  const legacy = sorted.filter((l) => l.card_type == null || !ACTIVE_WIDGET_TYPES.has(l.card_type));
+
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      {nonEmptySections.map(({ section, listings: sectionListings }) => {
+        return (
+          <Card
+            key={section.key}
+            size="small"
+            type="inner"
+            title={`${section.title} (${sectionListings.length})`}
+          >
+            <ListingsTable listings={sectionListings} />
+          </Card>
+        );
+      })}
+      {legacy.length > 0 ? (
+        <Card size="small" type="inner" title={`Other / legacy (${legacy.length})`}>
+          <ListingsTable listings={legacy} />
+        </Card>
+      ) : null}
+    </Space>
+  );
+}
+
+/** Modal table: promo / LTO rows only — position, product, type, full promo copy */
+function PromoListingsTable({ listings }: { listings: ListingSummary[] }) {
+  if (!listings.length) {
+    return (
+      <Text type="secondary" style={{ padding: "8px 0", display: "block" }}>
+        No card-level promotions in the latest extract. The page may still have site-wide or editorial promos
+        (see “Other promotions” on the detail page).
+      </Text>
+    );
+  }
+
+  const cols: ColumnsType<ListingSummary> = [
+    {
+      title: "Pos",
+      width: 120,
+      render: (_: unknown, r: ListingSummary) => (
+        <span style={{ fontSize: 11 }}>{formatListingPositionText(r)}</span>
+      ),
+    },
+    {
+      title: "Brand",
+      dataIndex: "brand_name",
+      width: 130,
+      render: (v: string | null) => <span style={{ fontWeight: 500, fontSize: 12 }}>{v || "—"}</span>,
+    },
+    {
+      title: "Product",
+      dataIndex: "product_name",
+      width: 160,
+      render: (v: string | null) => <span style={{ fontSize: 12 }}>{v || "—"}</span>,
+    },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      width: 120,
+      render: (v: string | null) =>
+        v ? (
+          <Text copyable style={{ fontSize: 11, fontFamily: "monospace" }}>{v}</Text>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
+    },
+    {
+      title: "Type",
+      width: 88,
+      align: "center" as const,
+      render: (_: unknown, r: ListingSummary) =>
+        r.is_lto ? <Tag style={LTO_STYLE}>LTO</Tag> : <Tag style={PROMO_STYLE}>Promo</Tag>,
+    },
+    {
+      title: "Promotion text",
+      dataIndex: "promotion_text",
+      ellipsis: true,
+      render: (v: string | null) =>
+        v ? (
+          <span style={{ fontSize: 12, whiteSpace: "normal" }}>{v}</span>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
+    },
+  ];
+
+  return (
+    <Table
+      dataSource={listings}
+      columns={cols}
+      rowKey="id"
+      size="small"
+      pagination={false}
+      scroll={{ x: "max-content" }}
+    />
+  );
+}
+
 // ── Main dashboard ─────────────────────────────────────────────────────────────
 
-type ListModal = { open: boolean; title: string; items?: string[]; listings?: ListingSummary[] };
+type ListModal = {
+  open: boolean;
+  title: string;
+  items?: string[];
+  listings?: ListingSummary[];
+  /** 'promo' = compact promo/LTO table; default = full listings table */
+  variant?: "listings" | "promo";
+};
 
 function ContentDashboard() {
-  const [filters, setFilters] = React.useState<ContentFilters>({ limit: 50, offset: 0 });
+  const [filters, setFilters] = React.useState<ContentFilters>({ limit: 50, offset: 0, region: "us" });
   const [listModal, setListModal] = React.useState<ListModal>({ open: false, title: "" });
 
   const { data, isFetching } = useQuery({
     queryKey: ["content-pages", filters],
     queryFn: () => fetchContentPages(filters),
     placeholderData: (prev) => prev,
+  });
+  const { data: facetsData } = useQuery({
+    queryKey: ["content-facets"],
+    queryFn: fetchContentFacets,
+    staleTime: 5 * 60 * 1000,
   });
 
   const setFilter = (key: keyof ContentFilters, value: ContentFilters[keyof ContentFilters]) => {
@@ -187,16 +340,31 @@ function ContentDashboard() {
 
   const pages: ContentPage[] = data?.pages ?? [];
   const total = data?.total ?? 0;
+  const brandOptions = (facetsData?.brands ?? []).map((b) => ({ label: b, value: b }));
+  const categoryOptions = (facetsData?.primary_categories ?? []).map((c) => ({ label: c, value: c }));
+  const verticalOptions = (facetsData?.verticals ?? []).map((v) => ({ label: v, value: v }));
 
   const openModal = (modal: Omit<ListModal, "open">) =>
     setListModal({ open: true, ...modal });
-  const closeModal = () => setListModal({ open: false, title: "" });
+  const closeModal = () => setListModal({ open: false, title: "", variant: undefined });
+
+  const getFpoListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo");
+
+  const getProductListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => Boolean(l.product_name));
+  
+  const getPromoListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.has_promotion && !l.is_lto);
+  
+  const getLtoListings = (page: ContentPage): ListingSummary[] =>
+    page.listings.filter((l) => l.is_lto);
 
   const columns: ColumnsType<ContentPage> = [
     {
       title: "URL",
       dataIndex: "url",
-      width: 320,
+      width: 460,
       render: (v: string, r: ContentPage) => {
         let display = v;
         try {
@@ -205,13 +373,22 @@ function ContentDashboard() {
         } catch {}
         return (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Paragraph
-              ellipsis={{ rows: 1 }}
-              style={{ marginBottom: 0, flex: 1 }}
-              title={v}
-            >
-              <a href={v} target="_blank" rel="noreferrer">{display}</a>
-            </Paragraph>
+            <div style={{ marginBottom: 0, flex: 1, minWidth: 0 }}>
+              <a
+                href={v}
+                target="_blank"
+                rel="noreferrer"
+                title={v}
+                style={{
+                  whiteSpace: "normal",
+                  wordBreak: "break-all",
+                  display: "block",
+                  lineHeight: 1.35,
+                }}
+              >
+                {display}
+              </a>
+            </div>
             {r.airtable_id && (
               <Tooltip title="In Airtable">
                 <div style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#22c55e", flexShrink: 0 }} />
@@ -240,7 +417,9 @@ function ContentDashboard() {
       width: 80,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
-        const brands = [...new Set(r.listings.map((l) => l.brand_name).filter(Boolean))] as string[];
+        const brands = [...new Set(
+          r.listings.map((l) => l.brand_name).filter(Boolean)
+        )] as string[];
         if (!brands.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
@@ -254,62 +433,95 @@ function ContentDashboard() {
     },
     {
       title: "FPOs",
-      dataIndex: "fpo_count",
       width: 72,
       align: "center",
-      render: (v: number, r: ContentPage) => {
-        if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
-        const fpos = r.listings.filter(
-          (l) => l.card_type === "fpo" || l.card_type === "credit_card_fpo"
-        );
+      render: (_: unknown, r: ContentPage) => {
+        const fpoListings = getFpoListings(r);
+        if (!fpoListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "FPO Listings", listings: fpos })}
+            onClick={() => openModal({ title: "FPO", listings: fpoListings })}
           >
-            {v}
+            {fpoListings.length}
           </Button>
         );
       },
     },
     {
       title: "Products",
-      dataIndex: "product_card_count",
       width: 82,
       align: "center",
-      render: (v: number, r: ContentPage) => {
-        if (!v) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
-        const products = r.listings.filter(
-          (l) => l.card_type === "product_card" || l.card_type === "llm_template_card"
-        );
+      render: (_: number, r: ContentPage) => {
+        const productListings = getProductListings(r);
+        if (!productListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
           <Button
             size="small" type="primary" ghost shape="round"
-            onClick={() => openModal({ title: "Product Listings", listings: products })}
+            onClick={() => openModal({ title: "Products", listings: productListings })}
           >
-            {v}
+            {productListings.length}
+          </Button>
+        );
+      },
+    },
+    {
+      title: "Product IDs",
+      width: 90,
+      align: "center",
+      render: (_: unknown, r: ContentPage) => {
+        const productIds = [...new Set(
+          r.listings.map((l) => l.item_id).filter(Boolean)
+        )] as string[];
+        if (!productIds.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        return (
+          <Button
+            size="small" type="primary" ghost shape="round"
+            onClick={() => openModal({ title: "Product IDs", items: productIds })}
+          >
+            {productIds.length}
           </Button>
         );
       },
     },
     {
       title: "Promo",
-      width: 70,
+      width: 72,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
-        if (!r.has_promotions) return null;
-        const hasLto = r.listings.some((l) => l.is_lto);
-        return <PromoTag isLto={hasLto} />;
+        const promoListings = getPromoListings(r);
+        if (!promoListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        return (
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            shape="round"
+            onClick={() => openModal({ title: "Promotions", listings: promoListings, variant: "promo" })}
+          >
+            {promoListings.length}
+          </Button>
+        );
       },
     },
     {
-      title: "Page Status",
-      dataIndex: "page_status",
-      width: 110,
+      title: "LTO",
+      width: 72,
       align: "center",
       render: (_: unknown, r: ContentPage) => {
-        const s = r.page_status || "Active";
-        return <Tag color={s === "Active" ? "green" : "orange"}>{s}</Tag>;
+        const ltoListings = getLtoListings(r);
+        if (!ltoListings.length) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
+        return (
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            shape="round"
+            onClick={() => openModal({ title: "LTO", listings: ltoListings, variant: "promo" })}
+          >
+            {ltoListings.length}
+          </Button>
+        );
       },
     },
     {
@@ -318,17 +530,9 @@ function ContentDashboard() {
       width: 80,
       align: "center",
       render: (_: unknown, r: ContentPage) => (
-        <Button
-          size="small" type="primary" ghost shape="round"
-          onClick={() =>
-            openModal({
-              title: r.url.replace(/^https?:\/\/(www\.)?/, ""),
-              listings: r.listings,
-            })
-          }
-        >
-          View
-        </Button>
+        <Link href={`/content/${encodeURIComponent(r.page_id)}`} target="_blank">
+          <Button size="small" type="primary" ghost shape="round">View</Button>
+        </Link>
       ),
     },
   ];
@@ -371,7 +575,7 @@ function ContentDashboard() {
 
             {/* Row 1: searches + segmented filters */}
             <div className="filters-row-1">
-              <div style={{ gridColumn: "span 3" }}>
+              <div style={{ gridColumn: "span 2" }}>
                 <Input.Search
                   allowClear
                   placeholder="Filter by URL…"
@@ -380,20 +584,47 @@ function ContentDashboard() {
                   style={{ width: "100%" }}
                 />
               </div>
-              <div style={{ gridColumn: "span 3" }}>
-                <Input.Search
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  showSearch
                   allowClear
-                  placeholder="Filter by brand…"
-                  onSearch={(v) => setFilter("brand_name", v || undefined)}
-                  enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
+                  placeholder="Brands…"
+                  optionFilterProp="label"
+                  options={brandOptions}
+                  value={filters.brand_name ?? undefined}
+                  onChange={(v) => setFilter("brand_name", v || undefined)}
                   style={{ width: "100%" }}
                 />
               </div>
               <Space
-                align="center" size={6}
+                align="center"
+                size={10}
                 style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
               >
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Promo</Typography.Text>
+                <Tooltip
+                  title={(
+                    <div style={{ fontSize: 11, lineHeight: 1.5 }}>
+                      Filters pages by whether any extracted listing has a promotion badge/copy.
+                      <br />
+                      <b>Yes</b>: has at least one non-LTO promotion.
+                      <br />
+                      <b>No</b>: has no non-LTO promotions.
+                    </div>
+                  )}
+                >
+                  <Typography.Text
+                    type="secondary"
+                    style={{
+                      fontSize: 12,
+                      whiteSpace: "nowrap",
+                      minWidth: 44,
+                      borderBottom: "1px dotted #94a3b8",
+                      cursor: "help",
+                    }}
+                  >
+                    Promo
+                  </Typography.Text>
+                </Tooltip>
                 <Segmented
                   className="segmented-gradient"
                   options={[
@@ -412,18 +643,101 @@ function ContentDashboard() {
                   }}
                 />
               </Space>
-              <div style={{ gridColumn: "span 4" }}>
-                <Select
-                  allowClear
-                  placeholder="Card type…"
-                  style={{ width: "100%" }}
-                  onChange={(v) => setFilter("card_type", v)}
+              <Space
+                align="center"
+                size={10}
+                style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
+              >
+                <Tooltip
+                  title={(
+                    <div style={{ fontSize: 11, lineHeight: 1.5 }}>
+                      Filters pages by card-level Limited Time Offer flags.
+                      <br />
+                      <b>Yes</b>: has at least one listing marked as LTO.
+                      <br />
+                      <b>No</b>: has no listings marked as LTO.
+                    </div>
+                  )}
                 >
-                  <Select.Option value="fpo">FPO</Select.Option>
-                  <Select.Option value="credit_card_fpo">Credit Card FPO</Select.Option>
-                  <Select.Option value="product_card">Product Card</Select.Option>
-                  <Select.Option value="llm_template_card">LLM Template</Select.Option>
-                </Select>
+                  <Typography.Text
+                    type="secondary"
+                    style={{
+                      fontSize: 12,
+                      whiteSpace: "nowrap",
+                      minWidth: 36,
+                      borderBottom: "1px dotted #94a3b8",
+                      cursor: "help",
+                    }}
+                  >
+                    LTO
+                  </Typography.Text>
+                </Tooltip>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Yes", value: "yes" },
+                    { label: "No", value: "no" },
+                  ]}
+                  value={
+                    filters.has_lto === undefined || filters.has_lto === null
+                      ? "all"
+                      : filters.has_lto ? "yes" : "no"
+                  }
+                  onChange={(v) => {
+                    const map: Record<string, boolean | undefined> = { all: undefined, yes: true, no: false };
+                    setFilter("has_lto", map[v as string]);
+                  }}
+                />
+              </Space>
+              <Space
+                align="center"
+                size={10}
+                style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}
+              >
+                <Typography.Text
+                  type="secondary"
+                  style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 88 }}
+                  title="Best Listing V2"
+                >
+                  LLM template
+                </Typography.Text>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Yes", value: "yes" },
+                    { label: "No", value: "no" },
+                  ]}
+                  value={
+                    filters.is_llm_template === undefined || filters.is_llm_template === null
+                      ? "all"
+                      : filters.is_llm_template ? "yes" : "no"
+                  }
+                  onChange={(v) => {
+                    const map: Record<string, boolean | undefined> = { all: undefined, yes: true, no: false };
+                    setFilter("is_llm_template", map[v as string]);
+                  }}
+                />
+              </Space>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  mode="multiple"
+                  allowClear
+                  placeholder="Components…"
+                  aria-label="Filter by components"
+                  optionFilterProp="label"
+                  style={{ width: "100%" }}
+                  value={filters.component_filters ?? undefined}
+                  onChange={(v) => setFilter("component_filters", v as string[])}
+                  options={[
+                    { label: "Has FPO", value: "has_fpo" },
+                    { label: "Has Credit Card FPO", value: "has_credit_card_fpo" },
+                    { label: "Has Product Card", value: "has_product_card" },
+                    { label: "Has CTA Builder", value: "has_cta_builder" },
+                    { label: "Without FPO", value: "no_fpo" },
+                  ]}
+                />
               </div>
             </div>
 
@@ -431,36 +745,55 @@ function ContentDashboard() {
             <div className="filters-row-2">
               <div style={{ gridColumn: "span 3" }}>
                 <Select
-                  showSearch allowClear placeholder="Categories…"
+                  mode="multiple"
+                  showSearch
+                  allowClear
+                  placeholder="Categories…"
                   optionFilterProp="label"
                   style={{ width: "100%" }}
+                  options={categoryOptions}
+                  value={
+                    Array.isArray(filters.primary_category)
+                      ? filters.primary_category
+                      : filters.primary_category
+                        ? [filters.primary_category]
+                        : undefined
+                  }
                   onChange={(v) => setFilter("primary_category", v)}
-                >
-                  {[
-                    "Personal Checking", "Personal Savings", "CDs", "Credit Cards",
-                    "Personal Loans", "Mortgage", "Insurance", "Investing",
-                    "Budgeting", "Debt Relief", "Travel Insurance",
-                  ].map((c) => (
-                    <Select.Option key={c} value={c}>{c}</Select.Option>
-                  ))}
-                </Select>
+                />
               </div>
               <div style={{ gridColumn: "span 3" }}>
                 <Select
                   showSearch allowClear placeholder="Verticals…"
                   optionFilterProp="label"
                   style={{ width: "100%" }}
+                  options={verticalOptions}
+                  value={filters.vertical ?? undefined}
                   onChange={(v) => setFilter("vertical", v)}
-                >
-                  {[
-                    "Banking", "Credit Cards", "Insurance", "Investing",
-                    "Loans", "Mortgages", "Personal Finance", "Health",
-                  ].map((v) => (
-                    <Select.Option key={v} value={v}>{v}</Select.Option>
-                  ))}
-                </Select>
+                />
               </div>
-              <div style={{ gridColumn: "span 4" }} />
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  placeholder="Country/Region…"
+                  style={{ width: "100%" }}
+                  value={filters.region ?? "us"}
+                  onChange={(v) => setFilter("region", (v as ContentFilters["region"]) || "us")}
+                  options={[
+                    { label: "US (default)", value: "us" },
+                    { label: "UK", value: "uk" },
+                    { label: "All regions", value: "all" },
+                  ]}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Input.Search
+                  allowClear
+                  placeholder="Filter by Product ID…"
+                  onSearch={(v) => setFilter("product_id", v || undefined)}
+                  enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
+                  style={{ width: "100%" }}
+                />
+              </div>
               <Space size={8} style={{ gridColumn: "span 2", justifySelf: "end" }}>
                 <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">
                   Copy URLs
@@ -489,7 +822,7 @@ function ContentDashboard() {
             size="small"
             bordered
             sticky
-            scroll={{ x: 1100 }}
+            scroll={{ x: 1180 }}
           />
           <Divider style={{ margin: "12px 0" }} />
           <Pagination
@@ -508,19 +841,26 @@ function ContentDashboard() {
         <Modal
           open={listModal.open}
           title={listModal.title}
-          width={listModal.listings ? 920 : 400}
+          width={listModal.listings ? (listModal.variant === "promo" ? 920 : 1320) : 400}
           onCancel={closeModal}
           footer={<Button onClick={closeModal}>Close</Button>}
         >
-          {listModal.items && (
-            <List
-              size="small"
-              dataSource={listModal.items}
-              renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
-              locale={{ emptyText: "No items" }}
-            />
+          {listModal.listings ? (
+            listModal.variant === "promo" ? (
+              <PromoListingsTable listings={listModal.listings} />
+            ) : (
+              <SplitListingsByWidget listings={listModal.listings} />
+            )
+          ) : (
+            listModal.items && (
+              <List
+                size="small"
+                dataSource={listModal.items}
+                renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
+                locale={{ emptyText: "No items" }}
+              />
+            )
           )}
-          {listModal.listings && <ListingsTable listings={listModal.listings} />}
         </Modal>
       </div>
     </ConfigProvider>

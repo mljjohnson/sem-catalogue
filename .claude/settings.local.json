@@ -1,7 +1,24 @@
 {
   "permissions": {
     "allow": [
-      "Bash(pip show:*)"
+      "Bash(pip show:*)",
+      "WebFetch(domain:www.forbes.com)",
+      "mcp__Claude_in_Chrome__tabs_context_mcp",
+      "Bash(curl -s \"https://www.forbes.com/health/hearing-aids/best-hearing-aids/\" -H \"User-Agent: Mozilla/5.0 \\(Windows NT 10.0; Win64; x64\\) AppleWebKit/537.36\")",
+      "Bash(curl -s https://www.forbes.com/advisor/credit-cards/best-credit-cards/ -H 'User-Agent: Mozilla/5.0 \\(Windows NT 10.0; Win64; x64\\) AppleWebKit/537.36 \\(KHTML, like Gecko\\) Chrome/120.0.0.0 Safari/537.36' -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.5' -H 'Referer: https://www.forbes.com/' -L --compressed)",
+      "Bash(docker compose:*)",
+      "Bash(curl -s http://localhost:8000/health)",
+      "Bash(curl -s http://localhost:8000/)",
+      "Bash(curl -s http://localhost:3000/)",
+      "Bash(./venv/Scripts/python test_extract.py)",
+      "Bash(PYTHONIOENCODING=utf-8 ./venv/Scripts/python test_extract.py)",
+      "Bash(PYTHONIOENCODING=utf-8 ./venv/Scripts/python test_extract.py \"https://www.forbes.com/health/hearing-aids/best-hearing-aids/\")",
+      "Bash(PYTHONIOENCODING=utf-8 ./venv/Scripts/python test_extract.py \"https://www.forbes.com/advisor/mortgages/best-va-mortgage-lenders/\")",
+      "Bash(PYTHONIOENCODING=utf-8 ./venv/Scripts/python test_extract.py \"https://www.forbes.com/advisor/student-loans/best-parent-student-loans/\")",
+      "Bash(PYTHONIOENCODING=utf-8 ./venv/Scripts/python test_extract.py \"https://www.forbes.com/advisor/investing/best-investment-apps/\")",
+      "Bash(python -c ':*)",
+      "Bash(python test_extract.py \"https://www.forbes.com/health/hearing-aids/best-hearing-aids/\")",
+      "Bash(grep -A 100 \"-- RESULT --\")"
     ]
   }
 }

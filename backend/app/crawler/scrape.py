@@ -1,4 +1,3 @@
-import asyncio
 from typing import Optional
 
 import httpx
@@ -7,20 +6,28 @@ from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_
 
 from app.core.config import settings
 from app.utils.canonical import url_has_check_b
-from app.utils.s3_utils import fetch_html_from_s3
 
 
 SCRAPINGBEE_ENDPOINT = "https://app.scrapingbee.com/api/v1/"
 
-# Match process_url: below this, HTML is treated as insufficient (retry / fallback).
-MIN_S3_HTML_BYTES = 1000
+# Resilience: ScrapingBee / network bursts (esp. under parallel jobs)
+SCRAPINGBEE_HTML_MAX_ATTEMPTS = 5
+SCRAPINGBEE_SCREENSHOT_MAX_ATTEMPTS = 6
+SCRAPINGBEE_CONNECT_TIMEOUT_S = 20.0
+# Milliseconds for ScrapingBee's "wait" (JS settle before content/screenshot)
+SCRAPINGBEE_JS_WAIT_MS = "3000"
+DEFAULT_HTML_READ_TIMEOUT_S = 30
+DEFAULT_SCREENSHOT_READ_TIMEOUT_S = 30
+
+# Retries for transient httpx transport failures (read/connect limits, proxy hiccups)
+_RETRIABLE_HTTPX = (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ConnectError, httpx.RemoteProtocolError)
 
 
 async def _fetch_html_scrapingbee(
     url: str,
     render_js: bool = True,
     country_code: Optional[str] = None,
-    timeout_s: int = 15,
+    timeout_s: int = DEFAULT_HTML_READ_TIMEOUT_S,
 ) -> tuple[int, str, Optional[str]]:
     """Live fetch via ScrapingBee (standard proxy, then premium on 4xx/5xx)."""
     if not settings.scrapingbee_api_key:
@@ -31,21 +38,23 @@ async def _fetch_html_scrapingbee(
         "url": url,
         "render_js": "true" if render_js else "false",
         "block_resources": "true",
-        "wait": "2000",
+        "wait": SCRAPINGBEE_JS_WAIT_MS,
         "timeout": str(int(timeout_s * 1000)),
         "transparent_status_code": "true",
     }
     if country_code:
         params["country_code"] = country_code
 
-    timeout = httpx.Timeout(connect=5.0, read=timeout_s, write=10.0, pool=None)
+    timeout = httpx.Timeout(
+        connect=SCRAPINGBEE_CONNECT_TIMEOUT_S, read=timeout_s, write=10.0, pool=None
+    )
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             async for attempt in AsyncRetrying(
-                stop=stop_after_attempt(3),
-                wait=wait_exponential(multiplier=1, min=2, max=10),
-                retry=retry_if_exception_type((httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError)),
+                stop=stop_after_attempt(SCRAPINGBEE_HTML_MAX_ATTEMPTS),
+                wait=wait_exponential(multiplier=1, min=2, max=25),
+                retry=retry_if_exception_type(_RETRIABLE_HTTPX),
                 reraise=True,
             ):
                 with attempt:
@@ -144,21 +153,24 @@ async def _fetch_html_scrapingbee(
                     return effective_status, text, resolved_url
         except httpx.ConnectTimeout:
             logger.error(
-                "SCRAPINGBEE CONNECTION TIMEOUT (all 3 retries exhausted) | url={} mode={}",
+                "SCRAPINGBEE CONNECTION TIMEOUT (all {} attempts exhausted) | url={} mode={}",
+                SCRAPINGBEE_HTML_MAX_ATTEMPTS,
                 url,
                 "JS" if render_js else "HTML",
             )
             return 599, "", None
         except httpx.ReadTimeout:
             logger.error(
-                "SCRAPINGBEE READ TIMEOUT (all 3 retries exhausted) | url={} mode={}",
+                "SCRAPINGBEE READ TIMEOUT (all {} attempts exhausted) | url={} mode={}",
+                SCRAPINGBEE_HTML_MAX_ATTEMPTS,
                 url,
                 "JS" if render_js else "HTML",
             )
             return 599, "", None
         except httpx.HTTPError as e:
             logger.error(
-                "HTTP ERROR (all 3 retries exhausted) | url={} mode={} exception={}",
+                "HTTP ERROR (all {} attempts exhausted) | url={} mode={} exception={}",
+                SCRAPINGBEE_HTML_MAX_ATTEMPTS,
                 url,
                 "JS" if render_js else "HTML",
                 repr(e),
@@ -170,44 +182,21 @@ async def fetch_html(
     url: str,
     render_js: bool = True,
     country_code: Optional[str] = None,
-    timeout_s: int = 15,
+    timeout_s: int = DEFAULT_HTML_READ_TIMEOUT_S,
 ) -> tuple[int, str, Optional[str]]:
     """
     HTML for cataloguing and tools.
 
-    - URLs with ``?check=b``: ScrapingBee only (S3 archive rarely matches CMS variants).
-    - Other URLs: try S3 archive first; if missing or body shorter than
-      ``MIN_S3_HTML_BYTES``, fall back to ScrapingBee.
+    ScrapingBee-only fetch path for cataloguing and tools.
     """
+    # NOTE: per request we are intentionally bypassing S3 archive reads.
+    # Previous behavior:
+    # - check=b -> ScrapingBee only
+    # - others  -> try S3 first, then ScrapingBee fallback
     if url_has_check_b(url):
-        logger.info(
-            "fetch_html: check=b URL, ScrapingBee only | url={} render_js={}",
-            url,
-            render_js,
-        )
-        return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
-
-    html_s3, s3_last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
-    if html_s3 and len(html_s3) >= MIN_S3_HTML_BYTES:
-        logger.info(
-            "fetch_html: S3 hit | url={} bytes={} last_modified={} render_js={} (S3 is static HTML)",
-            url,
-            len(html_s3),
-            s3_last_modified.isoformat() if s3_last_modified else None,
-            render_js,
-        )
-        return 200, html_s3, url
-
-    if html_s3:
-        logger.info(
-            "fetch_html: S3 too short ({} < {}), ScrapingBee | url={}",
-            len(html_s3),
-            MIN_S3_HTML_BYTES,
-            url,
-        )
+        logger.info("fetch_html: check=b URL, ScrapingBee only | url={} render_js={}", url, render_js)
     else:
-        logger.info("fetch_html: S3 miss, ScrapingBee | url={}", url)
-
+        logger.info("fetch_html: S3 disabled, ScrapingBee only | url={} render_js={}", url, render_js)
     return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
 
 
@@ -217,7 +206,7 @@ async def fetch_screenshot(
     width: int = 1280,
     height: int = 2000,
     full_page: bool = True,
-    timeout_s: int = 15,
+    timeout_s: int = DEFAULT_SCREENSHOT_READ_TIMEOUT_S,
 ) -> bytes:
     if not settings.scrapingbee_api_key:
         raise RuntimeError("SCRAPINGBEE_API_KEY not configured")
@@ -229,18 +218,20 @@ async def fetch_screenshot(
         "screenshot": "true",
         "screenshot_full_page": "true",
         "block_resources": "true",
-        "wait": "2000",
+        "wait": SCRAPINGBEE_JS_WAIT_MS,
         "timeout": str(int(timeout_s * 1000)),
         "window_width": str(width),
         "window_height": str(height),
     }
 
-    timeout = httpx.Timeout(connect=5.0, read=timeout_s, write=10.0, pool=None)
+    timeout = httpx.Timeout(
+        connect=SCRAPINGBEE_CONNECT_TIMEOUT_S, read=timeout_s, write=10.0, pool=None
+    )
     async with httpx.AsyncClient(timeout=timeout) as client:
         async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(5),
-            wait=wait_exponential(multiplier=1, min=1, max=20),
-            retry=retry_if_exception_type((httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError)),
+            stop=stop_after_attempt(SCRAPINGBEE_SCREENSHOT_MAX_ATTEMPTS),
+            wait=wait_exponential(multiplier=1, min=1, max=25),
+            retry=retry_if_exception_type(_RETRIABLE_HTTPX),
             reraise=True,
         ):
             with attempt:
