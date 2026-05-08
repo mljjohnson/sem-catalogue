@@ -40,6 +40,7 @@ def upsert_page(
     channel: Optional[str] = None,
     team: Optional[str] = None,
     brand: Optional[str] = None,
+    department: Optional[str] = None,
     page_status: Optional[str] = None,
     # Cataloguing status
     catalogued: Optional[int] = None,
@@ -71,6 +72,7 @@ def upsert_page(
         channel=channel,
         team=team,
         brand=brand,
+        department=department,
         page_status=page_status,
         # Cataloguing status (auto-set based on status_code if not provided)
         catalogued=catalogued if catalogued is not None else (1 if status_code != 0 else 0),
@@ -94,6 +96,7 @@ def upsert_page(
         "channel": channel,
         "team": team,
         "brand": brand,
+        "department": department,
         "page_status": page_status,
         # Cataloguing status (auto-set based on status_code if not provided)
         "catalogued": catalogued if catalogued is not None else (1 if status_code != 0 else 0),
@@ -110,7 +113,7 @@ def upsert_page(
             # Category/vertical are set by Airtable sync, so preserve them if not explicitly provided
             for key, val in update_cols.items():
                 # Only update Airtable-managed fields if they're explicitly provided (not None)
-                if key in ["airtable_id", "channel", "team", "brand", "page_status", "primary_category", "vertical"]:
+                if key in ["airtable_id", "channel", "team", "brand", "department", "page_status", "primary_category", "vertical"]:
                     if val is not None:
                         setattr(existing, key, val)
                     # else: keep existing value (don't overwrite Airtable data with None)
@@ -163,6 +166,8 @@ def upsert_page(
                     values["team"] = any_existing.team
                 if brand is None and any_existing.brand:
                     values["brand"] = any_existing.brand
+                if department is None and getattr(any_existing, "department", None):
+                    values["department"] = any_existing.department
                 if page_status is None and any_existing.page_status:
                     values["page_status"] = any_existing.page_status
                 new_record = PageSEMInventory(**values)
@@ -190,6 +195,7 @@ def query_pages(
     item_id: Optional[str] = None,  # Filter pages that list this product item_id
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = None,  # New: filter by page groups
+    department: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -231,7 +237,7 @@ def query_pages(
         q = q.where(or_(PageSEMInventory.page_status.is_(None), PageSEMInventory.page_status == "Active"))
     
     # Filter out excluded domains
-    excluded_domains = ['usatoday.com', 'gorenewalbyandersen.com', 'carshieldplans.com']
+    excluded_domains = ['gorenewalbyandersen.com', 'carshieldplans.com']
     for domain in excluded_domains:
         q = q.where(~PageSEMInventory.url.like(f'%{domain}%'))
 
@@ -257,6 +263,8 @@ def query_pages(
         q = q.where(PageSEMInventory.primary_category == primary_category)
     if vertical:
         q = q.where(PageSEMInventory.vertical == vertical)
+    if department:
+        q = q.where(PageSEMInventory.department == department)
     if template_type:
         q = q.where(PageSEMInventory.template_type == template_type)
     if status is not None:
@@ -604,6 +612,7 @@ def query_pages(
                 "airtable_id": getattr(r, "airtable_id", None),
                 "channel": getattr(r, "channel", None),
                 "team": getattr(r, "team", None),
+                "department": getattr(r, "department", None),
                 "brand": getattr(r, "brand", None),
                 "page_status": getattr(r, "page_status", None),
                 "item_ids": page_item_ids,
