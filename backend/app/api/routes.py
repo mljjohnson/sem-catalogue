@@ -2125,6 +2125,18 @@ def list_pages(
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
+def _excel_csv_text_cell(value: str) -> str:
+    """Prepend TAB so Excel keeps the cell as text.
+
+    Comma-separated numeric IDs (e.g. item_ids) are otherwise parsed as one
+    number: commas become thousands separators and long integers lose precision,
+    producing mangled values like 1,66,44,39,14,76,38,72,00,00,00,00,000.
+    """
+    if not value:
+        return ""
+    return "\t" + value
+
+
 @router.get("/pages/export.csv")
 def export_pages_csv(
     coupons: Optional[bool] = None,
@@ -2200,11 +2212,17 @@ def export_pages_csv(
                     "primary_category": it.get("primary_category") or "",
                     "vertical": it.get("vertical") or "",
                     "has_coupons": it.get("has_coupons") or 0,
-                    "brand_list": ",".join(str(b) for b in brand_list),
+                    "brand_list": _excel_csv_text_cell(
+                        ",".join(str(b) for b in brand_list)
+                    ),
                     "brand_positions": it.get("brand_positions") or "",
-                    "product_list": ",".join(str(p) for p in product_list),
+                    "product_list": _excel_csv_text_cell(
+                        ",".join(str(p) for p in product_list)
+                    ),
                     "product_positions": it.get("product_positions") or "",
-                    "item_ids": ",".join(str(i) for i in item_ids),
+                    "item_ids": _excel_csv_text_cell(
+                        ",".join(str(i) for i in item_ids)
+                    ),
                     "status_code": it.get("status_code") or 0,
                     "sessions": it.get("sessions") or 0,
                 }
