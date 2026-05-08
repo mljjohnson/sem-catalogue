@@ -95,6 +95,7 @@ type Filters = {
   products?: string[];
   primary_category?: string;
   vertical?: string;
+  department?: string;
   template_type?: string;
   publisher?: string;
   status?: number | null;
@@ -111,7 +112,7 @@ export default function HomePage() {
   const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null, page_status: "Active" });
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
-  const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], page_groups: [] });
+  const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; departments: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], departments: [], page_groups: [] });
   const [listModal, setListModal] = React.useState<{ open: boolean; title: string; items: string[]; note?: string }>( { open: false, title: "", items: [] } );
 
   const fetchPages = React.useCallback(async () => {
@@ -127,6 +128,7 @@ export default function HomePage() {
         products: filters.products && filters.products.length ? filters.products : undefined,
         primary_category: filters.primary_category || undefined,
         vertical: filters.vertical || undefined,
+        department: filters.department || undefined,
         template_type: filters.template_type || undefined,
         publisher: filters.publisher || undefined,
         status: filters.status,
@@ -175,6 +177,7 @@ export default function HomePage() {
           brands: facetsRes.data?.brands || [],
           primary_categories: facetsRes.data?.primary_categories || [],
           verticals: facetsRes.data?.verticals || [],
+          departments: facetsRes.data?.departments || [],
           page_groups: groupsRes.data?.page_groups || [],
         });
       } catch {
@@ -214,6 +217,7 @@ export default function HomePage() {
     { label: "Forbes Health", value: "forbeshealth.com" },
     { label: "Expertise.com", value: "expertise.com" },
     { label: "DollarGeek", value: "dollargeek.com" },
+    { label: "USA Today", value: "usatoday.com" },
   ];
 
   const baseColumns: ColumnsType<PageItem> = [
@@ -529,11 +533,31 @@ export default function HomePage() {
         {loading && <div className="loading-bar" />}
 
         {/* Filters */}
-        <Card title="Advanced Filters" size="small" className="elevate fade-in" style={{ marginBottom: 12 }}>
+        <Card
+          title={
+            <Space style={{ width: "100%", justifyContent: "space-between" }}>
+              <Space size={12} align="center">
+                <span>Advanced Filters</span>
+                <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 13 }}>
+                  Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
+                </Typography.Text>
+              </Space>
+              <Space size={8}>
+                <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
+                <a href={exportUrl} target="_blank" rel="noreferrer">
+                  <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
+                </a>
+              </Space>
+            </Space>
+          }
+          size="small"
+          className="elevate fade-in"
+          style={{ marginBottom: 12 }}
+        >
           <div className="filters-grid">
-            {/* Row 1: Search inputs + HTTP + Status + Coupons */}
+            {/* Row 1: Search inputs */}
             <div className="filters-row-1">
-              <div style={{ gridColumn: "span 3" }}>
+              <div style={{ gridColumn: "span 4" }}>
                 <Input.Search
                   allowClear
                   placeholder="Filter by URL…"
@@ -542,7 +566,7 @@ export default function HomePage() {
                   style={{ width: "100%" }}
                 />
               </div>
-              <div style={{ gridColumn: "span 2" }}>
+              <div style={{ gridColumn: "span 4" }}>
                 <Input.Search
                   allowClear
                   placeholder="Filter by Affiliate Link…"
@@ -551,7 +575,7 @@ export default function HomePage() {
                   style={{ width: "100%" }}
                 />
               </div>
-              <div style={{ gridColumn: "span 2" }}>
+              <div style={{ gridColumn: "span 4" }}>
                 <Input.Search
                   allowClear
                   placeholder="Search by item_id…"
@@ -560,8 +584,96 @@ export default function HomePage() {
                   style={{ width: "100%" }}
                 />
               </div>
-              <Space align="center" size={6} style={{ gridColumn: "span 1", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>HTTP</Typography.Text>
+            </div>
+
+            {/* Row 2: Dropdowns (categorisation) */}
+            <div className="filters-row-2">
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  className={filters.publisher ? "gradient-border" : undefined}
+                  showSearch
+                  allowClear
+                  placeholder="Publisher…"
+                  optionFilterProp="label"
+                  value={filters.publisher as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, publisher: (v as string | undefined) || undefined, offset: 0 }))}
+                  options={publisherOptions}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  className={filters.department ? "gradient-border" : undefined}
+                  showSearch
+                  allowClear
+                  placeholder="Department…"
+                  optionFilterProp="label"
+                  value={filters.department as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, department: (v as string | undefined) || undefined, offset: 0 }))}
+                  options={(facets.departments || []).map((d) => ({ label: d, value: d }))}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  className={filters.vertical ? "gradient-border" : undefined}
+                  showSearch
+                  allowClear
+                  placeholder="Verticals…"
+                  optionFilterProp="label"
+                  value={filters.vertical as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, vertical: (v as string | undefined) || undefined, offset: 0 }))}
+                  options={verticalOptions}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  className={filters.primary_category ? "gradient-border" : undefined}
+                  showSearch
+                  allowClear
+                  placeholder="Categories…"
+                  optionFilterProp="label"
+                  value={filters.primary_category as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, primary_category: (v as string | undefined) || undefined, offset: 0 }))}
+                  options={categoryOptions}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  className={filters.brands && filters.brands.length ? "gradient-border" : undefined}
+                  mode="multiple"
+                  showSearch
+                  allowClear
+                  placeholder="Brands…"
+                  optionFilterProp="label"
+                  value={filters.brands as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, brands: v as string[], offset: 0 }))}
+                  options={brandOptions}
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div style={{ gridColumn: "span 2" }}>
+                <Select
+                  className={filters.page_groups && filters.page_groups.length ? "gradient-border" : undefined}
+                  mode="multiple"
+                  showSearch
+                  allowClear
+                  placeholder="Page groups…"
+                  optionFilterProp="label"
+                  value={filters.page_groups as any}
+                  onChange={(v) => setFilters((f) => ({ ...f, page_groups: v as string[], offset: 0 }))}
+                  options={pageGroupOptions}
+                  style={{ width: "100%" }}
+                />
+              </div>
+            </div>
+
+            {/* Row 3: Toggles */}
+            <div className="filters-row-2" style={{ marginTop: 4 }}>
+              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 50 }}>HTTP</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "200", value: 200 }, { label: "All", value: null }]}
@@ -569,8 +681,8 @@ export default function HomePage() {
                   onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))}
                 />
               </Space>
-              <Space align="center" size={6} style={{ gridColumn: "span 1", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Status</Typography.Text>
+              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 50 }}>Status</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
@@ -578,8 +690,8 @@ export default function HomePage() {
                   onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
                 />
               </Space>
-              <Space align="center" size={6} style={{ gridColumn: "span 2", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Coupons</Typography.Text>
+              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 60 }}>Coupons</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
@@ -590,8 +702,8 @@ export default function HomePage() {
                   }}
                 />
               </Space>
-              <Space align="center" size={6} style={{ gridColumn: "span 1", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>Promos</Typography.Text>
+              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 55 }}>Promos</Typography.Text>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
@@ -603,86 +715,6 @@ export default function HomePage() {
                 />
               </Space>
             </div>
-
-            {/* Row 2: Dropdowns + actions */}
-            <div className="filters-row-2">
-              <div style={{ gridColumn: "span 2" }}>
-              <Select
-                className={filters.brands && filters.brands.length ? "gradient-border" : undefined}
-                mode="multiple"
-                showSearch
-                allowClear
-                placeholder="Brands…"
-                optionFilterProp="label"
-                value={filters.brands as any}
-                onChange={(v) => setFilters((f) => ({ ...f, brands: v as string[], offset: 0 }))}
-                options={brandOptions}
-                style={{ width: "100%" }}
-              />
-              </div>
-              <div style={{ gridColumn: "span 2" }}>
-              <Select
-                className={filters.primary_category ? "gradient-border" : undefined}
-                showSearch
-                allowClear
-                placeholder="Categories…"
-                optionFilterProp="label"
-                value={filters.primary_category as any}
-                onChange={(v) => setFilters((f) => ({ ...f, primary_category: (v as string | undefined) || undefined, offset: 0 }))}
-                options={categoryOptions}
-                style={{ width: "100%" }}
-              />
-              </div>
-              <div style={{ gridColumn: "span 2" }}>
-              <Select
-                className={filters.vertical ? "gradient-border" : undefined}
-                showSearch
-                allowClear
-                placeholder="Verticals…"
-                optionFilterProp="label"
-                value={filters.vertical as any}
-                onChange={(v) => setFilters((f) => ({ ...f, vertical: (v as string | undefined) || undefined, offset: 0 }))}
-                options={verticalOptions}
-                style={{ width: "100%" }}
-              />
-              </div>
-              <div style={{ gridColumn: "span 2" }}>
-              <Select
-                className={filters.page_groups && filters.page_groups.length ? "gradient-border" : undefined}
-                mode="multiple"
-                showSearch
-                allowClear
-                placeholder="Page groups…"
-                optionFilterProp="label"
-                value={filters.page_groups as any}
-                onChange={(v) => setFilters((f) => ({ ...f, page_groups: v as string[], offset: 0 }))}
-                options={pageGroupOptions}
-                style={{ width: "100%" }}
-              />
-              </div>
-              <div style={{ gridColumn: "span 2" }}>
-              <Select
-                className={filters.publisher ? "gradient-border" : undefined}
-                showSearch
-                allowClear
-                placeholder="Publisher…"
-                optionFilterProp="label"
-                value={filters.publisher as any}
-                onChange={(v) => setFilters((f) => ({ ...f, publisher: (v as string | undefined) || undefined, offset: 0 }))}
-                options={publisherOptions}
-                style={{ width: "100%" }}
-              />
-              </div>
-              <Space size={8} style={{ gridColumn: "span 2", justifySelf: "end" }}>
-                <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
-                <a href={exportUrl} target="_blank" rel="noreferrer">
-                  <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
-                </a>
-                </Space>
-            </div>
-          </div>
-          <div style={{ marginTop: 12, color: "#888", fontSize: 13 }}>
-            Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
           </div>
         </Card>
 
