@@ -122,8 +122,8 @@ export type NofollowIssuesResponse = {
 };
 
 export type ContentFilters = {
-  /** Country/region scope for URL-path-based filtering: us | uk | all */
-  region?: "us" | "uk" | "all";
+  /** Country/region scope for URL-path-based filtering: us | uk | ca | au | all */
+  region?: "us" | "uk" | "ca" | "au" | "all";
   search?: string;
   brand_name?: string;
   /** Substring match on listing item_id (Product ID) from the latest extract */

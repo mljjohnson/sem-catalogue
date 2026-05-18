@@ -141,8 +141,8 @@ export default function BrandCoveragePage() {
     if (lastSeenDays && lastSeenDays > 0) {
       const cutoff = dayjs().subtract(lastSeenDays, "day");
       result = result.filter((r) => {
-        if (!r.last_seen_date) return false;
-        const ls = dayjs(r.last_seen_date);
+        if (!r.end_date) return false;
+        const ls = dayjs(r.end_date);
         return ls.isValid() && ls.isAfter(cutoff);
       });
     }
@@ -177,10 +177,26 @@ export default function BrandCoveragePage() {
       render: (v: string | null) => formatDate(v) || <Text type="secondary">—</Text>,
     },
     {
-      title: "End Date",
+      title: "Last Seen",
       dataIndex: "end_date",
       key: "end_date",
-      render: (v: string | null) => formatDate(v) || <Text type="secondary">N/A</Text>,
+      sorter: (a, b) => {
+        const ax = a.end_date ? dayjs(a.end_date).valueOf() : 0;
+        const bx = b.end_date ? dayjs(b.end_date).valueOf() : 0;
+        return ax - bx;
+      },
+      render: (v: string | null) => {
+        if (!v) return <Text type="secondary">—</Text>;
+        const d = dayjs(v);
+        if (!d.isValid()) return <Text type="secondary">—</Text>;
+        const stale = dayjs().diff(d, "day") > 30;
+        return (
+          <span>
+            {d.format("DD/MM/YY")}{" "}
+            {stale && <Text type="warning" style={{ fontSize: 11 }}>· Ended</Text>}
+          </span>
+        );
+      },
     },
     {
       title: "Network",
@@ -188,17 +204,6 @@ export default function BrandCoveragePage() {
       key: "network",
       sorter: (a, b) => (a.network || "").localeCompare(b.network || ""),
       render: (n: string | null | undefined) => n || <Text type="secondary">—</Text>,
-    },
-    {
-      title: "Last Seen",
-      dataIndex: "last_seen_date",
-      key: "last_seen_date",
-      sorter: (a, b) => {
-        const ax = a.last_seen_date ? dayjs(a.last_seen_date).valueOf() : 0;
-        const bx = b.last_seen_date ? dayjs(b.last_seen_date).valueOf() : 0;
-        return ax - bx;
-      },
-      render: (v: string | null) => formatDate(v) || <Text type="secondary">—</Text>,
     },
     {
       title: "Pages",

@@ -4,7 +4,7 @@ import React from "react";
 import "@ant-design/v5-patch-for-react-19";
 import {
   Table, Tag, Input, Select, Button, Space, Typography, Segmented,
-  Pagination, Divider, Tooltip, Card, ConfigProvider, Modal, List,
+  Pagination, Divider, Tooltip, Card, ConfigProvider, Modal, List, Checkbox, Popover,
 } from "antd";
 import {
   CopyOutlined, ExportOutlined, SearchOutlined, LinkOutlined,
@@ -319,8 +319,98 @@ type ListModal = {
   variant?: "listings" | "promo";
 };
 
+const COMPONENT_OPTIONS: { value: string; label: string }[] = [
+  { value: "has_fpo", label: "FPO" },
+  { value: "has_credit_card_fpo", label: "Credit Card FPO" },
+  { value: "has_product_card", label: "Product Card" },
+  { value: "has_cta_builder", label: "CTA Builder" },
+];
+
+function ComponentFilterDropdown({
+  value,
+  onChange,
+}: {
+  value: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const total = COMPONENT_OPTIONS.length;
+  const checked = value.length;
+  const excluded = total - checked;
+
+  const triggerLabel = excluded === 0
+    ? "Components: all"
+    : `Components: excluding ${excluded}`;
+  const isActive = excluded > 0;
+
+  const popoverContent = (
+    <div style={{ minWidth: 200 }}>
+      <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8 }}>
+        Untick a component to hide pages that contain it.
+      </div>
+      <Checkbox.Group
+        value={value}
+        onChange={(v) => onChange(v as string[])}
+        style={{ display: "flex", flexDirection: "column", gap: 6 }}
+      >
+        {COMPONENT_OPTIONS.map((opt) => (
+          <Checkbox key={opt.value} value={opt.value}>
+            {opt.label}
+          </Checkbox>
+        ))}
+      </Checkbox.Group>
+      <Divider style={{ margin: "10px 0" }} />
+      <Space size={6} style={{ width: "100%", justifyContent: "space-between" }}>
+        <Button
+          size="small"
+          type="link"
+          style={{ padding: 0 }}
+          onClick={() => onChange(COMPONENT_OPTIONS.map((o) => o.value))}
+        >
+          Tick all
+        </Button>
+        <Button
+          size="small"
+          type="link"
+          style={{ padding: 0 }}
+          onClick={() => onChange([])}
+        >
+          Untick all
+        </Button>
+      </Space>
+    </div>
+  );
+
+  return (
+    <Popover
+      content={popoverContent}
+      trigger="click"
+      open={open}
+      onOpenChange={setOpen}
+      placement="bottomLeft"
+    >
+      <Button
+        style={{
+          width: "100%",
+          textAlign: "left",
+          borderColor: isActive ? "#6366f1" : undefined,
+          color: isActive ? "#4338ca" : undefined,
+        }}
+      >
+        {triggerLabel}
+      </Button>
+    </Popover>
+  );
+}
+
+
 function ContentDashboard() {
-  const [filters, setFilters] = React.useState<ContentFilters>({ limit: 50, offset: 0, region: "us" });
+  const [filters, setFilters] = React.useState<ContentFilters>({
+    limit: 50,
+    offset: 0,
+    region: "us",
+    component_filters: ["has_fpo", "has_credit_card_fpo", "has_product_card", "has_cta_builder"],
+  });
   const [listModal, setListModal] = React.useState<ListModal>({ open: false, title: "" });
 
   const { data, isFetching } = useQuery({
@@ -721,22 +811,9 @@ function ContentDashboard() {
                 />
               </Space>
               <div style={{ gridColumn: "span 2" }}>
-                <Select
-                  mode="multiple"
-                  allowClear
-                  placeholder="Components…"
-                  aria-label="Filter by components"
-                  optionFilterProp="label"
-                  style={{ width: "100%" }}
-                  value={filters.component_filters ?? undefined}
-                  onChange={(v) => setFilter("component_filters", v as string[])}
-                  options={[
-                    { label: "Has FPO", value: "has_fpo" },
-                    { label: "Has Credit Card FPO", value: "has_credit_card_fpo" },
-                    { label: "Has Product Card", value: "has_product_card" },
-                    { label: "Has CTA Builder", value: "has_cta_builder" },
-                    { label: "Without FPO", value: "no_fpo" },
-                  ]}
+                <ComponentFilterDropdown
+                  value={filters.component_filters ?? []}
+                  onChange={(v) => setFilter("component_filters", v)}
                 />
               </div>
             </div>
@@ -781,6 +858,8 @@ function ContentDashboard() {
                   options={[
                     { label: "US (default)", value: "us" },
                     { label: "UK", value: "uk" },
+                    { label: "Canada", value: "ca" },
+                    { label: "Australia", value: "au" },
                     { label: "All regions", value: "all" },
                   ]}
                 />

@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"from app.main import app; print\\('backend OK'\\)\")",
+      "Bash(python -c \"from app.main import app; print\\('OK'\\)\")",
+      "Bash(python -c \"from app.main import app; from app.api.routes_content_beta import _peek_url_status; print\\('OK'\\)\")",
+      "Bash(python -c \"from app.main import app; from app.crawler.scrape import scrapingbee_peek_redirect; print\\('OK'\\)\")",
+      "Bash(python -c \"from app.api.routes_content import _apply_region_filter; print\\('OK'\\)\")",
+      "Bash(python -c \"from app.main import app; from app.ai.extract_beta import _extract_superlative; print\\('OK'\\)\")",
+      "Bash(python -c \"from app.api.routes_content import _apply_component_filters; print\\('OK'\\)\")",
+      "Bash(python -c \"from app.ai.extract_beta import _is_most_popular, _extract_superlative, _build_schema; s = _build_schema\\(\\); print\\('schema keys OK; is_most_popular present:', 'is_most_popular' in s['properties']['cards']['items']['properties']\\)\")",
+      "Bash(python -c \"from app.main import app; from app.services.content_airtable import content_airtable_service; print\\('service configured:', content_airtable_service is not None\\)\")",
+      "Bash(curl.exe -s \"http://localhost:8000/sem-api/content-api/admin/sync-airtable/status\")",
+      "Bash(mv /c/Users/MarcusJohnson/Documents/projects/sem-catalogue/frontend/app/content-beta/page.tsx /tmp/content-beta-runs-page.tsx)",
+      "Bash(mv /tmp/content-beta-runs-page.tsx /c/Users/MarcusJohnson/Documents/projects/sem-catalogue/frontend/app/content-beta/runs/page.tsx)",
+      "Bash(python -c \"from app.main import app; from app.api.routes_content_beta import list_beta_pages, list_beta_todo, sample_beta_todo, todo_catalogue; print\\('OK'\\)\")",
+      "Bash(aws --version)",
+      "Bash(aws configure *)",
+      "PowerShell(& 'c:\\\\Users\\\\MarcusJohnson\\\\Documents\\\\projects\\\\sem-catalogue\\\\backend\\\\scripts\\\\aws\\\\refresh_aws_creds.ps1')",
+      "Bash(aws s3 *)",
+      "PowerShell(Get-PSDrive C | Select-Object Name, @{N='UsedGB';E={[math]::Round\\($_.Used/1GB,2\\)}}, @{N='FreeGB';E={[math]::Round\\($_.Free/1GB,2\\)}}, @{N='TotalGB';E={[math]::Round\\(\\($_.Used + $_.Free\\)/1GB,2\\)}} | Format-Table -AutoSize)"
+    ]
+  }
+}

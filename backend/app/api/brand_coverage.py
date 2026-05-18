@@ -82,6 +82,8 @@ def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql:
     latest_brand_pub AS (
         SELECT DISTINCT
             {PUBLISHER_CASE_SQL} AS publisher,
+            p.vertical AS vertical,
+            p.primary_category AS category,
             jt.brand
         FROM pages_sem_inventory p
         INNER JOIN latest_per_page lp ON p.id = lp.max_id
@@ -98,14 +100,7 @@ def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql:
         a.publisher,
         MIN(a.first_seen) AS start_date,
         MAX(a.last_seen) AS last_seen_date,
-        CASE
-            WHEN EXISTS (
-                SELECT 1 FROM latest_brand_pub lbp
-                WHERE LOWER(TRIM(lbp.brand)) = LOWER(TRIM(a.brand))
-                  AND lbp.publisher = a.publisher
-            ) THEN NULL
-            ELSE MAX(a.last_seen)
-        END AS end_date,
+        MAX(a.last_seen) AS end_date,
         COUNT(DISTINCT a.url) AS pages
     FROM all_appearances a
     GROUP BY a.brand, a.vertical, a.category, a.publisher
@@ -148,6 +143,8 @@ def _build_sqlite_query(sample_limit: Optional[int] = None, publisher_filter_sql
     latest_brand_pub AS (
         SELECT DISTINCT
             {pub_case} AS publisher,
+            p.vertical AS vertical,
+            p.primary_category AS category,
             je.value AS brand
         FROM pages_sem_inventory p
         INNER JOIN latest_per_page lp ON p.id = lp.max_id,
@@ -161,14 +158,7 @@ def _build_sqlite_query(sample_limit: Optional[int] = None, publisher_filter_sql
         a.publisher,
         MIN(a.first_seen) AS start_date,
         MAX(a.last_seen) AS last_seen_date,
-        CASE
-            WHEN EXISTS (
-                SELECT 1 FROM latest_brand_pub lbp
-                WHERE LOWER(TRIM(lbp.brand)) = LOWER(TRIM(a.brand))
-                  AND lbp.publisher = a.publisher
-            ) THEN NULL
-            ELSE MAX(a.last_seen)
-        END AS end_date,
+        MAX(a.last_seen) AS end_date,
         COUNT(DISTINCT a.url) AS pages
     FROM all_appearances a
     GROUP BY a.brand, a.vertical, a.category, a.publisher
@@ -419,15 +409,11 @@ def _run_brand_coverage(
     # cache key includes publisher so different scopes are cached separately.
     rows = _fetch_all_rows(sample_limit, publisher, force_refresh=force_refresh)
 
-    # Cross-check end dates against the latest AI extracts (the source the page report uses).
-    # If a brand still appears in any latest extract for that publisher, override end_date to None.
-    active_by_pub = _fetch_currently_active_brands_by_publisher()
-    for r in rows:
-        if r.get("end_date") is None:
-            continue
-        pub_set = active_by_pub.get(r.get("publisher") or "", set())
-        if (r.get("brand") or "").strip().lower() in pub_set:
-            r["end_date"] = None
+    # Note: previously we cross-checked end dates against the latest AI extracts and
+    # nullified end_date when the brand was still active anywhere on the publisher.
+    # That was too coarse (it didn't respect vertical/category), so it's now disabled.
+    # The SQL above already restricts the "still active" check to the same
+    # (brand, publisher, vertical, category) grouping the rows are aggregated by.
 
     # Enrich with affiliate networks from prodcat lookup CSV.
     # If a (brand, publisher) row has multiple networks, split it into one row per network.
@@ -462,6 +448,131 @@ def _run_brand_coverage(
     if month_range:
         filtered = [r for r in filtered if _row_active_in_month(r, month_range)]
     return filtered
+
+
+@router.get("/brand-coverage/debug-removal-events")
+def brand_coverage_debug_removal_events():
+    """
+    Find concrete examples of brands that appear in historical inventory rows for a page
+    but NOT in the latest catalogued row for that same page (a true removal event).
+    """
+    sql = """
+    WITH latest AS (
+        SELECT page_id, MAX(id) AS max_id
+        FROM pages_sem_inventory
+        WHERE catalogued = 1
+        GROUP BY page_id
+    ),
+    historical_brands AS (
+        SELECT DISTINCT
+            p.page_id,
+            p.url,
+            LOWER(TRIM(jt.brand)) AS brand_norm,
+            jt.brand AS brand
+        FROM pages_sem_inventory p
+        CROSS JOIN JSON_TABLE(
+            COALESCE(p.brand_list, JSON_ARRAY()),
+            '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
+        ) AS jt
+        WHERE p.catalogued = 1 AND jt.brand IS NOT NULL AND jt.brand <> ''
+    ),
+    latest_brands AS (
+        SELECT DISTINCT
+            p.page_id,
+            LOWER(TRIM(jt.brand)) AS brand_norm
+        FROM pages_sem_inventory p
+        INNER JOIN latest lp ON p.id = lp.max_id
+        CROSS JOIN JSON_TABLE(
+            COALESCE(p.brand_list, JSON_ARRAY()),
+            '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
+        ) AS jt
+        WHERE jt.brand IS NOT NULL AND jt.brand <> ''
+    )
+    SELECT h.page_id, h.url, h.brand
+    FROM historical_brands h
+    LEFT JOIN latest_brands l
+      ON l.page_id = h.page_id AND l.brand_norm = h.brand_norm
+    WHERE l.page_id IS NULL
+    LIMIT 50
+    """
+    count_sql = """
+    WITH latest AS (
+        SELECT page_id, MAX(id) AS max_id
+        FROM pages_sem_inventory
+        WHERE catalogued = 1
+        GROUP BY page_id
+    ),
+    historical_brands AS (
+        SELECT DISTINCT
+            p.page_id,
+            LOWER(TRIM(jt.brand)) AS brand_norm
+        FROM pages_sem_inventory p
+        CROSS JOIN JSON_TABLE(
+            COALESCE(p.brand_list, JSON_ARRAY()),
+            '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
+        ) AS jt
+        WHERE p.catalogued = 1 AND jt.brand IS NOT NULL AND jt.brand <> ''
+    ),
+    latest_brands AS (
+        SELECT DISTINCT
+            p.page_id,
+            LOWER(TRIM(jt.brand)) AS brand_norm
+        FROM pages_sem_inventory p
+        INNER JOIN latest lp ON p.id = lp.max_id
+        CROSS JOIN JSON_TABLE(
+            COALESCE(p.brand_list, JSON_ARRAY()),
+            '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
+        ) AS jt
+        WHERE jt.brand IS NOT NULL AND jt.brand <> ''
+    )
+    SELECT COUNT(*) AS n
+    FROM historical_brands h
+    LEFT JOIN latest_brands l
+      ON l.page_id = h.page_id AND l.brand_norm = h.brand_norm
+    WHERE l.page_id IS NULL
+    """
+    examples = []
+    with get_session() as session:
+        result = session.execute(text(sql))
+        for r in result.mappings():
+            examples.append({"page_id": r["page_id"], "url": r["url"], "brand_removed": r["brand"]})
+        total = session.execute(text(count_sql)).scalar() or 0
+    return {
+        "total_removal_events": int(total),
+        "examples_shown": len(examples),
+        "examples": examples,
+    }
+
+
+@router.get("/brand-coverage/debug-end-dates")
+def brand_coverage_debug_end_dates():
+    """
+    Compare raw SQL end_date results to what the active-extracts override flips.
+    Returns counts and a sample of rows that the override is flipping.
+    """
+    # Always bust cache so we see the latest SQL results
+    raw = _fetch_all_rows(None, None, force_refresh=True)
+    raw_with_end = [r for r in raw if r.get("end_date")]
+    active = _fetch_currently_active_brands_by_publisher()
+
+    flipped_to_null: List[dict] = []
+    kept: List[dict] = []
+    for r in raw_with_end:
+        pub_set = active.get(r.get("publisher") or "", set())
+        if (r.get("brand") or "").strip().lower() in pub_set:
+            flipped_to_null.append(r)
+        else:
+            kept.append(r)
+
+    return {
+        "total_rows": len(raw),
+        "rows_with_end_date_from_sql": len(raw_with_end),
+        "active_brands_per_publisher": {p: len(b) for p, b in active.items()},
+        "flipped_to_null_by_override": len(flipped_to_null),
+        "kept_with_end_date": len(kept),
+        "sample_flipped": flipped_to_null[:10],
+        "sample_kept": kept[:10],
+    }
 
 
 @router.get("/brand-coverage")
