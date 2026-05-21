@@ -94,17 +94,20 @@ def recataloguer_ondemand_list() -> dict:
                     page_status,
                 ) = latest
 
-                # Insert a new uncatalogued record for this URL
+                # Insert a new uncatalogued record for this URL.
+                # url_normalized mirrors `url` (both are produced by
+                # app.utils.canonical.normalize_url) so the brand-coverage
+                # report can JOIN page_publish_status without missing new rows.
                 session.execute(
                     sa.text(
                         """
-                        INSERT INTO pages_sem_inventory 
-                        (page_id, url, canonical_url, status_code, primary_category, vertical,
+                        INSERT INTO pages_sem_inventory
+                        (page_id, url, url_normalized, canonical_url, status_code, primary_category, vertical,
                          template_type, has_coupons, has_promotions, brand_list, brand_positions,
                          product_list, product_positions, first_seen, last_seen, sessions,
                          airtable_id, channel, team, brand, catalogued, page_status)
                         VALUES
-                        (:page_id, :url, :canonical_url, 0, :primary_category, :vertical,
+                        (:page_id, :url, :url_normalized, :canonical_url, 0, :primary_category, :vertical,
                          :template_type, 0, 0, '[]', NULL,
                          '[]', NULL, :today, :today, NULL,
                          :airtable_id, :channel, :team, :brand, 0, :page_status)
@@ -113,6 +116,7 @@ def recataloguer_ondemand_list() -> dict:
                     {
                         "page_id": page_id,
                         "url": norm,
+                        "url_normalized": norm,
                         "canonical_url": canonical_url or norm,
                         "primary_category": primary_category,
                         "vertical": vertical,

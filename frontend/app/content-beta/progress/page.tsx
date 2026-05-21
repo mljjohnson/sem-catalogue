@@ -1,5 +1,10 @@
 "use client";
 
+// This page reads ?ids=... from the URL via useSearchParams, so it has nothing
+// to prerender statically. Forcing dynamic stops Next 15/Turbopack from
+// trying to prerender and failing on the missing Suspense boundary.
+export const dynamic = "force-dynamic";
+
 import "@ant-design/v5-patch-for-react-19";
 import React from "react";
 import Link from "next/link";
