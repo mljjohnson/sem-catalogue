@@ -176,13 +176,79 @@ async def catalogue_on_demand(body: CatalogueOnDemandRequest):
     }
 
 
+@router.get("/extracts/{page_id}/history")
+async def list_extract_history(page_id: str):
+    """List every historical AI extract for a page_id, newest first.
+
+    Used by the Page Details UI to populate a date dropdown so users can
+    navigate to older snapshots of the same page (e.g. to find when a brand
+    was first added or removed from brand_list).
+    """
+    with get_session() as session:
+        from app.models.tables import PageSEMInventory  # noqa: WPS433
+        inventory = (
+            session.execute(
+                select(PageSEMInventory)
+                .where(PageSEMInventory.page_id == page_id)
+                .order_by(PageSEMInventory.last_seen.desc())
+                .limit(1)
+            ).scalars().first()
+        )
+
+        # Primary lookup: by page_id
+        rows = (
+            session.execute(
+                select(PageAIExtract.id, PageAIExtract.created_at, PageAIExtract.url)
+                .where(PageAIExtract.page_id == page_id)
+                .order_by(PageAIExtract.id.desc())
+            ).all()
+        )
+
+        # Fallback: lookup by URL if page_id strategy returned nothing
+        # (mirrors the strategy used in get_latest_extract).
+        if not rows and inventory:
+            from app.utils.canonical import normalize_url  # noqa: WPS433
+            normalized_url = normalize_url(inventory.url)
+            rows = (
+                session.execute(
+                    select(PageAIExtract.id, PageAIExtract.created_at, PageAIExtract.url)
+                    .where(PageAIExtract.url == normalized_url)
+                    .order_by(PageAIExtract.id.desc())
+                ).all()
+            )
+            if not rows and inventory.url != normalized_url:
+                rows = (
+                    session.execute(
+                        select(PageAIExtract.id, PageAIExtract.created_at, PageAIExtract.url)
+                        .where(PageAIExtract.url == inventory.url)
+                        .order_by(PageAIExtract.id.desc())
+                    ).all()
+                )
+
+        return {
+            "page_id": page_id,
+            "url": inventory.url if inventory else None,
+            "items": [
+                {"extract_id": r.id, "created_at": r.created_at, "url": r.url}
+                for r in rows
+            ],
+        }
+
+
 @router.get("/extracts/{page_id}")
 async def get_latest_extract(
     page_id: str,
     request: Request,
+    extract_id: int | None = None,
     authorization: str | None = Header(None),
     user_info: dict = Depends(extract_user_info)
 ):
+    """Return an AI extract for a page.
+
+    By default returns the LATEST extract for the page_id. If extract_id is
+    passed, returns that specific historical extract (still constrained to the
+    given page_id for safety).
+    """
     with get_session() as session:
         # First check if page exists in inventory
         from app.models.tables import PageSEMInventory
@@ -191,16 +257,34 @@ async def get_latest_extract(
                 select(PageSEMInventory).where(PageSEMInventory.page_id == page_id).order_by(PageSEMInventory.last_seen.desc()).limit(1)
             ).scalars().first()
         )
-        
+
         if not inventory:
             return {"error": "Page not found"}
-        
+
+        # If a specific extract_id was requested, fetch that — but still scope to
+        # the page_id we were asked about so URLs can't be guessed.
+        if extract_id is not None:
+            latest = (
+                session.execute(
+                    select(PageAIExtract)
+                    .where(PageAIExtract.id == extract_id)
+                    .limit(1)
+                ).scalars().first()
+            )
+            # If the requested extract's page_id doesn't match, ignore it
+            # (could be a stale tab; fall through to latest).
+            if latest and latest.page_id != page_id:
+                latest = None
+        else:
+            latest = None
+
         # Check if it has been catalogued - Strategy 1: Look up by page_id (primary method)
-        latest = (
-            session.execute(
-                select(PageAIExtract).where(PageAIExtract.page_id == page_id).order_by(PageAIExtract.id.desc()).limit(1)
-            ).scalars().first()
-        )
+        if latest is None:
+            latest = (
+                session.execute(
+                    select(PageAIExtract).where(PageAIExtract.page_id == page_id).order_by(PageAIExtract.id.desc()).limit(1)
+                ).scalars().first()
+            )
         
         # Strategy 2: Fallback to URL lookup if no extract found by page_id
         # This handles cases where page_id differs between pages_sem_inventory and page_ai_extracts
@@ -318,6 +402,7 @@ async def get_latest_extract(
         
         return {
             "page_id": latest.page_id,
+            "extract_id": latest.id,
             "url": latest.url,
             "created_at": latest.created_at,
             "html_bytes": latest.html_bytes,

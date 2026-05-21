@@ -47,25 +47,41 @@ def _norm_sql_sqlite(col: str) -> str:
 
 def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql: str = "") -> str:
     sample_clause = f"ORDER BY p.id DESC LIMIT {int(sample_limit)}" if sample_limit else ""
+    # SEM-purist model WITH brand-history awareness:
+    #
+    # For each (brand, page), we track when the brand was first/last seen in
+    # the page's brand_list across the catalogue's crawl history. Combined
+    # with the page's Google Ads first/last traffic dates, the brand's
+    # effective active interval on the page is the INTERSECTION:
+    #
+    #   effective_start = MAX(brand_first_on_page, ads_first_traffic_date)
+    #   effective_end   = MIN(brand_last_on_page,  ads_last_traffic_date)
+    #
+    # If a brand was removed from a page before ads stopped, end_date reflects
+    # the removal date — not the page's last traffic date. This prevents
+    # ghost brands (e.g. a brand that appeared in exactly one crawl then
+    # vanished) from showing as currently active.
     return f"""
     WITH sampled AS (
-        SELECT p.id, p.page_id, p.url, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
+        SELECT p.id, p.page_id, p.url, p.url_normalized,
+               p.first_seen, p.last_seen,
+               p.vertical, p.primary_category, p.brand_list
         FROM pages_sem_inventory p
         WHERE p.catalogued = 1
         {publisher_filter_sql}
         {sample_clause}
     ),
-    all_appearances AS (
+    brand_appearances AS (
+        -- One row per (crawl, brand) — the brand was in brand_list at this crawl.
         SELECT
-            p.id,
-            p.page_id,
             p.url,
-            p.first_seen,
-            p.last_seen,
+            p.url_normalized,
             p.vertical,
             p.primary_category AS category,
             {PUBLISHER_CASE_SQL} AS publisher,
-            jt.brand
+            jt.brand,
+            p.first_seen AS crawl_start,
+            p.last_seen  AS crawl_end
         FROM sampled p
         CROSS JOIN JSON_TABLE(
             COALESCE(p.brand_list, JSON_ARRAY()),
@@ -73,96 +89,121 @@ def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql:
         ) AS jt
         WHERE jt.brand IS NOT NULL AND jt.brand <> ''
     ),
-    latest_per_page AS (
-        SELECT page_id, MAX(id) AS max_id
-        FROM pages_sem_inventory
-        WHERE catalogued = 1
-        GROUP BY page_id
+    brand_per_page AS (
+        -- Aggregate crawl dates per (brand, page). brand_last_on_page is the
+        -- most recent crawl that still had the brand in brand_list — once a
+        -- brand is removed in a later crawl, brand_last_on_page is frozen.
+        SELECT
+            url, url_normalized, vertical, category, publisher, brand,
+            MIN(crawl_start) AS brand_first_on_page,
+            MAX(crawl_end)   AS brand_last_on_page
+        FROM brand_appearances
+        GROUP BY url, url_normalized, vertical, category, publisher, brand
     ),
-    latest_brand_pub AS (
-        SELECT DISTINCT
-            {PUBLISHER_CASE_SQL} AS publisher,
-            p.vertical AS vertical,
-            p.primary_category AS category,
-            jt.brand
-        FROM pages_sem_inventory p
-        INNER JOIN latest_per_page lp ON p.id = lp.max_id
-        CROSS JOIN JSON_TABLE(
-            COALESCE(p.brand_list, JSON_ARRAY()),
-            '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
-        ) AS jt
-        WHERE jt.brand IS NOT NULL AND jt.brand <> ''
+    brand_page_effective AS (
+        -- Join ads-traffic data and compute the effective overlap interval.
+        SELECT
+            bp.brand,
+            bp.vertical,
+            bp.category,
+            bp.publisher,
+            bp.url,
+            bp.brand_first_on_page,
+            bp.brand_last_on_page,
+            ps.first_traffic_date,
+            ps.last_traffic_date,
+            GREATEST(bp.brand_first_on_page, ps.first_traffic_date) AS effective_start,
+            LEAST(bp.brand_last_on_page,    ps.last_traffic_date)   AS effective_end
+        FROM brand_per_page bp
+        LEFT JOIN page_publish_status ps
+            ON ps.url_normalized = bp.url_normalized COLLATE utf8mb4_unicode_ci
     )
     SELECT
-        a.brand,
-        a.vertical,
-        a.category,
-        a.publisher,
-        MIN(a.first_seen) AS start_date,
-        MAX(a.last_seen) AS last_seen_date,
-        MAX(a.last_seen) AS end_date,
-        COUNT(DISTINCT a.url) AS pages
-    FROM all_appearances a
-    GROUP BY a.brand, a.vertical, a.category, a.publisher
-    ORDER BY pages DESC, a.brand ASC
+        brand,
+        vertical,
+        category,
+        publisher,
+        MIN(CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                 THEN effective_start END) AS start_date,
+        MAX(CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                 THEN effective_end   END) AS end_date,
+        MAX(CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                 THEN effective_end   END) AS last_seen_date,
+        COUNT(DISTINCT url) AS pages,
+        COUNT(DISTINCT CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                            THEN url END) AS pages_with_ads
+    FROM brand_page_effective
+    GROUP BY brand, vertical, category, publisher
+    ORDER BY pages DESC, brand ASC
     """
 
 
 def _build_sqlite_query(sample_limit: Optional[int] = None, publisher_filter_sql: str = "") -> str:
     pub_case = PUBLISHER_CASE_SQL.replace("%%", "%")
     sample_clause = f"ORDER BY p.id DESC LIMIT {int(sample_limit)}" if sample_limit else ""
+    # SQLite mirror of the MySQL query. Uses MIN/MAX(a, b) for the GREATEST/LEAST
+    # equivalents — SQLite supports MIN/MAX with multiple arguments as the
+    # scalar variants (distinct from the aggregates of the same name).
     return f"""
     WITH sampled AS (
-        SELECT p.id, p.page_id, p.url, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
+        SELECT p.id, p.page_id, p.url, p.url_normalized,
+               p.first_seen, p.last_seen,
+               p.vertical, p.primary_category, p.brand_list
         FROM pages_sem_inventory p
         WHERE p.catalogued = 1
         {publisher_filter_sql}
         {sample_clause}
     ),
-    all_appearances AS (
+    brand_appearances AS (
         SELECT
-            p.id,
-            p.page_id,
             p.url,
-            p.first_seen,
-            p.last_seen,
+            p.url_normalized,
             p.vertical,
             p.primary_category AS category,
             {pub_case} AS publisher,
-            je.value AS brand
+            je.value AS brand,
+            p.first_seen AS crawl_start,
+            p.last_seen  AS crawl_end
         FROM sampled p,
              json_each(COALESCE(p.brand_list, '[]')) je
         WHERE je.value IS NOT NULL AND je.value <> ''
     ),
-    latest_per_page AS (
-        SELECT page_id, MAX(id) AS max_id
-        FROM pages_sem_inventory
-        WHERE catalogued = 1
-        GROUP BY page_id
+    brand_per_page AS (
+        SELECT
+            url, url_normalized, vertical, category, publisher, brand,
+            MIN(crawl_start) AS brand_first_on_page,
+            MAX(crawl_end)   AS brand_last_on_page
+        FROM brand_appearances
+        GROUP BY url, url_normalized, vertical, category, publisher, brand
     ),
-    latest_brand_pub AS (
-        SELECT DISTINCT
-            {pub_case} AS publisher,
-            p.vertical AS vertical,
-            p.primary_category AS category,
-            je.value AS brand
-        FROM pages_sem_inventory p
-        INNER JOIN latest_per_page lp ON p.id = lp.max_id,
-             json_each(COALESCE(p.brand_list, '[]')) je
-        WHERE je.value IS NOT NULL AND je.value <> ''
+    brand_page_effective AS (
+        SELECT
+            bp.brand, bp.vertical, bp.category, bp.publisher, bp.url,
+            bp.brand_first_on_page, bp.brand_last_on_page,
+            ps.first_traffic_date, ps.last_traffic_date,
+            MAX(bp.brand_first_on_page, ps.first_traffic_date) AS effective_start,
+            MIN(bp.brand_last_on_page,  ps.last_traffic_date)  AS effective_end
+        FROM brand_per_page bp
+        LEFT JOIN page_publish_status ps
+            ON ps.url_normalized = bp.url_normalized
     )
     SELECT
-        a.brand,
-        a.vertical,
-        a.category,
-        a.publisher,
-        MIN(a.first_seen) AS start_date,
-        MAX(a.last_seen) AS last_seen_date,
-        MAX(a.last_seen) AS end_date,
-        COUNT(DISTINCT a.url) AS pages
-    FROM all_appearances a
-    GROUP BY a.brand, a.vertical, a.category, a.publisher
-    ORDER BY pages DESC, a.brand ASC
+        brand,
+        vertical,
+        category,
+        publisher,
+        MIN(CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                 THEN effective_start END) AS start_date,
+        MAX(CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                 THEN effective_end   END) AS end_date,
+        MAX(CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                 THEN effective_end   END) AS last_seen_date,
+        COUNT(DISTINCT url) AS pages,
+        COUNT(DISTINCT CASE WHEN last_traffic_date IS NOT NULL AND effective_end >= effective_start
+                            THEN url END) AS pages_with_ads
+    FROM brand_page_effective
+    GROUP BY brand, vertical, category, publisher
+    ORDER BY pages DESC, brand ASC
     """
 
 
@@ -182,9 +223,16 @@ def _affiliate_lookup_path() -> Path:
 
 def _load_affiliate_networks() -> dict:
     """
-    Load the prodcat affiliate CSV once and return:
-      {(normalized_brand, publisher_or_None): set(network_names)}
-    Includes a (brand, None) bucket holding ALL networks across publishers as a fallback.
+    Load the prodcat affiliate CSV once and return a tuple of two lookups:
+      {
+        "by_brand": {(normalized_brand, publisher_or_None): set(network_names)},
+        "by_product": {product_id: network_name},
+      }
+
+    The by_brand map is the legacy lookup we used to attribute networks to a
+    whole brand+publisher (one row per network in the brand-coverage output).
+    The by_product map is the new, more precise lookup — for each product_id
+    seen in the AI extract listings on a page, we look up the network directly.
     """
     cache_key = ("__affiliate_lookup__",)
     now = time.time()
@@ -195,26 +243,166 @@ def _load_affiliate_networks() -> dict:
 
     path = _affiliate_lookup_path()
     if not path.exists():
+        empty = {"by_brand": {}, "by_product": {}}
         with _CACHE_LOCK:
-            _CACHE[cache_key] = {"timestamp": now, "rows": {}}
-        return {}
+            _CACHE[cache_key] = {"timestamp": now, "rows": empty}
+        return empty
 
-    lookup: dict = {}
+    by_brand: dict = {}
+    by_product: dict = {}
     with open(path, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
             brand = (row.get("brand_name") or "").strip().lower()
             network = (row.get("affiliate_network") or "").strip()
             pub_raw = (row.get("publisher") or "").strip().lower()
-            if not brand or not network:
+            product_id = (row.get("product_id") or "").strip()
+            if not network:
                 continue
-            pub = PRODCAT_PUBLISHER_TO_REPORT.get(pub_raw)
-            for key in ((brand, pub), (brand, None)):
-                lookup.setdefault(key, set()).add(network)
+            if product_id:
+                # Last write wins if duplicates exist — they shouldn't.
+                by_product[product_id] = network
+            if brand:
+                pub = PRODCAT_PUBLISHER_TO_REPORT.get(pub_raw)
+                for key in ((brand, pub), (brand, None)):
+                    by_brand.setdefault(key, set()).add(network)
+
+    lookups = {"by_brand": by_brand, "by_product": by_product}
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = {"timestamp": now, "rows": lookups}
+    return lookups
+
+
+def _fetch_brand_to_urls(publisher_for_sql: Optional[str] = None) -> dict:
+    """
+    Build a {(brand_lower, vertical, category, publisher): set(url_normalized_lower)}
+    mapping. Used alongside the brand-coverage main query so we can know which
+    URLs each brand row covers (for product-id network attribution).
+
+    Cached per publisher_for_sql (same scoping as _fetch_all_rows).
+    """
+    cache_key = ("__brand_to_urls__", publisher_for_sql)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _CACHE.get(cache_key)
+        if cached and (now - cached["timestamp"] < _CACHE_TTL_SECONDS):
+            return cached["rows"]
+
+    dialect = engine.dialect.name
+    pub_filter = PUBLISHER_URL_FILTER.get(publisher_for_sql or "", "")
+    if dialect == "sqlite":
+        pub_case = PUBLISHER_CASE_SQL.replace("%%", "%")
+        sql = f"""
+            SELECT
+                LOWER(je.value) AS brand,
+                p.vertical AS vertical,
+                p.primary_category AS category,
+                {pub_case} AS publisher,
+                p.url_normalized AS url_normalized
+            FROM pages_sem_inventory p,
+                 json_each(COALESCE(p.brand_list, '[]')) je
+            WHERE p.catalogued = 1
+              {pub_filter}
+              AND je.value IS NOT NULL AND je.value <> ''
+              AND p.url_normalized IS NOT NULL
+        """
+    else:
+        sql = f"""
+            SELECT
+                LOWER(jt.brand) AS brand,
+                p.vertical AS vertical,
+                p.primary_category AS category,
+                {PUBLISHER_CASE_SQL} AS publisher,
+                p.url_normalized AS url_normalized
+            FROM pages_sem_inventory p
+            CROSS JOIN JSON_TABLE(
+                COALESCE(p.brand_list, JSON_ARRAY()),
+                '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
+            ) AS jt
+            WHERE p.catalogued = 1
+              {pub_filter}
+              AND jt.brand IS NOT NULL AND jt.brand <> ''
+              AND p.url_normalized IS NOT NULL
+        """
+
+    mapping: dict = {}
+    with get_session() as session:
+        for r in session.execute(text(sql)).mappings():
+            key = (r["brand"], r["vertical"], r["category"], r["publisher"])
+            mapping.setdefault(key, set()).add(r["url_normalized"])
 
     with _CACHE_LOCK:
-        _CACHE[cache_key] = {"timestamp": now, "rows": lookup}
-    return lookup
+        _CACHE[cache_key] = {"timestamp": now, "rows": mapping}
+    return mapping
+
+
+def _fetch_brand_page_item_ids() -> dict:
+    """
+    Build a {(url_normalized_lowercased, brand_lowercased): set(item_id)} map
+    from the LATEST AI extract per page_id.
+
+    Used to attribute affiliate networks at the product level: for each brand
+    row in the coverage report, we look up which item_ids the brand has on
+    each of its pages, then resolve each item_id to a network via the
+    by_product lookup.
+
+    Cached for the same TTL as the rest of the report.
+    """
+    cache_key = ("__brand_page_item_ids__",)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _CACHE.get(cache_key)
+        if cached and (now - cached["timestamp"] < _CACHE_TTL_SECONDS):
+            return cached["rows"]
+
+    sql = """
+    WITH latest_extracts AS (
+        SELECT page_id, MAX(id) AS max_id
+        FROM page_ai_extracts
+        GROUP BY page_id
+    )
+    SELECT e.url, e.data
+    FROM page_ai_extracts e
+    INNER JOIN latest_extracts le ON e.id = le.max_id
+    """
+
+    import json as _json
+    from app.utils.canonical import normalize_url as _canonical_normalize
+
+    result: dict = {}
+    with get_session() as session:
+        rows = session.execute(text(sql))
+        for r in rows.mappings():
+            raw_url = r["url"] or ""
+            if not raw_url:
+                continue
+            data = r["data"]
+            if isinstance(data, str):
+                try:
+                    data = _json.loads(data)
+                except Exception:
+                    continue
+            if not isinstance(data, dict):
+                continue
+            listings = data.get("listings") or []
+            if not isinstance(listings, list):
+                continue
+            # Normalize the URL so it matches whatever's in pages_sem_inventory.
+            url_norm = _canonical_normalize(raw_url) or raw_url
+            for li in listings:
+                if not isinstance(li, dict):
+                    continue
+                brand_raw = li.get("brand_name") or li.get("brand")
+                item_id = li.get("item_id")
+                if not brand_raw or not item_id:
+                    continue
+                brand_norm = str(brand_raw).strip().lower()
+                key = (url_norm, brand_norm)
+                result.setdefault(key, set()).add(str(item_id).strip())
+
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = {"timestamp": now, "rows": result}
+    return result
 
 
 PUBLISHER_URL_FILTER = {
@@ -300,6 +488,7 @@ def _fetch_all_rows(sample_limit: Optional[int], publisher_for_sql: Optional[str
     with get_session() as session:
         result = session.execute(text(sql))
         for r in result.mappings():
+            pages_with_ads = int(r["pages_with_ads"] or 0)
             rows.append({
                 "brand": r["brand"],
                 "vertical": r["vertical"],
@@ -309,6 +498,8 @@ def _fetch_all_rows(sample_limit: Optional[int], publisher_for_sql: Optional[str
                 "end_date": _to_iso(r["end_date"]),
                 "last_seen_date": _to_iso(r["last_seen_date"]),
                 "pages": int(r["pages"] or 0),
+                "pages_with_ads": pages_with_ads,
+                "sem_active": pages_with_ads > 0,
             })
 
     with _CACHE_LOCK:
@@ -404,29 +595,61 @@ def _run_brand_coverage(
     sample_limit: Optional[int] = None,
     month: Optional[str] = None,
     force_refresh: bool = False,
+    include_inactive: bool = False,
 ) -> List[dict]:
     # Fetch the full result set (cached). Push publisher into SQL only if it narrows scan;
     # cache key includes publisher so different scopes are cached separately.
     rows = _fetch_all_rows(sample_limit, publisher, force_refresh=force_refresh)
 
-    # Note: previously we cross-checked end dates against the latest AI extracts and
-    # nullified end_date when the brand was still active anywhere on the publisher.
-    # That was too coarse (it didn't respect vertical/category), so it's now disabled.
-    # The SQL above already restricts the "still active" check to the same
-    # (brand, publisher, vertical, category) grouping the rows are aggregated by.
+    # SEM-purist filter: brands whose pages have NO ads data are hidden by
+    # default. The frontend toggles `include_inactive=true` to re-add them.
+    if not include_inactive:
+        rows = [r for r in rows if r.get("sem_active")]
 
-    # Enrich with affiliate networks from prodcat lookup CSV.
-    # If a (brand, publisher) row has multiple networks, split it into one row per network.
+    # Enrich with affiliate networks. Two strategies, in priority order:
+    #
+    # 1. PRODUCT-LEVEL (preferred): for each brand row, find the product IDs
+    #    actually listed under that brand on the brand's pages (from the
+    #    latest AI extract per page). Each product_id maps to exactly one
+    #    network. Show only the networks of products that are really there —
+    #    not the brand's full list of networks across all publishers.
+    #
+    # 2. BRAND-LEVEL FALLBACK: if no product IDs are found for a brand (e.g.
+    #    listings without item_id, or no AI extract for the page), fall back
+    #    to the old behaviour of using the brand+publisher lookup. Keeps us
+    #    from blanking out brands we can't resolve at the product level yet.
     network_lookup = _load_affiliate_networks()
+    by_brand_lookup = network_lookup["by_brand"]
+    by_product_lookup = network_lookup["by_product"]
+    brand_to_urls = _fetch_brand_to_urls(publisher_for_sql=publisher)
+    brand_page_items = _fetch_brand_page_item_ids()
+
     expanded: List[dict] = []
     for r in rows:
         brand_norm = (r.get("brand") or "").strip().lower()
-        publisher = r.get("publisher") or None
-        nets = sorted(
-            network_lookup.get((brand_norm, publisher))
-            or network_lookup.get((brand_norm, None))
-            or set()
-        )
+        row_publisher = r.get("publisher") or None
+        row_vertical = r.get("vertical")
+        row_category = r.get("category")
+
+        # Step 1: try product-level resolution
+        urls_for_brand = brand_to_urls.get((brand_norm, row_vertical, row_category, row_publisher), set())
+        product_networks: set = set()
+        for u in urls_for_brand:
+            for item_id in brand_page_items.get((u, brand_norm), set()):
+                net = by_product_lookup.get(item_id)
+                if net:
+                    product_networks.add(net)
+
+        if product_networks:
+            nets = sorted(product_networks)
+        else:
+            # Step 2: brand-level fallback
+            nets = sorted(
+                by_brand_lookup.get((brand_norm, row_publisher))
+                or by_brand_lookup.get((brand_norm, None))
+                or set()
+            )
+
         if not nets:
             expanded.append({**r, "network": None})
         else:
@@ -446,8 +669,186 @@ def _run_brand_coverage(
 
     month_range = _parse_month(month)
     if month_range:
-        filtered = [r for r in filtered if _row_active_in_month(r, month_range)]
+        # Brands without ads data have None for both dates and would otherwise
+        # always be filtered out by month overlap. When include_inactive=True
+        # we keep them visible even when the month filter is active — the UI
+        # will denote them as "not active in period".
+        if include_inactive:
+            filtered = [
+                r for r in filtered
+                if not r.get("sem_active") or _row_active_in_month(r, month_range)
+            ]
+        else:
+            filtered = [r for r in filtered if _row_active_in_month(r, month_range)]
     return filtered
+
+
+@router.get("/brand-coverage/debug-sem-dates")
+def brand_coverage_debug_sem_dates(
+    publisher: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, description="Max rows to return"),
+):
+    """
+    For each (brand, vertical, category, publisher) group, compare:
+      - current_start / current_end:  derived from pages_sem_inventory crawl data
+                                       (MIN(first_seen) / MAX(last_seen)).
+      - proposed_start / proposed_end: derived from Google Ads traffic
+                                       (MIN(first_traffic_date) / MAX(last_traffic_date))
+                                       across the brand's pages that have ads data.
+      - sem_active: false if NO page where the brand appears has any ads data
+                    (brand would disappear from default report; togglable in UI).
+
+    The point is to spot-check the move from crawl-based to SEM-based dates
+    before flipping the main report.
+    """
+    dialect = engine.dialect.name
+    pub_filter = PUBLISHER_URL_FILTER.get(publisher or "", "")
+
+    if dialect == "sqlite":
+        unnest_clause = ", json_each(COALESCE(p.brand_list, '[]')) je"
+        brand_col = "je.value"
+        join_ps = "LEFT JOIN page_publish_status ps ON ps.url_normalized = p.url_normalized"
+        pub_case = PUBLISHER_CASE_SQL.replace("%%", "%")
+    else:
+        unnest_clause = """
+            CROSS JOIN JSON_TABLE(
+                COALESCE(p.brand_list, JSON_ARRAY()),
+                '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
+            ) AS jt
+        """
+        brand_col = "jt.brand"
+        # Both sides normalized now via pages_sem_inventory.url_normalized.
+        # page_publish_status.url_normalized still uses MySQL 8 default
+        # (utf8mb4_0900_ai_ci); pages_sem_inventory.url_normalized is
+        # utf8mb4_unicode_ci. Coerce here — a separate migration can align
+        # them properly later.
+        join_ps = (
+            "LEFT JOIN page_publish_status ps "
+            "ON ps.url_normalized = p.url_normalized COLLATE utf8mb4_0900_ai_ci"
+        )
+        pub_case = PUBLISHER_CASE_SQL
+
+    sql = f"""
+        WITH sampled AS (
+            SELECT p.id, p.url, p.url_normalized, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
+            FROM pages_sem_inventory p
+            WHERE p.catalogued = 1
+            {pub_filter}
+        ),
+        appearances AS (
+            SELECT
+                p.url,
+                p.first_seen,
+                p.last_seen,
+                p.vertical,
+                p.primary_category AS category,
+                {pub_case} AS publisher,
+                {brand_col} AS brand,
+                ps.first_traffic_date,
+                ps.last_traffic_date
+            FROM sampled p
+            {unnest_clause}
+            {join_ps}
+            WHERE {brand_col} IS NOT NULL AND {brand_col} <> ''
+        )
+        SELECT
+            brand,
+            vertical,
+            category,
+            publisher,
+            MIN(first_seen)                       AS current_start_date,
+            MAX(last_seen)                        AS current_end_date,
+            MIN(first_traffic_date)               AS proposed_start_date,
+            MAX(last_traffic_date)                AS proposed_end_date,
+            COUNT(DISTINCT url)                   AS total_pages,
+            COUNT(DISTINCT CASE WHEN last_traffic_date IS NOT NULL THEN url END)
+                                                  AS pages_with_ads,
+            SUM(CASE WHEN last_traffic_date IS NOT NULL THEN 1 ELSE 0 END)
+                                                  AS appearances_with_ads
+        FROM appearances
+        GROUP BY brand, vertical, category, publisher
+        ORDER BY total_pages DESC, brand ASC
+        LIMIT :limit
+    """
+
+    summary_sql = f"""
+        WITH sampled AS (
+            SELECT p.id, p.url, p.url_normalized, p.brand_list
+            FROM pages_sem_inventory p
+            WHERE p.catalogued = 1
+            {pub_filter}
+        ),
+        appearances AS (
+            SELECT
+                p.url,
+                {brand_col} AS brand,
+                ps.last_traffic_date
+            FROM sampled p
+            {unnest_clause}
+            {join_ps}
+            WHERE {brand_col} IS NOT NULL AND {brand_col} <> ''
+        ),
+        per_brand AS (
+            SELECT
+                brand,
+                COUNT(DISTINCT url) AS total_pages,
+                COUNT(DISTINCT CASE WHEN last_traffic_date IS NOT NULL THEN url END) AS pages_with_ads
+            FROM appearances
+            GROUP BY brand
+        )
+        SELECT
+            COUNT(*) AS total_brands,
+            SUM(CASE WHEN pages_with_ads > 0 THEN 1 ELSE 0 END) AS brands_with_ads,
+            SUM(CASE WHEN pages_with_ads = 0 THEN 1 ELSE 0 END) AS brands_without_ads
+        FROM per_brand
+    """
+
+    def _to_iso(v):
+        if v is None:
+            return None
+        if hasattr(v, "isoformat"):
+            return v.isoformat()
+        return str(v)
+
+    summary = {
+        "total_brands": 0,
+        "brands_with_ads": 0,
+        "brands_without_ads": 0,
+    }
+    rows = []
+
+    with get_session() as session:
+        try:
+            srow = session.execute(text(summary_sql)).mappings().first()
+            if srow:
+                summary["total_brands"] = int(srow["total_brands"] or 0)
+                summary["brands_with_ads"] = int(srow["brands_with_ads"] or 0)
+                summary["brands_without_ads"] = int(srow["brands_without_ads"] or 0)
+        except Exception as ex:  # noqa: BLE001
+            summary["error"] = str(ex)
+
+        result = session.execute(text(sql), {"limit": int(limit)})
+        for r in result.mappings():
+            sem_active = (r["pages_with_ads"] or 0) > 0
+            rows.append({
+                "brand": r["brand"],
+                "vertical": r["vertical"],
+                "category": r["category"],
+                "publisher": r["publisher"],
+                "current_start_date": _to_iso(r["current_start_date"]),
+                "current_end_date": _to_iso(r["current_end_date"]),
+                "proposed_start_date": _to_iso(r["proposed_start_date"]),
+                "proposed_end_date": _to_iso(r["proposed_end_date"]),
+                "total_pages": int(r["total_pages"] or 0),
+                "pages_with_ads": int(r["pages_with_ads"] or 0),
+                "sem_active": sem_active,
+            })
+
+    return {
+        "summary": summary,
+        "shown": len(rows),
+        "rows": rows,
+    }
 
 
 @router.get("/brand-coverage/debug-removal-events")
@@ -583,8 +984,13 @@ def brand_coverage(
     sample_limit: Optional[int] = Query(default=None, description="Limit inventory rows scanned (newest first) — for fast testing on a subset"),
     month: Optional[str] = Query(default=None, description="Filter to brands active during this month (YYYY-MM)"),
     force_refresh: bool = Query(default=False, description="Bypass server-side cache and re-run the aggregation"),
+    include_inactive: bool = Query(default=False, description="Include brands with no Google Ads activity (hidden by default)"),
 ):
-    rows = _run_brand_coverage(publisher, vertical, brand_search, sample_limit, month, force_refresh=force_refresh)
+    rows = _run_brand_coverage(
+        publisher, vertical, brand_search, sample_limit, month,
+        force_refresh=force_refresh,
+        include_inactive=include_inactive,
+    )
     return {"items": rows, "total": len(rows)}
 
 
@@ -595,9 +1001,20 @@ def brand_coverage_pages(
     vertical: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
     sample_limit: Optional[int] = Query(default=None),
-    month: Optional[str] = Query(default=None),
+    month: Optional[str] = Query(default=None),  # kept for backwards compat; ignored
 ):
-    """Return the distinct URLs for a given (brand, publisher, vertical, category) cell."""
+    """Return all distinct URLs for a given (brand, publisher, vertical, category) cell.
+
+    Each row includes BOTH the crawl-based dates (from pages_sem_inventory) AND
+    the SEM ads-based dates (from page_publish_status, joined on url_normalized).
+    The two answer different questions:
+      - crawl first_seen/last_seen: when did our crawler see this brand on this page
+      - ads first_traffic_date/last_traffic_date: when did Google Ads send paid
+        traffic to this page (regardless of which brands were listed at the time)
+
+    No month filter is applied — the modal should show every page so the count
+    matches the report's Pages column. Sort puts ads-active pages first.
+    """
     dialect = engine.dialect.name
     pub_filter = PUBLISHER_URL_FILTER.get(publisher or "", "")
     sample_clause = f"ORDER BY p.id DESC LIMIT {int(sample_limit)}" if sample_limit else ""
@@ -616,39 +1033,61 @@ def brand_coverage_pages(
     if dialect == "sqlite":
         unnest = "json_each(COALESCE(p.brand_list, '[]')) je"
         brand_col = "je.value"
+        join_ps = "LEFT JOIN page_publish_status ps ON ps.url_normalized = p.url_normalized"
         sql = f"""
         WITH sampled AS (
-            SELECT p.id, p.page_id, p.url, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
+            SELECT p.id, p.page_id, p.url, p.url_normalized, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
             FROM pages_sem_inventory p
             WHERE p.catalogued = 1 {pub_filter} {sample_clause}
         )
-        SELECT p.url, MAX(p.page_id) AS page_id, MIN(p.first_seen) AS first_seen, MAX(p.last_seen) AS last_seen
+        SELECT
+            p.url,
+            MAX(p.page_id) AS page_id,
+            MIN(p.first_seen) AS first_seen,
+            MAX(p.last_seen) AS last_seen,
+            MIN(ps.first_traffic_date) AS first_traffic_date,
+            MAX(ps.last_traffic_date) AS last_traffic_date,
+            MAX(ps.total_clicks) AS total_clicks
         FROM sampled p, {unnest}
+        {join_ps}
         WHERE {brand_col} = :brand
           {vertical_clause}
           {category_clause}
         GROUP BY p.url
-        ORDER BY MAX(p.last_seen) DESC, p.url ASC
+        ORDER BY last_traffic_date IS NULL, last_traffic_date DESC, last_seen DESC, p.url ASC
         LIMIT 5000
         """
     else:
+        # Collation: page_publish_status uses utf8mb4_0900_ai_ci (MySQL 8 default).
+        join_ps = (
+            "LEFT JOIN page_publish_status ps "
+            "ON ps.url_normalized = p.url_normalized COLLATE utf8mb4_0900_ai_ci"
+        )
         sql = f"""
         WITH sampled AS (
-            SELECT p.id, p.page_id, p.url, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
+            SELECT p.id, p.page_id, p.url, p.url_normalized, p.first_seen, p.last_seen, p.vertical, p.primary_category, p.brand_list
             FROM pages_sem_inventory p
             WHERE p.catalogued = 1 {pub_filter} {sample_clause}
         )
-        SELECT p.url, MAX(p.page_id) AS page_id, MIN(p.first_seen) AS first_seen, MAX(p.last_seen) AS last_seen
+        SELECT
+            p.url,
+            MAX(p.page_id) AS page_id,
+            MIN(p.first_seen) AS first_seen,
+            MAX(p.last_seen) AS last_seen,
+            MIN(ps.first_traffic_date) AS first_traffic_date,
+            MAX(ps.last_traffic_date) AS last_traffic_date,
+            MAX(ps.total_clicks) AS total_clicks
         FROM sampled p
         CROSS JOIN JSON_TABLE(
             COALESCE(p.brand_list, JSON_ARRAY()),
             '$[*]' COLUMNS (brand VARCHAR(255) PATH '$')
         ) AS jt
+        {join_ps}
         WHERE jt.brand = :brand
           {vertical_clause}
           {category_clause}
         GROUP BY p.url
-        ORDER BY MAX(p.last_seen) DESC, p.url ASC
+        ORDER BY (MAX(ps.last_traffic_date) IS NULL), MAX(ps.last_traffic_date) DESC, MAX(p.last_seen) DESC, p.url ASC
         LIMIT 5000
         """
 
@@ -665,7 +1104,6 @@ def brand_coverage_pages(
             return v.isoformat()
         return str(v)
 
-    month_range = _parse_month(month)
     urls = []
     seen = set()
     with get_session() as session:
@@ -675,20 +1113,16 @@ def brand_coverage_pages(
             if url in seen:
                 continue
             seen.add(url)
-            entry = {
+            urls.append({
                 "url": url,
                 "page_id": r["page_id"],
                 "first_seen": _to_iso(r["first_seen"]),
                 "last_seen": _to_iso(r["last_seen"]),
-            }
-            if month_range:
-                # Apply same overlap test
-                if not _row_active_in_month(
-                    {"start_date": entry["first_seen"], "end_date": entry["last_seen"]},
-                    month_range,
-                ):
-                    continue
-            urls.append(entry)
+                "first_traffic_date": _to_iso(r["first_traffic_date"]),
+                "last_traffic_date": _to_iso(r["last_traffic_date"]),
+                "total_clicks": int(r["total_clicks"] or 0) if r["total_clicks"] is not None else 0,
+                "sem_active": r["last_traffic_date"] is not None,
+            })
     return {"items": urls, "total": len(urls)}
 
 
@@ -699,20 +1133,39 @@ def brand_coverage_csv(
     brand_search: Optional[str] = Query(default=None),
     sample_limit: Optional[int] = Query(default=None),
     month: Optional[str] = Query(default=None),
+    include_inactive: bool = Query(default=False),
 ):
-    rows = _run_brand_coverage(publisher, vertical, brand_search, sample_limit, month)
+    rows = _run_brand_coverage(
+        publisher, vertical, brand_search, sample_limit, month,
+        include_inactive=include_inactive,
+    )
 
     buf = io.BytesIO()
     buf.write(b"\xef\xbb\xbf")
     text_buf = io.StringIO()
     writer = csv.DictWriter(
         text_buf,
-        fieldnames=["brand", "vertical", "category", "publisher", "network", "start_date", "end_date", "last_seen_date", "pages"],
+        fieldnames=[
+            "brand", "vertical", "category", "publisher", "network",
+            "start_date", "end_date", "last_seen_date",
+            "pages", "pages_with_ads", "sem_active",
+        ],
     )
     writer.writeheader()
     for row in rows:
-        out = {k: row.get(k) for k in ["brand", "vertical", "category", "publisher", "start_date", "end_date", "last_seen_date", "pages"]}
-        out["network"] = row.get("network") or ""
+        out = {
+            "brand": row.get("brand"),
+            "vertical": row.get("vertical"),
+            "category": row.get("category"),
+            "publisher": row.get("publisher"),
+            "network": row.get("network") or "",
+            "start_date": row.get("start_date"),
+            "end_date": row.get("end_date"),
+            "last_seen_date": row.get("last_seen_date"),
+            "pages": row.get("pages") or 0,
+            "pages_with_ads": row.get("pages_with_ads") or 0,
+            "sem_active": "yes" if row.get("sem_active") else "no",
+        }
         writer.writerow(out)
     buf.write(text_buf.getvalue().encode("utf-8"))
     buf.seek(0)
