@@ -223,16 +223,23 @@ def _affiliate_lookup_path() -> Path:
 
 def _load_affiliate_networks() -> dict:
     """
-    Load the prodcat affiliate CSV once and return a tuple of two lookups:
+    Load affiliate-network attribution from the prodcat_lookup DB table and
+    return two lookups:
       {
         "by_brand": {(normalized_brand, publisher_or_None): set(network_names)},
         "by_product": {product_id: network_name},
       }
 
-    The by_brand map is the legacy lookup we used to attribute networks to a
-    whole brand+publisher (one row per network in the brand-coverage output).
-    The by_product map is the new, more precise lookup — for each product_id
+    The by_brand map is the legacy lookup (one row per network in the report
+    output). The by_product map is the precise lookup — for each product_id
     seen in the AI extract listings on a page, we look up the network directly.
+
+    Historical note: this used to read from
+    backend/data/exports/prodcat_affiliate_lookup.csv, but that CSV was
+    gitignored and missing in the deployed container, so the report blanked
+    networks. Replaced with the prodcat_lookup table (loaded via
+    scripts/import_prodcat_lookup.py). Falls back to the CSV if the table
+    is empty, so dev environments without a fresh import still work.
     """
     cache_key = ("__affiliate_lookup__",)
     now = time.time()
@@ -241,31 +248,49 @@ def _load_affiliate_networks() -> dict:
         if cached and (now - cached["timestamp"] < _CACHE_TTL_SECONDS):
             return cached["rows"]
 
-    path = _affiliate_lookup_path()
-    if not path.exists():
-        empty = {"by_brand": {}, "by_product": {}}
-        with _CACHE_LOCK:
-            _CACHE[cache_key] = {"timestamp": now, "rows": empty}
-        return empty
-
     by_brand: dict = {}
     by_product: dict = {}
-    with open(path, "r", encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            brand = (row.get("brand_name") or "").strip().lower()
-            network = (row.get("affiliate_network") or "").strip()
-            pub_raw = (row.get("publisher") or "").strip().lower()
-            product_id = (row.get("product_id") or "").strip()
-            if not network:
-                continue
-            if product_id:
-                # Last write wins if duplicates exist — they shouldn't.
-                by_product[product_id] = network
-            if brand:
-                pub = PRODCAT_PUBLISHER_TO_REPORT.get(pub_raw)
-                for key in ((brand, pub), (brand, None)):
-                    by_brand.setdefault(key, set()).add(network)
+
+    def _ingest(brand_raw: str, network: str, pub_raw: str, product_id: str) -> None:
+        brand = (brand_raw or "").strip().lower()
+        network = (network or "").strip()
+        pub_raw = (pub_raw or "").strip().lower()
+        product_id = (product_id or "").strip()
+        if not network:
+            return
+        if product_id:
+            by_product[product_id] = network
+        if brand:
+            pub = PRODCAT_PUBLISHER_TO_REPORT.get(pub_raw)
+            for key in ((brand, pub), (brand, None)):
+                by_brand.setdefault(key, set()).add(network)
+
+    # Primary: DB table
+    try:
+        with get_session() as session:
+            rows = session.execute(text("""
+                SELECT product_id, brand_name, publisher, affiliate_network
+                FROM prodcat_lookup
+            """)).all()
+        for r in rows:
+            _ingest(r.brand_name, r.affiliate_network, r.publisher, r.product_id)
+    except Exception:
+        # Table might not exist yet on a brand-new DB. Fall through to CSV.
+        rows = []
+
+    # Fallback: CSV (dev environments that haven't run import_prodcat_lookup)
+    if not by_product and not by_brand:
+        path = _affiliate_lookup_path()
+        if path.exists():
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    _ingest(
+                        row.get("brand_name", ""),
+                        row.get("affiliate_network", ""),
+                        row.get("publisher", ""),
+                        row.get("product_id", ""),
+                    )
 
     lookups = {"by_brand": by_brand, "by_product": by_product}
     with _CACHE_LOCK:
