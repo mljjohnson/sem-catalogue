@@ -128,6 +128,7 @@ class ContentPage(Base):
     channel = Column(String(255), nullable=True)
     team = Column(String(255), nullable=True)
     brand = Column(String(255), nullable=True)
+    page_type = Column(String(128), nullable=True, index=True)  # DE: Page Type from Airtable
     page_status = Column(String(50), nullable=True)
 
 
@@ -221,6 +222,7 @@ class ContentBetaRun(Base):
     cards_returned = Column(Integer, nullable=False, default=0)
     cards = Column(JSON, nullable=False, default=list)
     debug = Column(JSON, nullable=False, default=dict)
+    validation = Column(JSON, nullable=True)  # Latest validation result (vision LLM check)
 
 
 class AdminUser(Base):

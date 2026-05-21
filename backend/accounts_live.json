@@ -1,0 +1,1581 @@
+{
+  "master_mcc": "6479367604",
+  "generated_at": "2026-05-19T15:14:49.771364",
+  "leaf_accounts": [
+    {
+      "customer_id": "4664881095",
+      "name": "Bild.de Health - Meal Delivery",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 3
+    },
+    {
+      "customer_id": "4846727949",
+      "name": "Bild.de SMB - CRM Systems",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 3
+    },
+    {
+      "customer_id": "3151551372",
+      "name": "Bild.de SMB - Email Marketing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 3
+    },
+    {
+      "customer_id": "7034424578",
+      "name": "Bild.de SMB - Hosting",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 3
+    },
+    {
+      "customer_id": "2461296791",
+      "name": "Bild.de SMB - Project Management",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 3
+    },
+    {
+      "customer_id": "8378611556",
+      "name": "CC - Insurance - Pet Insurance",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2477594560",
+      "name": "DollarGeek - FinServ - Debt Relief",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5858237100",
+      "name": "DollarGeek - FinServ - Tax Consolidation",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6306939743",
+      "name": "DreamAdvisor - Mattresses (Health)",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2000721103",
+      "name": "Expertise - Antivirus",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5626827852",
+      "name": "Expertise - Debt Consolidation",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1661018119",
+      "name": "Expertise - Debt Relief",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8999222796",
+      "name": "Expertise - LLC Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1162640370",
+      "name": "Expertise - Payroll",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9638886119",
+      "name": "Expertise - Personal Loans",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8951719323",
+      "name": "Expertise - Pet Insurance",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5072380901",
+      "name": "Expertise - SEO Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2232338146",
+      "name": "Expertise - Tax Consolidation",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3725890870",
+      "name": "Expertise - Travel Insurance",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4713267447",
+      "name": "Expertise - VPN",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1345790623",
+      "name": "Expertise - Web Hosting",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3497606339",
+      "name": "Expertise - Website Builders",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "7916309088",
+      "name": "Expertise Health - TRT",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9364480611",
+      "name": "Expertise Health - Weight Loss Meds",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7595865454",
+      "name": "Expertise Home - Auto Warranty",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4171525631",
+      "name": "Expertise Home - Car Shipping",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3258141542",
+      "name": "Expertise Home - Gutters",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1385113666",
+      "name": "Expertise Home - Home Warranty",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1824183496",
+      "name": "Expertise Home - Moving",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4456799395",
+      "name": "FA D - F",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "9082609243",
+      "name": "FA D - G",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "6041708295",
+      "name": "FA D - H",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "9686095694",
+      "name": "FA D - I",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "8443525674",
+      "name": "FA D - U",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "9995935554",
+      "name": "FA D - V",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "1555226611",
+      "name": "FA D - W",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "3822067882",
+      "name": "FA D - X",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 2
+    },
+    {
+      "customer_id": "2439538217",
+      "name": "Forbes - Vetted - Automatic Litter Boxes",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2021374305",
+      "name": "Forbes - Vetted - Bed Frames",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5463185090",
+      "name": "Forbes - Vetted - Dog Food",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7250737837",
+      "name": "Forbes - Vetted - Glasses",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4003280721",
+      "name": "Forbes - Vetted - Jewelry Online",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8760450395",
+      "name": "Forbes - Vetted - Mattresses",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5385574344",
+      "name": "Forbes - Vetted - Treadmills",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9585207964",
+      "name": "Forbes - Vetted - eBikes",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6783607754",
+      "name": "Forbes Advisor - Commercial Auto Insurance",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6612302886",
+      "name": "Forbes Edu - BR Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9243147146",
+      "name": "Forbes Edu - CA Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1665767260",
+      "name": "Forbes Edu - Coding Bootcamps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6309435605",
+      "name": "Forbes Edu - College Admissions",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2227047999",
+      "name": "Forbes Edu - Cybersecurity Courses",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2663593827",
+      "name": "Forbes Edu - DE Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4132974021",
+      "name": "Forbes Edu - Data Analysis Courses",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4540104747",
+      "name": "Forbes Edu - ES Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9053159923",
+      "name": "Forbes Edu - Exec Edu",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5952402531",
+      "name": "Forbes Edu - FR Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6857184517",
+      "name": "Forbes Edu - K12",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6413616884",
+      "name": "Forbes Edu - MX Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5832689993",
+      "name": "Forbes Edu - Online Colleges",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1746129976",
+      "name": "Forbes Edu - Online Learning Platforms",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2912018874",
+      "name": "Forbes Edu - Project Management Courses",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1854390139",
+      "name": "Forbes Edu - Resume Writing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5218081962",
+      "name": "Forbes Edu - Test Prep",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7042851133",
+      "name": "Forbes Edu - USA Language Learning Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4352508646",
+      "name": "Forbes Enterprise - Frankly",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1286160196",
+      "name": "Forbes Enterprise - MarketerHire",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8592450870",
+      "name": "Forbes Enterprise - Sales Intelligence",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3578865094",
+      "name": "Forbes Enterprise - UX Testing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4896715733",
+      "name": "Forbes Enterprise - Web Developers",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6756637192",
+      "name": "Forbes Enterprise - Web Development Agencies",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3457189045",
+      "name": "Forbes FinServ - Auto Refinancing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8910712645",
+      "name": "Forbes FinServ - Budgeting Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6910478644",
+      "name": "Forbes FinServ - Business Checking",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8586215733",
+      "name": "Forbes FinServ - Business Loans",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1829257754",
+      "name": "Forbes FinServ - Business Savings",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5656014178",
+      "name": "Forbes FinServ - Checking Account",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9033979427",
+      "name": "Forbes FinServ - Credit Cards",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6669590942",
+      "name": "Forbes FinServ - Debt Relief",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7538855427",
+      "name": "Forbes FinServ - Deposit Accounts",
+      "currency": "USD",
+      "timezone": "America/Chicago",
+      "level": 4
+    },
+    {
+      "customer_id": "4925968939",
+      "name": "Forbes FinServ - Financial Advisor",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7301868245",
+      "name": "Forbes FinServ - Gold & Silver Investments",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4343467578",
+      "name": "Forbes FinServ - Home Equity Loan",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8851652817",
+      "name": "Forbes FinServ - ID Theft",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7209635656",
+      "name": "Forbes FinServ - Investments",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3857876607",
+      "name": "Forbes FinServ - Money Transfer",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9171819184",
+      "name": "Forbes FinServ - Mortgage",
+      "currency": "USD",
+      "timezone": "America/Chicago",
+      "level": 4
+    },
+    {
+      "customer_id": "6552834039",
+      "name": "Forbes FinServ - Personal Loans",
+      "currency": "USD",
+      "timezone": "America/Chicago",
+      "level": 4
+    },
+    {
+      "customer_id": "3165941580",
+      "name": "Forbes FinServ - Student Loans",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1249400956",
+      "name": "Forbes FinServ - Tax Consolidation",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5600211925",
+      "name": "Forbes Health - All Supplements",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7289482109",
+      "name": "Forbes Health - Anti Aging",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4046521115",
+      "name": "Forbes Health - Assisted Living",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2315434745",
+      "name": "Forbes Health - Baby Formula",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7330854493",
+      "name": "Forbes Health - Blood Testing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2374338390",
+      "name": "Forbes Health - Braces",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7442860284",
+      "name": "Forbes Health - Brain Supplements",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5934361205",
+      "name": "Forbes Health - CPAP",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5593023144",
+      "name": "Forbes Health - Cold Plunges",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9435664892",
+      "name": "Forbes Health - Collagen",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3384641844",
+      "name": "Forbes Health - Creatine",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8070862754",
+      "name": "Forbes Health - DNA Testing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3758522470",
+      "name": "Forbes Health - Dating",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9142771439",
+      "name": "Forbes Health - Dating AU",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "7173595076",
+      "name": "Forbes Health - Dating Canada",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1990175590",
+      "name": "Forbes Health - Dating DE",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2104434207",
+      "name": "Forbes Health - Dating UK",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4292265750",
+      "name": "Forbes Health - Dental Care",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2455898972",
+      "name": "Forbes Health - Dental Implants",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7705418458",
+      "name": "Forbes Health - ED Treatments",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6837629178",
+      "name": "Forbes Health - Fitness Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5665245596",
+      "name": "Forbes Health - Green Powders",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6249228603",
+      "name": "Forbes Health - HRT Treatment",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1036738562",
+      "name": "Forbes Health - Hair Loss",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4337173458",
+      "name": "Forbes Health - Hair Loss UK",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3144749603",
+      "name": "Forbes Health - Hearing Aids",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7852825446",
+      "name": "Forbes Health - Life Coach Certifications",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3591388080",
+      "name": "Forbes Health - Longevity Clinics",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4910880842",
+      "name": "Forbes Health - Meal Delivery AU",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8233548495",
+      "name": "Forbes Health - Meal Delivery CA",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3164426384",
+      "name": "Forbes Health - Meal Delivery UK",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1035572593",
+      "name": "Forbes Health - Meal Delivery US",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9659896245",
+      "name": "Forbes Health - Meat and Seafood Delivery",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3849103286",
+      "name": "Forbes Health - Med Spas",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7997912472",
+      "name": "Forbes Health - Medical Alert Systems",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4581083478",
+      "name": "Forbes Health - Microbiome Testing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4683625295",
+      "name": "Forbes Health - Online Dieticians",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2813079394",
+      "name": "Forbes Health - Online Groceries",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7457773791",
+      "name": "Forbes Health - Online Therapy",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9450392646",
+      "name": "Forbes Health - Oxygen Concentrators",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2870970929",
+      "name": "Forbes Health - Personal Training Certification",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9073110091",
+      "name": "Forbes Health - Pet Supplements",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8057679937",
+      "name": "Forbes Health - Pre-Workout Supplements",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3438010888",
+      "name": "Forbes Health - Prenatal Vitamins",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6726148915",
+      "name": "Forbes Health - Probiotic Supplements",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "6120254591",
+      "name": "Forbes Health - Protein Powders",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1718897348",
+      "name": "Forbes Health - Psychiatry",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2895907901",
+      "name": "Forbes Health - Rehab and Addiction",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8248666068",
+      "name": "Forbes Health - STD Testing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3829015678",
+      "name": "Forbes Health - Senior Care",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8720757992",
+      "name": "Forbes Health - Sleep Supplements",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3429225388",
+      "name": "Forbes Health - TRT Treatment",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9639518048",
+      "name": "Forbes Health - Walk-In Tubs",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8408258348",
+      "name": "Forbes Health - Weight Loss Medication",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5411590874",
+      "name": "Forbes Health - Weight Loss Plans & Fitness Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7414374846",
+      "name": "Forbes Health - Wrinkle Treatment",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7153146427",
+      "name": "Forbes Home - Auto Warranty",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8882475791",
+      "name": "Forbes Home - Bathroom Remodeling",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1123040193",
+      "name": "Forbes Home - Broadband",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1271758339",
+      "name": "Forbes Home - Car Shipping",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6305665907",
+      "name": "Forbes Home - CarShield Microsite",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3290836458",
+      "name": "Forbes Home - Foundation",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1453256256",
+      "name": "Forbes Home - Gutters",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3109201511",
+      "name": "Forbes Home - Home Security",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2673594992",
+      "name": "Forbes Home - Home Warranty",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1411698852",
+      "name": "Forbes Home - IMRG Microsite",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6377396674",
+      "name": "Forbes Home - Lawn Care",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9597264591",
+      "name": "Forbes Home - Local Moving",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4321317397",
+      "name": "Forbes Home - Moving",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9779137421",
+      "name": "Forbes Home - Pest Control",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2030442482",
+      "name": "Forbes Home - RBA Microsite",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2793635401",
+      "name": "Forbes Home - Roofing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8963826697",
+      "name": "Forbes Home - Select Microsite",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3577506733",
+      "name": "Forbes Home - Solar",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8824601237",
+      "name": "Forbes Home - Windows",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5186950480",
+      "name": "Forbes Insurance - CA Pet",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3562926252",
+      "name": "Forbes Insurance - Canada Car",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5682551248",
+      "name": "Forbes Insurance - Car",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9385357684",
+      "name": "Forbes Insurance - Disability",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8690067993",
+      "name": "Forbes Insurance - Home",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5055179754",
+      "name": "Forbes Insurance - Inbound Medical Travel",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8197469845",
+      "name": "Forbes Insurance - Jewelry",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5950371737",
+      "name": "Forbes Insurance - Life",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4001436331",
+      "name": "Forbes Insurance - Long Term Care",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9901059182",
+      "name": "Forbes Insurance - Pet",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8665409056",
+      "name": "Forbes Insurance - RV",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9555020501",
+      "name": "Forbes Insurance - Renters",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7603118246",
+      "name": "Forbes Insurance - Small Business",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1703363182",
+      "name": "Forbes Insurance - Travel",
+      "currency": "USD",
+      "timezone": "America/Chicago",
+      "level": 4
+    },
+    {
+      "customer_id": "4986490195",
+      "name": "Forbes Insurance - Vision Insurance",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2443132227",
+      "name": "Forbes Legal  - Roundup",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "5688592027",
+      "name": "Forbes Legal - Divorce Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "1685026660",
+      "name": "Forbes Legal - Legal Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8513352890",
+      "name": "Forbes Legal - Prenups",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7671637868",
+      "name": "Forbes Legal - Wills",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2194121558",
+      "name": "Forbes SMB -  HR Software",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8561254646",
+      "name": "Forbes SMB - Accounting Software",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "7633734198",
+      "name": "Forbes SMB - Answering Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4918043774",
+      "name": "Forbes SMB - Antivirus",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5559669337",
+      "name": "Forbes SMB - Antivirus (Intl.)",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4702771978",
+      "name": "Forbes SMB - Applicant Tracking Software",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2510429005",
+      "name": "Forbes SMB - Bookkeeping",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "7482804943",
+      "name": "Forbes SMB - C-Corp",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6443043717",
+      "name": "Forbes SMB - CRM Systems",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8161198095",
+      "name": "Forbes SMB - Credit Card Processing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "2008367911",
+      "name": "Forbes SMB - DBA",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5160626007",
+      "name": "Forbes SMB - EOR",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1174087297",
+      "name": "Forbes SMB - Email Marketing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9437675945",
+      "name": "Forbes SMB - Fleet Management Software",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5243522780",
+      "name": "Forbes SMB - Hosting",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1906091919",
+      "name": "Forbes SMB - LLC Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3964925945",
+      "name": "Forbes SMB - LMS",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3592604193",
+      "name": "Forbes SMB - Medical Billing",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4577811598",
+      "name": "Forbes SMB - Password Manager",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "8383090554",
+      "name": "Forbes SMB - Payroll Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6422012090",
+      "name": "Forbes SMB - Point of Sale (POS)",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1972375894",
+      "name": "Forbes SMB - Project Management",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "1621983056",
+      "name": "Forbes SMB - S-Corp",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "7309325893",
+      "name": "Forbes SMB - SEO Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "3903956107",
+      "name": "Forbes SMB - VPN",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9297747441",
+      "name": "Forbes SMB - VPN (Intl.)",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "7054161080",
+      "name": "Forbes SMB - VoIP",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "5886436554",
+      "name": "Forbes SMB - Website Builders",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9972437288",
+      "name": "Forbes SMB - Website Builders (Intl.)",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "9765426017",
+      "name": "Forbes Tech  - Background Checks",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8267745623",
+      "name": "Forbes Tech - Junk Cars",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "7216966039",
+      "name": "Forbes Tech - Mobile Plans",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "9112624095",
+      "name": "Forbes Tech - Online Games",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2446315115",
+      "name": "Forbes Tech - Parental Control Apps",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "2101575896",
+      "name": "Forbes Tech - Psychic Readings",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "3316244544",
+      "name": "Forbes Tech - Streaming Services",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "4648375343",
+      "name": "Formations SMB | LLC",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 4
+    },
+    {
+      "customer_id": "8658099709",
+      "name": "Select Home Warranty",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "6895049616",
+      "name": "Select Home Warranty - Call Tracking",
+      "currency": "USD",
+      "timezone": "America/New_York",
+      "level": 5
+    },
+    {
+      "customer_id": "4269915733",
+      "name": "UK Forbes Advisor - Car Insurance (UK)",
+      "currency": "GBP",
+      "timezone": "Etc/GMT",
+      "level": 3
+    },
+    {
+      "customer_id": "3197049717",
+      "name": "UK Forbes Advisor - Van Insurance (UK)",
+      "currency": "GBP",
+      "timezone": "Etc/GMT",
+      "level": 3
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional
 
 import httpx
@@ -6,9 +7,14 @@ from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_
 
 from app.core.config import settings
 from app.utils.canonical import url_has_check_b
+from app.utils.s3_utils import fetch_html_from_s3
 
 
 SCRAPINGBEE_ENDPOINT = "https://app.scrapingbee.com/api/v1/"
+
+# Anything shorter than this is treated as a partial/broken S3 archive and we
+# fall back to ScrapingBee. Matches the legacy threshold.
+MIN_S3_HTML_BYTES = 1000
 
 # Resilience: ScrapingBee / network bursts (esp. under parallel jobs)
 SCRAPINGBEE_HTML_MAX_ATTEMPTS = 5
@@ -80,6 +86,20 @@ async def _fetch_html_scrapingbee(
 
                     mode = "JS" if render_js else "HTML"
                     via = "standard"
+
+                    # Short-circuit on 3xx origins. ScrapingBee may return its own 4xx
+                    # (e.g. 403 from a block check) while still reporting `origin=301`
+                    # in headers. That's a redirect, not an actual block — retrying
+                    # with premium proxy won't help and we'd waste an API call.
+                    if origin_code is not None and 300 <= origin_code < 400:
+                        logger.info(
+                            "Origin redirect detected url={} mode={} origin={} resolved={} — skipping retry",
+                            url,
+                            mode,
+                            origin_code,
+                            resolved_url or "?",
+                        )
+                        return origin_code, "", resolved_url
 
                     if status >= 400 or (origin_code is not None and origin_code >= 400):
                         reason = (text[:140] or "").replace("\n", " ")
@@ -178,26 +198,135 @@ async def _fetch_html_scrapingbee(
             return 599, "", None
 
 
+async def scrapingbee_peek_redirect(url: str, timeout_s: int = 20) -> tuple[int, str | None]:
+    """
+    Cheap pre-check via ScrapingBee with `follow_redirect=false`. Costs ~1 credit.
+    Returns (status_code, location_header). Status 0 = peek itself failed.
+    Used to detect 301s up-front before the main JS-rendered fetch — Forbes
+    sometimes blocks our subsequent attempts with 403 even when the origin's
+    first response was a 301.
+    """
+    if not settings.scrapingbee_api_key:
+        return 0, None
+
+    params = {
+        "api_key": settings.scrapingbee_api_key,
+        "url": url,
+        "render_js": "false",
+        "block_resources": "true",
+        "follow_redirect": "false",
+        "transparent_status_code": "true",
+        "timeout": str(int(timeout_s * 1000)),
+    }
+    timeout = httpx.Timeout(connect=SCRAPINGBEE_CONNECT_TIMEOUT_S, read=timeout_s, write=10.0, pool=None)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(SCRAPINGBEE_ENDPOINT, params=params)
+            # When follow_redirect=false and the origin returns 3xx, ScrapingBee
+            # surfaces that status and the Location header.
+            origin = resp.headers.get("X-Scrapingbee-Status") or resp.headers.get("X-Scrapingbee-Status-Code")
+            initial = resp.headers.get("Spb-Initial-Status-Code")
+            origin_code = None
+            try:
+                if initial:
+                    origin_code = int(initial)
+                elif origin:
+                    origin_code = int(origin)
+            except Exception:
+                origin_code = None
+            status = origin_code if origin_code else resp.status_code
+            location = resp.headers.get("Spb-Resolved-Url") or resp.headers.get("Location")
+            logger.info("Peek url={} status={} location={}", url, status, location or "?")
+            return status, location
+    except Exception as e:
+        logger.warning("Peek failed url={} err={}", url, e)
+        return 0, None
+
+
 async def fetch_html(
     url: str,
     render_js: bool = True,
     country_code: Optional[str] = None,
     timeout_s: int = DEFAULT_HTML_READ_TIMEOUT_S,
 ) -> tuple[int, str, Optional[str]]:
-    """
-    HTML for cataloguing and tools.
+    """HTML for cataloguing and tools.
 
-    ScrapingBee-only fetch path for cataloguing and tools.
+    - URLs with `?check=b`: ScrapingBee only (S3 archive rarely matches CMS variants).
+    - Other URLs: read from the S3 archive first; fall back to ScrapingBee
+      only if the archive is missing or smaller than MIN_S3_HTML_BYTES.
+
+    The S3 path is what's protecting us from Forbes anti-bot blocks while ScrapingBee
+    is being aggressively rate-limited.
     """
-    # NOTE: per request we are intentionally bypassing S3 archive reads.
-    # Previous behavior:
-    # - check=b -> ScrapingBee only
-    # - others  -> try S3 first, then ScrapingBee fallback
     if url_has_check_b(url):
         logger.info("fetch_html: check=b URL, ScrapingBee only | url={} render_js={}", url, render_js)
+        return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
+
+    try:
+        html_s3, s3_last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("fetch_html: S3 read raised, falling back to ScrapingBee | url={} err={}", url, e)
+        html_s3, s3_last_modified = None, None
+
+    if html_s3 and len(html_s3) >= MIN_S3_HTML_BYTES:
+        logger.info(
+            "fetch_html: S3 hit | url={} bytes={} last_modified={} render_js={}",
+            url,
+            len(html_s3),
+            s3_last_modified.isoformat() if s3_last_modified else None,
+            render_js,
+        )
+        return 200, html_s3, url
+
+    if html_s3:
+        logger.info(
+            "fetch_html: S3 too short ({} < {}), ScrapingBee | url={}",
+            len(html_s3), MIN_S3_HTML_BYTES, url,
+        )
     else:
-        logger.info("fetch_html: S3 disabled, ScrapingBee only | url={} render_js={}", url, render_js)
+        logger.info("fetch_html: S3 miss, ScrapingBee | url={}", url)
+
     return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
+
+
+async def _screenshot_from_s3(
+    url: str,
+    width: int,
+    height: int,
+    timeout_s: int,
+) -> Optional[bytes]:
+    """Render the S3-archived HTML locally and screenshot it. Returns None on miss/failure."""
+    try:
+        html_s3, s3_last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("fetch_screenshot: S3 read raised, falling back | url={} err={}", url, e)
+        return None
+
+    if not html_s3 or len(html_s3) < MIN_S3_HTML_BYTES:
+        return None
+
+    try:
+        from app.crawler.local_render import screenshot_from_html  # noqa: PLC0415
+        png = await screenshot_from_html(
+            html_s3,
+            url,
+            viewport_width=width,
+            viewport_height=height,
+            timeout_ms=int(timeout_s * 1000),
+        )
+    except ImportError as e:
+        logger.warning("fetch_screenshot: Playwright not installed — install with `pip install playwright && python -m playwright install chromium`. err={}", e)
+        return None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("fetch_screenshot: local render failed, falling back to ScrapingBee | url={} err={}", url, e)
+        return None
+    if png:
+        logger.info(
+            "fetch_screenshot: S3+local-render hit | url={} bytes={} png_bytes={} s3_last_modified={}",
+            url, len(html_s3), len(png),
+            s3_last_modified.isoformat() if s3_last_modified else None,
+        )
+    return png
 
 
 async def fetch_screenshot(
@@ -208,6 +337,20 @@ async def fetch_screenshot(
     full_page: bool = True,
     timeout_s: int = DEFAULT_SCREENSHOT_READ_TIMEOUT_S,
 ) -> bytes:
+    """Capture a full-page screenshot.
+
+    - URLs with `?check=b`: ScrapingBee only (S3 archive rarely matches CMS variants).
+    - Other URLs: try S3 archive + local Playwright render first; fall back to
+      ScrapingBee if the archive is missing or the render fails.
+    """
+    if not url_has_check_b(url):
+        png = await _screenshot_from_s3(url, width, height, timeout_s)
+        if png:
+            return png
+        logger.info("fetch_screenshot: S3 path miss/failed, ScrapingBee | url={}", url)
+    else:
+        logger.info("fetch_screenshot: check=b URL, ScrapingBee only | url={}", url)
+
     if not settings.scrapingbee_api_key:
         raise RuntimeError("SCRAPINGBEE_API_KEY not configured")
 

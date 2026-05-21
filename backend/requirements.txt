@@ -24,6 +24,7 @@ openpyxl==3.1.5
 # Utilities
 tenacity==9.0.0
 loguru==0.7.2
+playwright==1.59.0
 cryptography==46.0.6
 PyJWT==2.8.0
 python-multipart>=0.0.23
@@ -31,6 +32,9 @@ python-multipart>=0.0.23
 # AI & External Services
 openai==1.107.1
 pyairtable==2.3.3
+
+# Google Ads (landing page traffic sync)
+google-ads==31.0.0
 
 # Google Cloud (BigQuery)
 google-cloud-bigquery==3.25.0

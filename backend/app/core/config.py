@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     airtable_view_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_VIEW_ID")
     airtable_view_id_2: Optional[str] = Field(default=None, validation_alias="AIRTABLE_VIEW_ID_2")  # For page status updates
     airtable_pg_table_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_PG_TABLE_ID")  # Page Groups table
+    airtable_seo_base_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_SEO_BASE_ID")  # SEO / Content Catalogue base (different from SEM)
+    airtable_seo_table_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_SEO_TABLE_ID")  # SEO / Content Catalogue table
     
     # Crawler API integration
     crawler_api_token: Optional[str] = Field(default=None, validation_alias="CRAWLER_API_TOKEN")

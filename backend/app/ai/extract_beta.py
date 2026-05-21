@@ -393,17 +393,62 @@ def _extract_link_signals(el: Tag) -> dict[str, Any]:
     }
 
 
+_MOST_POPULAR_TEXT_RE = re.compile(r"\bmost\s+popular\b", re.IGNORECASE)
+
+
+def _is_most_popular(el: Tag) -> bool:
+    """True when the product card sits inside a Forbes `.popular-widget`
+    wrapper (or has a `.popular-badge` descendant) signalling editorial
+    emphasis. Tracked separately from the editorial superlative."""
+    # `.popular-badge` / `.popular-widget` anywhere inside the product node
+    for sel in [".popular-badge", ".popular-widget"]:
+        for node in el.select(sel):
+            txt = node.get_text(" ", strip=True)
+            if _MOST_POPULAR_TEXT_RE.search(txt or ""):
+                return True
+    # Walk ancestors — the popular-widget may wrap the product card
+    for anc in el.parents:
+        if not isinstance(anc, Tag):
+            continue
+        cls = " ".join(anc.get("class") or []).lower()
+        if "popular-widget" in cls:
+            return True
+    return False
+
+
 def _extract_superlative(el: Tag) -> str:
-    """Find badge/superlative text near the product element."""
+    """Find the EDITORIAL superlative ("Best for X", "Editor's Pick", etc.)
+    near the product element. Deliberately ignores `.popular-badge` /
+    "Most Popular" text — that's tracked separately via `is_most_popular`.
+
+    Priority order:
+      1. `data-product-badge` attribute on any descendant <a> tag
+      2. Generic badge / pill / tag / label class selectors
+    """
+    # 1. data-product-badge attribute (e.g. "Best for Insuring Higher Balances")
+    for a in el.find_all(attrs={"data-product-badge": True}):
+        val = (a.get("data-product-badge") or "").strip()
+        if not val or val.upper() == "NA" or len(val) >= 80:
+            continue
+        if _MOST_POPULAR_TEXT_RE.search(val):
+            continue
+        return val
+    # 2. Generic class selectors — skip anything that matches "popular-badge"
+    #    so the editorial superlative doesn't get overwritten by emphasis text.
     for sel in [
         "[class*='badge']", "[class*='pill']", "[class*='tag']",
-        "[class*='superlative']", "[class*='label']", "[class*='most-popular']",
-        "[class*='best-for']",
+        "[class*='superlative']", "[class*='label']", "[class*='best-for']",
     ]:
         for badge in el.select(sel):
+            cls = " ".join(badge.get("class") or []).lower()
+            if "popular-badge" in cls or "popular-widget" in cls:
+                continue
             txt = badge.get_text(" ", strip=True)
-            if txt and len(txt) < 80:
-                return txt
+            if not txt or len(txt) >= 80:
+                continue
+            if _MOST_POPULAR_TEXT_RE.search(txt):
+                continue
+            return txt
     return ""
 
 
@@ -546,18 +591,24 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
                 article_section_id = aid
                 break
 
+        # 0 (or "0") starRating from the data layer means "no rating present"
+        # — Forbes uses it as a default. Don't propagate as a real rating.
+        star_raw = structured.get("starRating")
+        star_str = "" if star_raw in (None, 0, "0", "") else str(star_raw)
+
         contexts.append(
             {
                 # Structured signals — LLM reads these directly
                 "item_id": item_id,
                 "item_name": structured.get("itemName", ""),
                 "item_brand": structured.get("itemBrand", ""),
-                "star_rating": str(structured.get("starRating", "")),
+                "star_rating": star_str,
                 "affiliation": structured.get("affiliation", ""),
                 # Classification
                 "widget_type_hint": widget_type,
                 "is_image_only": is_image_only,
                 "is_text_only": is_text_only,
+                "is_most_popular": _is_most_popular(el),
                 "ancestor_context": _ancestor_context(el),
                 "_article_section_id": article_section_id,
                 # Pre-extracted from DOM — authoritative, model should use as-is
@@ -724,6 +775,7 @@ def _synthesize_missing_table_rows(html: str, contexts: list[dict[str, Any]]) ->
                 "widget_type_hint": widget_type,
                 "is_image_only": False,
                 "is_text_only": False,
+                "is_most_popular": _is_most_popular(tr),
                 "ancestor_context": _ancestor_context(tr),
                 "link_signals": link_signals,
                 "superlative_hint": _extract_superlative(tr),
@@ -821,6 +873,9 @@ def _merge_row_cells(cells: list[dict[str, Any]]) -> dict[str, Any]:
     }
     merged["is_image_only"] = False
     merged["is_text_only"] = False
+    # If any merged cell sat inside a popular-widget, propagate the flag to the
+    # collapsed product card.
+    merged["is_most_popular"] = any(bool(c.get("is_most_popular")) for c in cells)
     # Prefer the title-text hint from the name cell (it carries the visible
     # product-card-title H3) over the image cell's hint, which is often blank.
     title_hint = ""
@@ -882,6 +937,7 @@ def _build_schema() -> dict[str, Any]:
                         },
                         "is_image_only": {"type": "boolean"},
                         "is_text_only": {"type": "boolean"},
+                        "is_most_popular": {"type": "boolean"},
                         "listing_section": {
                             "type": "string",
                             "enum": ["main", "carousel"],
@@ -900,8 +956,8 @@ def _build_schema() -> dict[str, Any]:
                         "promotion_text": {"type": "string"},
                     },
                     "required": [
-                        "item_id", "card_type", "is_image_only", "is_text_only", "listing_section",
-                        "carousel_rail_index", "position", "is_monetised",
+                        "item_id", "card_type", "is_image_only", "is_text_only", "is_most_popular",
+                        "listing_section", "carousel_rail_index", "position", "is_monetised",
                         "network", "brand_name", "product_name", "superlative",
                         "star_rating", "has_cta", "cta_text",
                         "has_promotion", "promotion_text",
@@ -940,8 +996,12 @@ For EACH context:
    - "fpo"               if html_snippet contains "Featured Partner" label/badge
    - "product_card"      otherwise
 
-   is_image_only: copy from the input context VERBATIM (boolean).
-   is_text_only:  copy from the input context VERBATIM (boolean).
+   is_image_only:   copy from the input context VERBATIM (boolean).
+   is_text_only:    copy from the input context VERBATIM (boolean).
+   is_most_popular: copy from the input context VERBATIM (boolean). This is the
+                    Forbes "MOST POPULAR" wrapper flag — a visual emphasis
+                    indicator, NOT a superlative. Never put "Most Popular" in
+                    the `superlative` field.
 
 2. EXTRACT fields:
    - product_name: the FULL product name as shown on the card. DO NOT strip
@@ -975,8 +1035,11 @@ For EACH context:
              For credit cards the brand is usually the issuer
              (American Express / Capital One / Chase / Citi / Discover).
      If no distinct product_name exists, set product_name = brand_name.
-   - superlative: use superlative_hint if present; otherwise extract badge text
-     ("Most Popular", "Best Overall", "Best For X"). "" if none.
+   - superlative: the EDITORIAL classification — what the product is "best for".
+     Examples: "Best Overall", "Best For X", "Editor's Pick", "Best for Insuring
+     Higher Balances". Use superlative_hint if present; otherwise extract from
+     `data-product-badge` attribute or badge text in the snippet. NEVER put
+     "Most Popular" / "MOST POPULAR" here — that goes in `is_most_popular`. "" if none.
    - star_rating: use the star_rating field directly. "" if blank.
    - has_cta / cta_text: primary CTA button text (Shop Now / View More / etc.).
    - is_monetised: true if any link in `link_signals` has

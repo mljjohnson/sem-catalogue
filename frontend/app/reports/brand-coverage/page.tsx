@@ -14,6 +14,9 @@ import {
   DatePicker,
   Modal,
   List,
+  Switch,
+  Tag,
+  Tooltip,
 } from "antd";
 import { SearchOutlined, ExportOutlined, LeftOutlined, RightOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs, { Dayjs } from "dayjs";
@@ -31,6 +34,8 @@ type Row = {
   end_date: string | null;
   last_seen_date: string | null;
   pages: number;
+  pages_with_ads: number;
+  sem_active: boolean;
   network?: string | null;
 };
 
@@ -71,15 +76,33 @@ export default function BrandCoveragePage() {
   const [brandSearch, setBrandSearch] = React.useState<string>("");
   const [month, setMonth] = React.useState<Dayjs | null>(null);
   const [lastSeenDays, setLastSeenDays] = React.useState<number | undefined>(undefined);
+  // Server-side filter: show brands with no Google Ads activity at all.
+  // Hidden by default; togglable. Sent to the backend so the SEM-purist
+  // exclusion logic happens server-side.
+  const [includeInactive, setIncludeInactive] = React.useState<boolean>(false);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [modalLoading, setModalLoading] = React.useState(false);
   const [modalTitle, setModalTitle] = React.useState("");
-  const [modalUrls, setModalUrls] = React.useState<{ url: string; page_id: string | null; first_seen: string | null; last_seen: string | null }[]>([]);
+  const [modalUrls, setModalUrls] = React.useState<
+    {
+      url: string;
+      page_id: string | null;
+      first_seen: string | null;
+      last_seen: string | null;
+      first_traffic_date: string | null;
+      last_traffic_date: string | null;
+      total_clicks: number;
+      sem_active: boolean;
+    }[]
+  >([]);
 
-  // Fetch base dataset — only re-runs when publisher changes (that's the only thing that affects SQL scope).
+  // Fetch base dataset — re-runs when publisher OR includeInactive changes,
+  // since both affect what the server returns. (vertical/brandSearch/month
+  // are still applied client-side over the cached set.)
   const fetchData = React.useCallback(async (forceRefresh = false) => {
     const params = new URLSearchParams();
     if (publisher) params.set("publisher", publisher);
+    if (includeInactive) params.set("include_inactive", "true");
     const cacheKey = params.toString();
 
     if (!forceRefresh) {
@@ -108,7 +131,7 @@ export default function BrandCoveragePage() {
     } finally {
       setLoading(false);
     }
-  }, [publisher]);
+  }, [publisher, includeInactive]);
 
   React.useEffect(() => {
     fetchData();
@@ -128,6 +151,10 @@ export default function BrandCoveragePage() {
       const monthStart = month.startOf("month");
       const monthEnd = month.endOf("month");
       result = result.filter((r) => {
+        // Inactive brands have null dates. When includeInactive is on, keep
+        // them visible regardless of the month filter (they'll show with
+        // sem_active=false and the UI will flag them).
+        if (!r.sem_active) return includeInactive;
         if (!r.start_date) return false;
         const start = dayjs(r.start_date);
         if (!start.isValid() || start.isAfter(monthEnd)) return false;
@@ -141,13 +168,13 @@ export default function BrandCoveragePage() {
     if (lastSeenDays && lastSeenDays > 0) {
       const cutoff = dayjs().subtract(lastSeenDays, "day");
       result = result.filter((r) => {
-        if (!r.last_seen_date) return false;
-        const ls = dayjs(r.last_seen_date);
+        if (!r.end_date) return false;
+        const ls = dayjs(r.end_date);
         return ls.isValid() && ls.isAfter(cutoff);
       });
     }
     return result;
-  }, [allRows, vertical, brandSearch, month, lastSeenDays]);
+  }, [allRows, vertical, brandSearch, month, lastSeenDays, includeInactive]);
 
   const publisherOptions = React.useMemo(
     () => Array.from(new Set(allRows.map((r) => r.publisher))).filter(Boolean).sort(),
@@ -177,10 +204,26 @@ export default function BrandCoveragePage() {
       render: (v: string | null) => formatDate(v) || <Text type="secondary">—</Text>,
     },
     {
-      title: "End Date",
+      title: "Last Active",
       dataIndex: "end_date",
       key: "end_date",
-      render: (v: string | null) => formatDate(v) || <Text type="secondary">N/A</Text>,
+      sorter: (a, b) => {
+        const ax = a.end_date ? dayjs(a.end_date).valueOf() : 0;
+        const bx = b.end_date ? dayjs(b.end_date).valueOf() : 0;
+        return ax - bx;
+      },
+      render: (v: string | null) => {
+        if (!v) return <Text type="secondary">—</Text>;
+        const d = dayjs(v);
+        if (!d.isValid()) return <Text type="secondary">—</Text>;
+        const stale = dayjs().diff(d, "day") > 30;
+        return (
+          <span>
+            {d.format("DD/MM/YY")}{" "}
+            {stale && <Text type="warning" style={{ fontSize: 11 }}>· Ended</Text>}
+          </span>
+        );
+      },
     },
     {
       title: "Network",
@@ -190,26 +233,25 @@ export default function BrandCoveragePage() {
       render: (n: string | null | undefined) => n || <Text type="secondary">—</Text>,
     },
     {
-      title: "Last Seen",
-      dataIndex: "last_seen_date",
-      key: "last_seen_date",
-      sorter: (a, b) => {
-        const ax = a.last_seen_date ? dayjs(a.last_seen_date).valueOf() : 0;
-        const bx = b.last_seen_date ? dayjs(b.last_seen_date).valueOf() : 0;
-        return ax - bx;
-      },
-      render: (v: string | null) => formatDate(v) || <Text type="secondary">—</Text>,
-    },
-    {
       title: "Pages",
       dataIndex: "pages",
       key: "pages",
       sorter: (a, b) => a.pages - b.pages,
       defaultSortOrder: "descend",
       render: (count: number, record: Row) => (
-        <Button type="link" style={{ padding: 0 }} onClick={() => openPagesModal(record)}>
-          {count}
-        </Button>
+        <Tooltip
+          title={
+            record.pages_with_ads < record.pages
+              ? `${record.pages_with_ads} of ${record.pages} pages have ads activity`
+              : undefined
+          }
+        >
+          <Button type="link" style={{ padding: 0 }} onClick={() => openPagesModal(record)}>
+            {record.pages_with_ads < record.pages
+              ? `${record.pages_with_ads} / ${record.pages}`
+              : count}
+          </Button>
+        </Tooltip>
       ),
     },
   ];
@@ -220,6 +262,7 @@ export default function BrandCoveragePage() {
     if (vertical) params.set("vertical", vertical);
     if (brandSearch) params.set("brand_search", brandSearch);
     if (month) params.set("month", month.format("YYYY-MM"));
+    if (includeInactive) params.set("include_inactive", "true");
     window.location.href = `${API_BASE}/reports/brand-coverage.csv?${params.toString()}`;
   };
 
@@ -239,8 +282,19 @@ export default function BrandCoveragePage() {
       // Always send vertical/category (empty string if null) so backend matches the same group
       params.set("vertical", row.vertical || "");
       params.set("category", row.category || "");
-      if (month) params.set("month", month.format("YYYY-MM"));
-      const res = await axios.get<{ items: { url: string; page_id: string | null; first_seen: string | null; last_seen: string | null }[] }>(
+      // Intentionally no `month` — modal shows ALL pages, sorted by ads activity.
+      const res = await axios.get<{
+        items: {
+          url: string;
+          page_id: string | null;
+          first_seen: string | null;
+          last_seen: string | null;
+          first_traffic_date: string | null;
+          last_traffic_date: string | null;
+          total_clicks: number;
+          sem_active: boolean;
+        }[];
+      }>(
         `${API_BASE}/reports/brand-coverage/pages?${params.toString()}`,
         { timeout: 300000 }
       );
@@ -345,6 +399,18 @@ export default function BrandCoveragePage() {
               { label: "Last 90 days", value: 90 },
             ]}
           />
+          <Tooltip title="Brands with no Google Ads activity are hidden by default. Toggle on to see them with an Inactive tag.">
+            <Space size={6} align="center">
+              <Switch
+                size="small"
+                checked={includeInactive}
+                onChange={setIncludeInactive}
+              />
+              <Text type="secondary" style={{ fontSize: 13 }}>
+                Show SEM-inactive brands
+              </Text>
+            </Space>
+          </Tooltip>
         </Space>
       </Card>
 
@@ -366,25 +432,52 @@ export default function BrandCoveragePage() {
         title={modalTitle}
         onCancel={() => setModalOpen(false)}
         footer={null}
-        width={800}
+        width={840}
       >
         <Spin spinning={modalLoading}>
+          <Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
+            Pages ordered by most recent SEM activity. &quot;Ads active&quot; reflects Google Ads
+            paid traffic to the URL; &quot;Crawled&quot; reflects when our catalogue last saw the
+            brand listed on the page (the two can disagree — a brand can stay on a page after
+            ads stop).
+          </Text>
           <List
             size="small"
             dataSource={modalUrls}
             locale={{ emptyText: modalLoading ? "Loading…" : "No URLs found" }}
             renderItem={(item) => (
               <List.Item>
-                <Space direction="vertical" style={{ width: "100%" }}>
-                  <a href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a>
-                  <Space size="middle">
+                <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                  <Space size={8} align="center" style={{ flexWrap: "wrap" }}>
+                    {item.sem_active ? (
+                      <Tag color="green" style={{ marginInlineEnd: 0 }}>SEM</Tag>
+                    ) : (
+                      <Tag color="default" style={{ marginInlineEnd: 0 }}>No ads</Tag>
+                    )}
+                    <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ wordBreak: "break-all" }}>
+                      {item.url}
+                    </a>
+                  </Space>
+                  <Space size="middle" wrap>
                     {item.page_id && (
-                      <a href={`/catalogue/page/${item.page_id}`} target="_blank" rel="noopener noreferrer">
+                      <a href={`/catalogue/page/${item.page_id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12 }}>
                         View latest report →
                       </a>
                     )}
+                    {item.sem_active ? (
+                      <Text style={{ fontSize: 12 }}>
+                        Ads active: {formatDate(item.first_traffic_date) || "—"} → {formatDate(item.last_traffic_date) || "—"}
+                        {item.total_clicks > 0 && (
+                          <Text type="secondary" style={{ fontSize: 12 }}> · {item.total_clicks.toLocaleString()} clicks</Text>
+                        )}
+                      </Text>
+                    ) : (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        No SEM activity in our window (since Sep 2025)
+                      </Text>
+                    )}
                     <Text type="secondary" style={{ fontSize: 12 }}>
-                      First seen: {formatDate(item.first_seen) || "—"} · Last seen: {formatDate(item.last_seen) || "—"}
+                      Crawled: {formatDate(item.first_seen) || "—"} → {formatDate(item.last_seen) || "—"}
                     </Text>
                   </Space>
                 </Space>

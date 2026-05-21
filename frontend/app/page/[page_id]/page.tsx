@@ -4,9 +4,11 @@ import React from "react";
 import "@ant-design/v5-patch-for-react-19";
 import { useParams } from "next/navigation";
 import axios from "axios";
-import { Card, Typography, Tag, Table, Skeleton, Space } from "antd";
+import { Card, Typography, Tag, Table, Skeleton, Space, Select } from "antd";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
+
+type HistoryItem = { extract_id: number; created_at: string; url: string };
 
 export default function PageDetail() {
   const params = useParams<{ page_id: string }>();
@@ -14,14 +16,40 @@ export default function PageDetail() {
   const [data, setData] = React.useState<any>(null);
   const [loading, setLoading] = React.useState<boolean>(true);
   const [error, setError] = React.useState<string | null>(null);
+  // Historical extracts dropdown — undefined = latest (no override).
+  const [history, setHistory] = React.useState<HistoryItem[]>([]);
+  const [selectedExtractId, setSelectedExtractId] = React.useState<number | undefined>(undefined);
 
+  // Load the history list once on mount
+  React.useEffect(() => {
+    async function loadHistory() {
+      try {
+        const res = await axios.get<{ items: HistoryItem[] }>(
+          `${API_BASE}/ai/extracts/${pageId}/history`
+        );
+        setHistory(res.data.items || []);
+      } catch (err) {
+        // Non-fatal — dropdown just stays empty
+        console.warn("Failed to load extract history:", err);
+      }
+    }
+    if (pageId) loadHistory();
+  }, [pageId]);
+
+  // (Re)load the extract whenever the page or the selected extract changes
   React.useEffect(() => {
     async function load() {
+      setLoading(true);
+      setError(null);
       try {
-        const res = await axios.get(`${API_BASE}/ai/extracts/${pageId}`);
+        const url =
+          selectedExtractId !== undefined
+            ? `${API_BASE}/ai/extracts/${pageId}?extract_id=${selectedExtractId}`
+            : `${API_BASE}/ai/extracts/${pageId}`;
+        const res = await axios.get(url);
         if (res.data.error) {
           setError(res.data.message || res.data.error);
-          setData(res.data); // Still set data for partial info
+          setData(res.data);
         } else {
           setData(res.data);
         }
@@ -32,7 +60,20 @@ export default function PageDetail() {
       }
     }
     if (pageId) load();
-  }, [pageId]);
+  }, [pageId, selectedExtractId]);
+
+  const formatExtractDate = (created_at: string) => {
+    // created_at is a string from the DB; try to parse it
+    const d = new Date(created_at);
+    if (isNaN(d.getTime())) return created_at;
+    return d.toLocaleString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  };
 
   const listings = ((data?.data?.listings as any[]) || []).map((listing, idx) => ({
     ...listing,
@@ -53,11 +94,33 @@ export default function PageDetail() {
             </Typography.Text>
           ) : null}
         </Typography.Title>
-        <Space direction="vertical" size={0} style={{ marginTop: 8 }}>
+        <Space direction="vertical" size={4} style={{ marginTop: 8 }}>
           {data?.last_seen && (
             <Typography.Text type="secondary" style={{ fontSize: 14 }}>
               Last seen: {new Date(data.last_seen).toLocaleDateString()}
             </Typography.Text>
+          )}
+          {history.length > 0 && (
+            <Space size={8} align="center" wrap>
+              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                Extract:
+              </Typography.Text>
+              <Select
+                size="small"
+                style={{ minWidth: 240 }}
+                value={selectedExtractId ?? (data?.extract_id as number | undefined)}
+                onChange={(v) => setSelectedExtractId(v)}
+                options={history.map((h, idx) => ({
+                  value: h.extract_id,
+                  label: `${formatExtractDate(h.created_at)}${idx === 0 ? " (latest)" : ""}`,
+                }))}
+              />
+              {history.length > 1 && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {history.length} snapshots
+                </Typography.Text>
+              )}
+            </Space>
           )}
         </Space>
         <div className="title-accent" />

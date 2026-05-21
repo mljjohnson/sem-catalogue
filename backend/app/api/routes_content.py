@@ -1,11 +1,13 @@
-from datetime import date
-from typing import Optional
+from datetime import date, datetime
+from typing import Optional, Any
 import csv
 import io
 import json
+import threading
+import time
 
-from fastapi import APIRouter, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, BackgroundTasks, Query
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select, and_, or_
 import sqlalchemy as sa
@@ -15,6 +17,341 @@ from app.models.tables import ContentPage, ContentPageExtract, ContentListing
 from app.utils.canonical import normalize_url, page_id_from_canonical
 
 router = APIRouter(prefix="/content-api")
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# Airtable sync (one-off ingest into content_pages)
+# ───────────────────────────────────────────────────────────────────────────
+
+_AT_SYNC_STATE: dict = {"running": False, "result": None, "progress": None}
+_AT_SYNC_LOCK = threading.Lock()
+
+
+def _set_progress(stage: str, processed: int = 0, total: int = 0, **extra) -> None:
+    """Update the live progress field that /admin/sync-airtable/status reads."""
+    pct = (processed / total * 100) if total else 0
+    _AT_SYNC_STATE["progress"] = {
+        "stage": stage,
+        "processed": processed,
+        "total": total,
+        "percent": round(pct, 1),
+        "updated_at": time.time(),
+        **extra,
+    }
+
+
+@router.get("/admin/airtable-field-sample")
+def content_airtable_field_sample():
+    """Diagnostic: dump field names present in the Content/SEO Airtable table."""
+    from app.services.content_airtable import content_airtable_service  # noqa: PLC0415
+    if content_airtable_service is None:
+        return JSONResponse(status_code=500, content={"error": "Content Airtable service not configured (AIRTABLE_PAT + AIRTABLE_SEO_TABLE_ID required)"})
+    try:
+        return content_airtable_service.sample_field_names(max_records=5)
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+def _airtable_cache_path():
+    from pathlib import Path  # noqa: PLC0415
+    p = Path(__file__).resolve().parents[2] / "data" / "cache"
+    p.mkdir(parents=True, exist_ok=True)
+    return p / "content_airtable_records.json"
+
+
+def _load_airtable_cache(max_age_seconds: int):
+    """Return cached records if fresh, else None."""
+    import os  # noqa: PLC0415
+    path = _airtable_cache_path()
+    if not path.exists():
+        return None
+    age = time.time() - os.path.getmtime(path)
+    if age > max_age_seconds:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _save_airtable_cache(records: list) -> None:
+    path = _airtable_cache_path()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False)
+        print(f"[content_airtable_sync] cached {len(records)} records to {path}")
+    except Exception as e:
+        print(f"[content_airtable_sync] cache write failed: {e}")
+
+
+def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max_age_seconds: int = 24 * 3600) -> None:
+    """Background job — pull records from the Content Airtable and upsert into
+    `content_pages`. dry_run when fix=False (counts only, no DB writes).
+
+    Re-uses the previous Airtable fetch from disk cache if it's <24h old. Pass
+    force_refetch=True to bypass the cache.
+    """
+    from app.services.content_airtable import content_airtable_service  # noqa: PLC0415
+    _AT_SYNC_STATE["running"] = True
+    _AT_SYNC_STATE["result"] = None
+    _set_progress("starting")
+    print(f"[content_airtable_sync] start fix={fix} force_refetch={force_refetch}")
+    started_at = time.time()
+    try:
+        records = None if force_refetch else _load_airtable_cache(cache_max_age_seconds)
+        if records is not None:
+            print(f"[content_airtable_sync] using cached fetch ({len(records)} records)")
+            _set_progress("using_cache", processed=len(records), total=len(records))
+        else:
+            if content_airtable_service is None:
+                raise RuntimeError("ContentAirtableService not configured")
+            _set_progress("fetching_airtable")
+            records = content_airtable_service.fetch_all_records()
+            print(f"[content_airtable_sync] fetched {len(records)} Airtable records")
+            _set_progress("fetched_airtable", processed=len(records), total=len(records))
+            _save_airtable_cache(records)
+
+        considered = 0
+        inserted = 0
+        updated = 0
+        skipped_unchanged = 0
+        update_errors = 0
+        skipped_no_url = 0
+        BATCH_INSERT = 500
+        # Rows per CASE WHEN UPDATE statement. Each chunk = 1 wire round-trip.
+        UPDATE_CHUNK = 500
+        TRACKED_COLS = ("airtable_id", "vertical", "primary_category", "channel", "team", "page_type")
+
+        with get_session() as session:
+            # 1) Pre-load existing rows WITH their current field values so we
+            #    can skip rows whose metadata already matches Airtable. Earlier
+            #    syncs already wrote most of these, so almost everything will
+            #    be skipped on re-runs.
+            print("[content_airtable_sync] preloading content_pages snapshot…")
+            _set_progress("preloading_url_index")
+            select_cols = "id, url, " + ", ".join(TRACKED_COLS)
+            existing_rows = session.execute(sa.text(f"SELECT {select_cols} FROM content_pages")).fetchall()
+            url_to_row: dict[str, dict] = {}
+            for row in existing_rows:
+                u = row[1]
+                if not u:
+                    continue
+                snapshot = {
+                    "id": row[0],
+                    **{col: row[i + 2] for i, col in enumerate(TRACKED_COLS)},
+                }
+                url_to_row[u] = snapshot
+                if u.endswith("/"):
+                    url_to_row[u.rstrip("/")] = snapshot
+                else:
+                    url_to_row[u + "/"] = snapshot
+            print(f"[content_airtable_sync] loaded {len(existing_rows)} existing rows")
+
+            insert_buffer: list[dict] = []
+            # Per (column-set) bucket: each entry = {"id": int, "<col>": value, ...}
+            update_buckets: dict[tuple, list[dict]] = {}
+
+            def _flush_inserts():
+                nonlocal inserted
+                if not insert_buffer:
+                    return
+                if fix:
+                    try:
+                        session.execute(sa.insert(ContentPage), insert_buffer)
+                        session.commit()
+                    except Exception as e:
+                        print(f"[content_airtable_sync] insert batch failed ({len(insert_buffer)} rows): {e}")
+                        session.rollback()
+                        insert_buffer.clear()
+                        return
+                inserted += len(insert_buffer)
+                insert_buffer.clear()
+
+            def _flush_updates():
+                """One CASE WHEN UPDATE per chunk = N rows in a single statement."""
+                nonlocal updated, update_errors
+                for change_cols, rows in list(update_buckets.items()):
+                    if not rows:
+                        continue
+                    for i in range(0, len(rows), UPDATE_CHUNK):
+                        chunk = rows[i:i + UPDATE_CHUNK]
+                        if not fix:
+                            updated += len(chunk)
+                            continue
+                        # Build the CASE WHEN statement
+                        set_clauses = []
+                        params: dict[str, Any] = {}
+                        for col in change_cols:
+                            cases = []
+                            for j, r in enumerate(chunk):
+                                cases.append(f"WHEN :id_{j} THEN :{col}_{j}")
+                                params[f"{col}_{j}"] = r[col]
+                            set_clauses.append(f"{col} = CASE id " + " ".join(cases) + f" ELSE {col} END")
+                        in_placeholders: list[str] = []
+                        for j, r in enumerate(chunk):
+                            params[f"id_{j}"] = r["id"]
+                            in_placeholders.append(f":id_{j}")
+                        sql = (
+                            "UPDATE content_pages SET "
+                            + ", ".join(set_clauses)
+                            + f" WHERE id IN ({','.join(in_placeholders)})"
+                        )
+                        try:
+                            session.execute(sa.text(sql), params)
+                            session.commit()
+                            updated += len(chunk)
+                        except Exception as e:
+                            update_errors += len(chunk)
+                            print(f"[content_airtable_sync] update batch failed ({len(chunk)} rows, cols={change_cols}): {type(e).__name__}: {str(e)[:200]}")
+                            session.rollback()
+                update_buckets.clear()
+
+            total_records = len(records)
+            _set_progress("upserting", processed=0, total=total_records)
+            for rec_idx, rec in enumerate(records):
+                if rec_idx % 200 == 0:
+                    _set_progress(
+                        "upserting",
+                        processed=rec_idx, total=total_records,
+                        inserts_committed=inserted,
+                        updates_committed=updated,
+                        skipped_unchanged=skipped_unchanged,
+                        update_errors=update_errors,
+                    )
+                raw_url = rec.get("landing_page")
+                if not raw_url or not isinstance(raw_url, str) or not raw_url.strip():
+                    skipped_no_url += 1
+                    continue
+                considered += 1
+                norm = normalize_url(raw_url.strip())
+                if not norm:
+                    skipped_no_url += 1
+                    continue
+
+                metadata = {
+                    "airtable_id": rec.get("airtable_record_id"),
+                    "vertical": rec.get("vertical"),
+                    "primary_category": rec.get("primary_category"),
+                    "channel": rec.get("channel"),
+                    "team": rec.get("team"),
+                    "page_type": rec.get("page_type"),
+                }
+
+                existing = (
+                    url_to_row.get(norm)
+                    or url_to_row.get(norm.rstrip("/"))
+                    or url_to_row.get(norm.rstrip("/") + "/")
+                )
+
+                if existing is not None:
+                    # Compute the diff vs current DB values — only update fields
+                    # whose value differs. Skip the row entirely if nothing changed.
+                    diff: dict[str, Any] = {}
+                    for k, new_v in metadata.items():
+                        if new_v is None:
+                            continue
+                        if existing.get(k) != new_v:
+                            diff[k] = new_v
+                    if not diff:
+                        skipped_unchanged += 1
+                        continue
+                    key = tuple(sorted(diff.keys()))
+                    update_buckets.setdefault(key, []).append({"id": existing["id"], **diff})
+                    # Flush when any bucket is full or total pending hits a big threshold
+                    if sum(len(v) for v in update_buckets.values()) >= UPDATE_CHUNK * 4:
+                        _flush_updates()
+                else:
+                    new_id = page_id_from_canonical(norm)
+                    insert_buffer.append({
+                        "page_id": new_id,
+                        "url": norm,
+                        "canonical_url": norm,
+                        "status_code": 0,
+                        "catalogued": 0,
+                        "first_seen": date.today(),
+                        "last_seen": date.today(),
+                        "fpo_count": 0,
+                        "product_card_count": 0,
+                        "carousel_card_count": 0,
+                        "has_promotions": False,
+                        **{k: v for k, v in metadata.items() if v is not None},
+                    })
+                    # Add a placeholder snapshot so a duplicate Airtable record
+                    # in this batch doesn't try to insert again.
+                    url_to_row[norm] = {"id": -1, **{c: None for c in TRACKED_COLS}}
+                    if len(insert_buffer) >= BATCH_INSERT:
+                        _flush_inserts()
+
+            _set_progress("flushing", processed=total_records, total=total_records,
+                          inserts_committed=inserted, updates_committed=updated,
+                          skipped_unchanged=skipped_unchanged, update_errors=update_errors)
+            _flush_inserts()
+            _flush_updates()
+            _set_progress("done", processed=total_records, total=total_records,
+                          inserts_committed=inserted, updates_committed=updated,
+                          skipped_unchanged=skipped_unchanged, update_errors=update_errors)
+
+        duration = round(time.time() - started_at, 1)
+        result = {
+            "status": "applied" if fix else "dry_run",
+            "airtable_records": len(records),
+            "considered": considered,
+            "skipped_no_url": skipped_no_url,
+            "rows_inserted": inserted,
+            "rows_updated": updated,
+            "rows_failed": update_errors,
+            "duration_seconds": duration,
+        }
+        print(f"[content_airtable_sync] done: {result}")
+        _AT_SYNC_STATE["result"] = result
+    except Exception as e:
+        print(f"[content_airtable_sync] ERROR: {e}")
+        _AT_SYNC_STATE["result"] = {"status": "error", "error": str(e)}
+    finally:
+        _AT_SYNC_STATE["running"] = False
+
+
+@router.post("/admin/sync-airtable")
+def content_airtable_sync(
+    background_tasks: BackgroundTasks,
+    fix: bool = Query(False, description="False=dry-run (no DB writes). True=apply."),
+    force_refetch: bool = Query(False, description="Bypass on-disk Airtable cache and re-fetch from the API"),
+):
+    """
+    One-off ingest: pull all rows from the Content/SEO Airtable table and
+    upsert into `content_pages`. Returns immediately; poll /admin/sync-airtable/status.
+
+    Re-uses the previous Airtable fetch (cached to data/cache/) if it is less
+    than 24 hours old. Pass force_refetch=true to force a fresh fetch.
+    """
+    if _AT_SYNC_STATE.get("running"):
+        return {"status": "already_running"}
+    background_tasks.add_task(_run_content_airtable_sync, fix, force_refetch)
+    return {
+        "status": "triggered",
+        "mode": "fix" if fix else "dry_run",
+        "using_cache": (not force_refetch) and _airtable_cache_path().exists(),
+    }
+
+
+@router.delete("/admin/sync-airtable/cache")
+def clear_airtable_cache():
+    """Manually clear the on-disk Airtable fetch cache."""
+    path = _airtable_cache_path()
+    if path.exists():
+        path.unlink()
+        return {"status": "cleared", "path": str(path)}
+    return {"status": "no_cache"}
+
+
+@router.get("/admin/sync-airtable/status")
+def content_airtable_sync_status():
+    return {
+        "running": _AT_SYNC_STATE.get("running", False),
+        "result": _AT_SYNC_STATE.get("result"),
+        "progress": _AT_SYNC_STATE.get("progress"),
+    }
 
 
 def _parse_extract_json_blob(raw) -> dict:
@@ -56,24 +393,20 @@ def _parse_csv_values(raw: Optional[str]) -> list[str]:
 def _apply_region_filter(base_query, region: str):
     """
     Region filter based on URL path segments.
-    - us: include /us/ and non-country-prefixed pages; exclude explicit non-US country prefixes
-    - uk: include only /uk/ pages
+    - us: pages with no recognised locale prefix (the default — everything else is US)
+    - uk/ca/au: pages whose URL contains /uk/ /ca/ /au/ respectively
     - all: no region filter
     """
     region_norm = (region or "us").strip().lower()
     if region_norm == "all":
         return base_query
-    if region_norm == "uk":
-        return base_query.where(ContentPage.url.ilike("%/uk/%"))
-    # Locale path prefix detector, e.g. /uk/, /ca/, /fr/ immediately after domain.
-    locale_prefix_pattern = r"https?://[^/]+/[a-z]{2}/"
-    has_locale_prefix = func.lower(ContentPage.url).op("REGEXP")(locale_prefix_pattern)
-    # Default US view: include /us/ paths and non-locale-prefixed URLs.
+    if region_norm in ("uk", "ca", "au"):
+        return base_query.where(ContentPage.url.ilike(f"%/{region_norm}/%"))
+    # Default US view: exclude any URL with a recognised locale prefix.
     return base_query.where(
-        or_(
-            ContentPage.url.ilike("%/us/%"),
-            ~has_locale_prefix,
-        )
+        ~ContentPage.url.ilike("%/uk/%"),
+        ~ContentPage.url.ilike("%/ca/%"),
+        ~ContentPage.url.ilike("%/au/%"),
     )
 
 
@@ -154,26 +487,42 @@ def _latest_extract_has_card_type_exists(card_type: str):
 
 def _apply_component_filters(base_query, raw_filters: Optional[str]):
     """
-    Apply multi-select component filter tokens.
-    Supported values:
-      - has_fpo
-      - has_credit_card_fpo
-      - has_product_card
-      - has_cta_builder
-      - no_fpo
+    Apply checkbox component filter tokens.
+
+    The frontend renders four checkboxes (all ticked by default) and sends the
+    list of CHECKED tokens — meaning "include pages that have this component".
+    Any KNOWN component not present in the sent list is treated as "excluded":
+    pages where the latest extract has that component are filtered out.
+
+    Recognised tokens (and their corresponding card_types):
+      - has_fpo             → fpo
+      - has_credit_card_fpo → credit_card_fpo
+      - has_product_card    → product_card
+      - has_cta_builder     → cta_builder
+
+    Special tokens:
+      - no_fpo (legacy)     → always exclude pages with fpo
     """
+    KNOWN_COMPONENTS = {
+        "has_fpo": "fpo",
+        "has_credit_card_fpo": "credit_card_fpo",
+        "has_product_card": "product_card",
+        "has_cta_builder": "cta_builder",
+    }
+
     tokens = {t.strip().lower() for t in _parse_csv_values(raw_filters)}
-    for token in tokens:
-        if token == "has_fpo":
-            base_query = base_query.where(_latest_extract_has_card_type_exists("fpo"))
-        elif token == "has_credit_card_fpo":
-            base_query = base_query.where(_latest_extract_has_card_type_exists("credit_card_fpo"))
-        elif token == "has_product_card":
-            base_query = base_query.where(_latest_extract_has_card_type_exists("product_card"))
-        elif token == "has_cta_builder":
-            base_query = base_query.where(_latest_extract_has_card_type_exists("cta_builder"))
-        elif token == "no_fpo":
-            base_query = base_query.where(~_latest_extract_has_card_type_exists("fpo"))
+    if raw_filters is None:
+        # Caller didn't send the param at all — preserve existing behaviour (no filter).
+        return base_query
+
+    # Legacy explicit exclusion
+    if "no_fpo" in tokens:
+        base_query = base_query.where(~_latest_extract_has_card_type_exists("fpo"))
+
+    # New semantic: anything KNOWN but NOT in the checked-set is excluded.
+    for token, card_type in KNOWN_COMPONENTS.items():
+        if token not in tokens:
+            base_query = base_query.where(~_latest_extract_has_card_type_exists(card_type))
     return base_query
 
 
@@ -596,7 +945,7 @@ def get_content_facets():
 def get_pages(
     region: str = Query(
         "us",
-        description="Country/region scope by URL path: us=exclude /uk/, uk=only /uk/, all=no region filter",
+        description="Country/region scope by URL path: us=no locale prefix (default), uk/ca/au=only /uk//ca//au/ pages, all=no region filter",
     ),
     search: Optional[str] = Query(
         None,
@@ -799,7 +1148,7 @@ def get_pages(
 def export_pages(
     region: str = Query(
         "us",
-        description="Country/region scope by URL path: us=exclude /uk/, uk=only /uk/, all=no region filter",
+        description="Country/region scope by URL path: us=no locale prefix (default), uk/ca/au=only /uk//ca//au/ pages, all=no region filter",
     ),
     search: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
@@ -930,8 +1279,24 @@ def export_pages(
                 payload = _parse_extract_json_blob(extract.data)
                 is_llm_template_by_page[extract.page_id] = bool(payload.get("is_llm_template", False))
 
+        def _na(v):
+            """Render blanks/None as 'N/A' for CSV cells; keep booleans/numbers as-is."""
+            if v is None:
+                return "N/A"
+            if isinstance(v, bool) or isinstance(v, (int, float)):
+                return v
+            if isinstance(v, str) and v.strip() == "":
+                return "N/A"
+            return v
+
+        class _NaWriter:
+            def __init__(self, inner):
+                self.inner = inner
+            def writerow(self, row):
+                self.inner.writerow([_na(c) for c in row])
+
         output = io.StringIO()
-        writer = csv.writer(output)
+        writer = _NaWriter(csv.writer(output))
         writer.writerow([
             "Page URL",
             "Canonical URL",

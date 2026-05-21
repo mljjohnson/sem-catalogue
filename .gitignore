@@ -39,6 +39,7 @@ gcp.json
 *service-account*.json
 sem-cat-sa.json
 sem-campaign-launcher-sa.json
+google-ads.yaml
 
 # Spreadsheet exports / data dumps in the repo root
 prodcat_*.xlsx
