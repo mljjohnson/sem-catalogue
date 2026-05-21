@@ -554,7 +554,7 @@ function CardsTable({ cards }: { cards: Card_[] }) {
         <TooltipHeader label="Monetised" tip={
           <>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>Affiliate-monetised flag</div>
-            <span style={{ color: "#16a34a" }}>✓</span> when ANY of <code>button_links[*].link_type</code> or <code>image_link.link_type</code> is <code>external</code> — i.e. the row points to an off-Forbes destination (where affiliate commissions are earned).
+            <span style={{ color: "#16a34a" }}>✓</span> when ANY of <code>button_links[*].link_type</code>, <code>image_link.link_type</code>, or <code>name_link.link_type</code> is <code>external</code> — i.e. a primary product anchor (button, image, or name) points off-Forbes (where affiliate commissions are earned). <code>other_links</code> is intentionally excluded so editorial in-body links don&apos;t flip a card to monetised.
           </>
         } />
       ),
@@ -740,7 +740,20 @@ function RunListItem({ run, index, onClick, onDelete }: { run: Run; index: numbe
 // ─── validation panel ─────────────────────────────────────────────────────────
 
 function ValidationPanel({ validation, cards }: { validation?: Validation | null; cards: Card_[] }) {
-  if (!validation) return null;
+  // Show a placeholder when the run has never been validated. Without this we
+  // returned null silently, which made it look like the panel was broken.
+  if (!validation) {
+    return (
+      <Card size="small" style={{ marginBottom: 16, borderColor: "#e2e8f0", background: "#f8fafc" }} styles={{ body: { padding: "12px 16px" } }}>
+        <Space size={6}>
+          <BulbOutlined style={{ color: "#94a3b8" }} />
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            This run hasn&apos;t been validated yet. Click <b>Validate</b> above to check the cards against a screenshot.
+          </Text>
+        </Space>
+      </Card>
+    );
+  }
   const status = validation.status;
 
   if (status === "queued" || status === "running") {
@@ -769,7 +782,23 @@ function ValidationPanel({ validation, cards }: { validation?: Validation | null
     );
   }
 
-  if (status !== "complete") return null;
+  // If status is anything we don't recognise (or missing), still surface the
+  // raw payload rather than silently rendering nothing — otherwise users see a
+  // blank page and assume the validation is missing.
+  if (status !== "complete") {
+    return (
+      <Card size="small" style={{ marginBottom: 16, borderColor: "#fde68a", background: "#fffbeb" }} styles={{ body: { padding: "12px 16px" } }}>
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Text style={{ fontSize: 12, color: "#b45309", fontWeight: 600 }}>
+            Validation payload present, status: <code>{String(status) || "(missing)"}</code>
+          </Text>
+          <Text type="secondary" style={{ fontSize: 11 }}>
+            Click <b>Re-validate</b> above to refresh. If this keeps happening, check the DB row&apos;s <code>validation</code> column.
+          </Text>
+        </Space>
+      </Card>
+    );
+  }
 
   const verdict = validation.verdict || "fail";
   const verdictCfg: Record<string, { color: string; bg: string; border: string; label: string; icon: React.ReactNode }> = {
@@ -1431,7 +1460,11 @@ function EvalsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
 
 // ─── page ─────────────────────────────────────────────────────────────────────
 
-export default function ContentBetaPage() {
+// Next 15 + Turbopack requires useSearchParams() to be inside a <Suspense>
+// boundary, even for client components. We split into an inner component that
+// uses the hook and a default export that wraps it. See progress/page.tsx for
+// the same pattern.
+function ContentBetaPageInner() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -1849,5 +1882,13 @@ export default function ContentBetaPage() {
       <PipelineModal open={pipelineOpen} onClose={() => setPipelineOpen(false)} />
       <EvalsModal open={evalsOpen} onClose={() => setEvalsOpen(false)} />
     </div>
+  );
+}
+
+export default function ContentBetaPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <ContentBetaPageInner />
+    </React.Suspense>
   );
 }
