@@ -1,10 +1,5 @@
 "use client";
 
-// This page reads ?ids=... from the URL via useSearchParams, so it has nothing
-// to prerender statically. Forcing dynamic stops Next 15/Turbopack from
-// trying to prerender and failing on the missing Suspense boundary.
-export const dynamic = "force-dynamic";
-
 import "@ant-design/v5-patch-for-react-19";
 import React from "react";
 import Link from "next/link";
@@ -76,7 +71,11 @@ function StatusBadge({ row }: { row: RunRow }) {
   }
 }
 
-export default function ProgressPage() {
+// Next 15 + Turbopack requires useSearchParams() to be inside a Suspense
+// boundary even in client components, so static prerendering can complete the
+// initial HTML up to the boundary. We split the page into an inner component
+// that uses useSearchParams and a default export that wraps it in <Suspense>.
+function ProgressPageInner() {
   const sp = useSearchParams();
   const idsParam = sp.get("ids") || "";
   const ids = React.useMemo(
@@ -272,5 +271,13 @@ export default function ProgressPage() {
         </Card>
       </div>
     </ConfigProvider>
+  );
+}
+
+export default function ProgressPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <ProgressPageInner />
+    </React.Suspense>
   );
 }
