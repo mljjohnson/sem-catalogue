@@ -1390,6 +1390,158 @@ def export_pages_csv(
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=pages.csv"})
 
 
+@router.get("/pages/export-full.csv")
+def export_pages_full_csv(
+    coupons: Optional[bool] = None,
+    promotions: Optional[bool] = None,
+    brands: Optional[List[str]] = Query(default=None),
+    products: Optional[List[str]] = Query(default=None),
+    primary_category: Optional[str] = None,
+    vertical: Optional[str] = None,
+    template_type: Optional[str] = None,
+    status: Optional[int] = None,
+    publisher: Optional[str] = None,
+    search: Optional[str] = None,
+    affiliate_search: Optional[str] = None,
+    item_id: Optional[str] = None,
+    page_status: Optional[str] = None,
+    page_groups: Optional[List[str]] = Query(default=None),
+    department: Optional[str] = None,
+    sort: Optional[str] = "page_id:asc",
+):
+    """Export filtered pages + their per-listing detail as CSV.
+
+    One row per listing (affiliate link, brand, product, position etc.).
+    Other promotions are included with row_type="other_promotion".
+    Pages with no extract data get one row with empty listing columns.
+    """
+    with get_session() as session:
+        items, _ = query_pages(
+            session,
+            coupons=coupons,
+            promotions=promotions,
+            brands=brands,
+            products=products,
+            primary_category=primary_category,
+            vertical=vertical,
+            template_type=template_type,
+            status=status,
+            publisher=publisher,
+            search=search,
+            affiliate_search=affiliate_search,
+            item_id=item_id,
+            page_status=page_status,
+            department=department,
+            page_groups=page_groups,
+            limit=100000,
+            offset=0,
+            sort=sort,
+        )
+
+        # Batch-load latest AI extract for each page so we get listings + other_promotions
+        page_ids = [it["page_id"] for it in items]
+        listings_by_page: dict[str, list] = {}
+        other_promos_by_page: dict[str, list] = {}
+
+        if page_ids:
+            latest_sq = (
+                select(PageAIExtract.page_id, func.max(PageAIExtract.id).label("max_id"))
+                .where(PageAIExtract.page_id.in_(page_ids))
+                .group_by(PageAIExtract.page_id)
+                .subquery()
+            )
+            extracts = session.execute(
+                select(PageAIExtract).join(
+                    latest_sq,
+                    (PageAIExtract.page_id == latest_sq.c.page_id)
+                    & (PageAIExtract.id == latest_sq.c.max_id),
+                )
+            ).scalars().all()
+
+            for ext in extracts:
+                if isinstance(ext.data, dict):
+                    listings_by_page[ext.page_id] = ext.data.get("listings") or []
+                    other_promos_by_page[ext.page_id] = ext.data.get("other_promotions") or []
+
+    buf = io.BytesIO()
+    buf.write(b"\xef\xbb\xbf")
+    text_buf = io.StringIO()
+    writer = csv.writer(text_buf)
+    writer.writerow([
+        "Row Type",
+        "Page URL",
+        "Canonical URL",
+        "Category",
+        "Vertical",
+        "Has Coupons",
+        "Has Promotions",
+        "Sessions",
+        "Page Status",
+        "Last Seen",
+        "Brand",
+        "Product",
+        "Product ID",
+        "Description",
+        "Coupon Code",
+        "Affiliate Link",
+        "Position",
+        "Has Promotion",
+    ])
+
+    for it in items:
+        pid = it["page_id"]
+        page_cols = [
+            it.get("url") or "",
+            it.get("canonical_url") or "",
+            it.get("primary_category") or "",
+            it.get("vertical") or "",
+            it.get("has_coupons") or False,
+            it.get("has_promotions") or False,
+            it.get("sessions") if it.get("sessions") is not None else "",
+            it.get("page_status") or "",
+            it.get("last_seen") or "",
+        ]
+
+        listings = listings_by_page.get(pid, [])
+        other_promos = other_promos_by_page.get(pid, [])
+
+        if not listings and not other_promos:
+            writer.writerow(["listing"] + page_cols + [""] * 9)
+            continue
+
+        for li in listings:
+            writer.writerow(["listing"] + page_cols + [
+                li.get("brand_name") or "",
+                li.get("product_name") or li.get("product_offer_name") or "",
+                li.get("item_id") or "",
+                li.get("description") or "",
+                li.get("code") or "",
+                li.get("affiliate_link") or "",
+                li.get("position") or "",
+                li.get("has_promotion") or False,
+            ])
+
+        for promo in other_promos:
+            writer.writerow(["other_promotion"] + page_cols + [
+                "",
+                "",
+                promo.get("item_id") or "",
+                promo.get("description") or "",
+                promo.get("code") or "",
+                promo.get("affiliate_link") or "",
+                "",
+                True,
+            ])
+
+    buf.write(text_buf.getvalue().encode("utf-8"))
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=pages_full.csv"},
+    )
+
+
 @router.get("/brands")
 def list_brands():
     # Placeholder: will read normalized brands from DB
