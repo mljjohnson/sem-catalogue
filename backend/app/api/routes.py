@@ -1390,7 +1390,7 @@ def export_pages_csv(
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=pages.csv"})
 
 
-@router.get("/pages/export-full.csv")
+@router.get("/pages/export-full.csv")  # noqa: E501
 def export_pages_full_csv(
     coupons: Optional[bool] = None,
     promotions: Optional[bool] = None,
