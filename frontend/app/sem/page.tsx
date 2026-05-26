@@ -521,6 +521,29 @@ export default function HomePage() {
     return `${API_BASE}/pages/export.csv?${query}`;
   })();
 
+  const exportFullUrl = (() => {
+    const query = buildQuery(
+      {
+        search: filters.search || undefined,
+        coupons: filters.coupons ?? undefined,
+        promotions: filters.promotions ?? undefined,
+        brands: filters.brands && filters.brands.length ? filters.brands : undefined,
+        products: filters.products && filters.products.length ? filters.products : undefined,
+        primary_category: filters.primary_category || undefined,
+        vertical: filters.vertical || undefined,
+        template_type: filters.template_type || undefined,
+        publisher: filters.publisher || undefined,
+        status: typeof filters.status === "number" ? filters.status : undefined,
+        affiliate_search: filters.affiliate_search || undefined,
+        item_id: filters.item_id || undefined,
+        page_status: filters.page_status === undefined ? "all" : filters.page_status,
+        page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        sort: filters.sort || "last_seen:desc",
+      }
+    );
+    return `${API_BASE}/pages/export-full.csv?${query}`;
+  })();
+
   return (
     <ConfigProvider
       theme={{
@@ -559,6 +582,9 @@ export default function HomePage() {
                 <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
                 <a href={exportUrl} target="_blank" rel="noreferrer">
                   <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
+                </a>
+                <a href={exportFullUrl} target="_blank" rel="noreferrer">
+                  <Button icon={<ExportOutlined />} size="small">Export full ({total})</Button>
                 </a>
               </Space>
             </Space>
