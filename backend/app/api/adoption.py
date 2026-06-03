@@ -1,11 +1,11 @@
 """
 Adoption tracking API - aggregates page_views by time period with filters.
 """
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional, Literal
 
-from fastapi import APIRouter, Query
-from sqlalchemy import select, or_
+from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import func, select, or_
 
 from app.models.db import get_session
 from app.models.tables import PageView
@@ -154,4 +154,148 @@ async def get_adoption_data(
             "avgPageViewsPerPeriod": avg_per_period,
         },
         "uniqueUsersList": unique_users_list,
+    }
+
+
+# ─── Cross-tool export (mi-homepage /adoption dashboard) ─────────────────────
+#
+# Standardized ToolAdoption payload consumed by the mi-homepage dashboard at
+# https://(staging.)marketplaceinnovate.co/adoption.
+#
+# Shape MUST match `ToolAdoption` in mi-homepage/lib/adoption/types.ts.
+#
+# Reuses the same PageView table the existing /sem-api/adoption/data endpoint
+# queries, with HOURS_PER_VIEW kept consistent so this card's hours-saved
+# matches what users see on the per-tool page.
+
+_MI_SLUG = "sem-catalogue"
+
+
+def _mi_range_to_from(range_: str) -> Optional[datetime]:
+    """Translate mi-homepage range tokens to a UTC datetime lower bound."""
+    days = {"7d": 7, "30d": 30, "90d": 90, "365d": 365}.get(range_)
+    if days is None:
+        return None
+    return datetime.utcnow() - timedelta(days=days)
+
+
+def _mi_bucket_key(dt: datetime, granularity: str) -> str:
+    """Return an ISO yyyy-mm-dd key for the period dt falls into."""
+    if granularity == "daily":
+        return dt.date().isoformat()
+    if granularity == "weekly":
+        monday = dt - timedelta(days=dt.weekday())
+        return monday.date().isoformat()
+    # monthly → first of the month
+    return dt.replace(day=1).date().isoformat()
+
+
+def _mi_summarise(trend: list[dict], *, unit: Optional[str] = None,
+                  total_override: Optional[float] = None) -> dict:
+    """Build a MetricSummary. deltaPct uses naive halving to match mi-homepage's mock."""
+    total = total_override if total_override is not None else sum(p["value"] for p in trend)
+    mid = len(trend) // 2
+    a = sum(p["value"] for p in trend[:mid])
+    b = sum(p["value"] for p in trend[mid:])
+    delta_pct = None if a == 0 else ((b - a) / a) * 100.0
+    out: dict = {"total": total, "trend": trend}
+    if unit is not None:
+        out["unit"] = unit
+    if delta_pct is not None:
+        out["deltaPct"] = round(delta_pct, 1)
+    return out
+
+
+@router.get("/mi-export")
+async def adoption_mi_export(
+    range: Literal["7d", "30d", "90d", "365d", "all"] = Query("30d"),
+    granularity: Literal["daily", "weekly", "monthly"] = Query("daily"),
+    hideDevUsers: bool = Query(True, alias="hideDevUsers"),
+):
+    """Return sem-catalogue adoption data in the ToolAdoption shape.
+
+    Aggregates rows from `page_views`, with per-period totals (events,
+    unique users, hours saved) and a leaderboard of the top 25 users in the
+    selected window.
+    """
+    cutoff = _mi_range_to_from(range)
+
+    with get_session() as session:
+        q = select(PageView.viewed_at, PageView.user_name, PageView.user_email)
+        if cutoff is not None:
+            q = q.where(PageView.viewed_at >= cutoff)
+        if hideDevUsers and DEV_USERS:
+            q = q.where(or_(
+                PageView.user_name.is_(None),
+                ~PageView.user_name.in_(DEV_USERS),
+            ))
+        rows = session.execute(q).fetchall()
+
+    # Bucket the raw rows in Python so granularity logic stays in one place
+    # and matches the FE expectations (ISO date keys, Monday-aligned weeks).
+    period_events: dict[str, int] = {}
+    period_users:  dict[str, set] = {}
+    leaderboard:   dict[str, dict] = {}
+    distinct_users: set[str] = set()
+
+    for viewed_at, user_name, user_email in rows:
+        if viewed_at is None:
+            continue
+        dt = viewed_at if isinstance(viewed_at, datetime) else datetime.fromisoformat(str(viewed_at))
+        key = _mi_bucket_key(dt, granularity)
+        period_events[key] = period_events.get(key, 0) + 1
+        period_users.setdefault(key, set())
+
+        # Use email as the identity key when available, fall back to name —
+        # mirrors the leaderboard's per-user dedupe.
+        user_key = (user_email or user_name or "").strip()
+        if user_key:
+            period_users[key].add(user_key)
+            distinct_users.add(user_key)
+            row = leaderboard.setdefault(user_key, {
+                "name": (user_name or user_key.split("@")[0] or "Unknown").strip(),
+                "email": (user_email or "").strip(),
+                "primary": 0,
+                "lastEventAt": None,
+            })
+            row["primary"] += 1
+            last = row["lastEventAt"]
+            iso = dt.isoformat()
+            if last is None or iso > last:
+                row["lastEventAt"] = iso
+
+    sorted_keys = sorted(period_events.keys())
+    primary_trend = [{"date": k, "value": period_events[k]}              for k in sorted_keys]
+    users_trend   = [{"date": k, "value": len(period_users.get(k, ()))}  for k in sorted_keys]
+    # Hours-saved per period uses the same HOURS_PER_VIEW constant the
+    # existing /adoption/data endpoint uses, so the per-tool page and the
+    # homepage agree to the decimal.
+    hours_trend   = [{"date": k, "value": round(period_events[k] * HOURS_PER_VIEW, 1)}
+                     for k in sorted_keys]
+
+    total_events = sum(period_events.values())
+    total_hours  = round(total_events * HOURS_PER_VIEW, 1)
+    total_users  = len(distinct_users)
+
+    leaderboard_rows = sorted(
+        leaderboard.values(),
+        key=lambda r: r["primary"],
+        reverse=True,
+    )[:25]
+    # Mirror lastEventAt into lastSeenAt — sem-catalogue doesn't distinguish
+    # the two today (every event IS a page view).
+    for r in leaderboard_rows:
+        r["lastSeenAt"] = r["lastEventAt"]
+
+    return {
+        "slug":         _MI_SLUG,
+        "range":        range,
+        "granularity":  granularity,
+        "hideDevUsers": hideDevUsers,
+        "primary":      _mi_summarise(primary_trend, unit="page views",
+                                      total_override=total_events),
+        "hoursSaved":   _mi_summarise(hours_trend, unit="h",
+                                      total_override=total_hours),
+        "uniqueUsers":  _mi_summarise(users_trend, total_override=total_users),
+        "leaderboard":  leaderboard_rows,
     }
