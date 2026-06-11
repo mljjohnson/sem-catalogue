@@ -113,7 +113,14 @@ export default function HomePage() {
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
   const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; departments: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], departments: [], page_groups: [] });
-  const [listModal, setListModal] = React.useState<{ open: boolean; title: string; items: string[]; note?: string }>( { open: false, title: "", items: [] } );
+  const [listModal, setListModal] = React.useState<{
+    open: boolean;
+    title: string;
+    note?: string;
+    brands?: string[];
+    products?: string[];
+    itemIds?: string[];
+  }>({ open: false, title: "" });
 
   const fetchPages = React.useCallback(async () => {
     setLoading(true);
@@ -312,9 +319,15 @@ export default function HomePage() {
       align: "center",
       render: (_: any, r: PageItem) => {
         const count = r.page_type === "single_product" ? 1 : (r.brand_list?.length || 0);
-        const items = r.brand_list || [];
         return (
-          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({ open: true, title: "Brands", items, note: r.page_type === "single_product" ? "Single product page" : undefined })}>{count}</Button>
+          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({
+            open: true,
+            title: "Brands, Products & IDs",
+            brands: r.brand_list || [],
+            products: r.product_list || [],
+            itemIds: r.item_ids || [],
+            note: r.page_type === "single_product" ? "Single product page" : undefined,
+          })}>{count}</Button>
         );
       },
     },
@@ -326,9 +339,15 @@ export default function HomePage() {
       align: "center",
       render: (_: any, r: PageItem) => {
         const count = r.page_type === "single_product" ? 1 : ((r.product_list || []).length);
-        const items = r.product_list || [];
         return (
-          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({ open: true, title: "Products", items, note: r.page_type === "single_product" ? "Single product page" : undefined })}>{count}</Button>
+          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({
+            open: true,
+            title: "Brands, Products & IDs",
+            brands: r.brand_list || [],
+            products: r.product_list || [],
+            itemIds: r.item_ids || [],
+            note: r.page_type === "single_product" ? "Single product page" : undefined,
+          })}>{count}</Button>
         );
       },
     },
@@ -342,7 +361,13 @@ export default function HomePage() {
         const ids = r.item_ids || [];
         if (ids.length === 0) return <span style={{ color: "#9ca3af", fontSize: 11 }}>—</span>;
         return (
-          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({ open: true, title: "Item IDs", items: ids, note: "Product identifiers from this page" })}>{ids.length}</Button>
+          <Button size="small" type="primary" ghost shape="round" onClick={() => setListModal({
+            open: true,
+            title: "Brands, Products & IDs",
+            brands: r.brand_list || [],
+            products: r.product_list || [],
+            itemIds: ids,
+          })}>{ids.length}</Button>
         );
       },
     },
@@ -796,16 +821,42 @@ export default function HomePage() {
         <Modal
           open={listModal.open}
           title={listModal.title}
-          onCancel={() => setListModal({ open: false, title: "", items: [] })}
-          footer={<Button onClick={() => setListModal({ open: false, title: "", items: [] })}>Close</Button>}
+          width={760}
+          onCancel={() => setListModal({ open: false, title: "" })}
+          footer={<Button onClick={() => setListModal({ open: false, title: "" })}>Close</Button>}
         >
           {listModal.note && <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>{listModal.note}</Typography.Paragraph>}
-          <List
-            size="small"
-            dataSource={listModal.items}
-            renderItem={(it) => <List.Item style={{ padding: "6px 0" }}>{it}</List.Item>}
-            locale={{ emptyText: "No items" }}
-          />
+          <Row gutter={16}>
+            <Col span={8}>
+              <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>Brands</Typography.Text>
+              <List
+                size="small"
+                dataSource={listModal.brands || []}
+                renderItem={(it) => <List.Item style={{ padding: "4px 0" }}>{it}</List.Item>}
+                locale={{ emptyText: "None" }}
+              />
+            </Col>
+            <Col span={8} style={{ borderLeft: "1px solid #f0f0f0" }}>
+              <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>Products</Typography.Text>
+              <List
+                size="small"
+                dataSource={listModal.products || []}
+                renderItem={(it) => <List.Item style={{ padding: "4px 0" }}>{it}</List.Item>}
+                locale={{ emptyText: "None" }}
+              />
+            </Col>
+            <Col span={8} style={{ borderLeft: "1px solid #f0f0f0" }}>
+              <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>Product IDs</Typography.Text>
+              <List
+                size="small"
+                dataSource={listModal.itemIds || []}
+                renderItem={(it) => (
+                  <List.Item style={{ padding: "4px 0", fontFamily: "monospace", fontSize: 12 }}>{it}</List.Item>
+                )}
+                locale={{ emptyText: "None" }}
+              />
+            </Col>
+          </Row>
         </Modal>
     </div>
     </ConfigProvider>
