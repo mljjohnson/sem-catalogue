@@ -47,20 +47,26 @@ def _norm_sql_sqlite(col: str) -> str:
 
 def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql: str = "") -> str:
     sample_clause = f"ORDER BY p.id DESC LIMIT {int(sample_limit)}" if sample_limit else ""
-    # SEM-purist model WITH brand-history awareness:
+    # SEM-driven model WITH brand-history awareness:
     #
-    # For each (brand, page), we track when the brand was first/last seen in
-    # the page's brand_list across the catalogue's crawl history. Combined
-    # with the page's Google Ads first/last traffic dates, the brand's
-    # effective active interval on the page is the INTERSECTION:
+    # "Active" is defined by SEM ad traffic, NOT by crawl recency. Cataloguing
+    # only tells us which brands are present on a page (its contents); the
+    # catalogue crawl typically lags the ads, so it must not shorten the active
+    # window. For each (brand, page):
     #
-    #   effective_start = MAX(brand_first_on_page, ads_first_traffic_date)
-    #   effective_end   = MIN(brand_last_on_page,  ads_last_traffic_date)
+    #   - If the brand is still present at the page's MOST RECENT crawl, the
+    #     active interval is the full Google Ads interval:
+    #         effective_start = ads_first_traffic_date
+    #         effective_end   = ads_last_traffic_date
+    #   - If a LATER crawl shows the brand was removed from the page, the
+    #     interval is capped at the removal date (intersection with ads), so a
+    #     brand that vanished doesn't keep showing active off the page's ongoing
+    #     ad traffic:
+    #         effective_start = MAX(brand_first_on_page, ads_first_traffic_date)
+    #         effective_end   = MIN(brand_last_on_page,  ads_last_traffic_date)
     #
-    # If a brand was removed from a page before ads stopped, end_date reflects
-    # the removal date — not the page's last traffic date. This prevents
-    # ghost brands (e.g. a brand that appeared in exactly one crawl then
-    # vanished) from showing as currently active.
+    # This keeps ghost-brand protection (removed brands cut off) while letting
+    # still-present brands reflect their true last ad-traffic date.
     return f"""
     WITH sampled AS (
         SELECT p.id, p.page_id, p.url, p.url_normalized,
@@ -100,8 +106,22 @@ def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql:
         FROM brand_appearances
         GROUP BY url, url_normalized, vertical, category, publisher, brand
     ),
+    page_last_crawl AS (
+        -- The page's most recent crawl date, regardless of which brands it had.
+        -- Used to tell "brand still on page" from "brand removed in a later crawl".
+        SELECT url, MAX(last_seen) AS page_last_crawl
+        FROM sampled
+        GROUP BY url
+    ),
     brand_page_effective AS (
-        -- Join ads-traffic data and compute the effective overlap interval.
+        -- "Active" is driven by SEM ad traffic. Cataloguing only tells us which
+        -- brands are ON the page (page contents); it must NOT shorten the active
+        -- window just because we crawled less recently than ads ran.
+        --
+        -- If the brand is still present at the page's MOST RECENT crawl
+        -- (brand_last_on_page = page_last_crawl), the active window is the full
+        -- ads interval. Only when a LATER crawl shows the brand was removed do we
+        -- cap the window at the removal date (preserves ghost-brand protection).
         SELECT
             bp.brand,
             bp.vertical,
@@ -112,9 +132,14 @@ def _build_mysql_query(sample_limit: Optional[int] = None, publisher_filter_sql:
             bp.brand_last_on_page,
             ps.first_traffic_date,
             ps.last_traffic_date,
-            GREATEST(bp.brand_first_on_page, ps.first_traffic_date) AS effective_start,
-            LEAST(bp.brand_last_on_page,    ps.last_traffic_date)   AS effective_end
+            CASE WHEN bp.brand_last_on_page = plc.page_last_crawl
+                 THEN ps.first_traffic_date
+                 ELSE GREATEST(bp.brand_first_on_page, ps.first_traffic_date) END AS effective_start,
+            CASE WHEN bp.brand_last_on_page = plc.page_last_crawl
+                 THEN ps.last_traffic_date
+                 ELSE LEAST(bp.brand_last_on_page, ps.last_traffic_date) END AS effective_end
         FROM brand_per_page bp
+        JOIN page_last_crawl plc ON plc.url = bp.url
         LEFT JOIN page_publish_status ps
             ON ps.url_normalized = bp.url_normalized COLLATE utf8mb4_unicode_ci
     )
@@ -176,14 +201,28 @@ def _build_sqlite_query(sample_limit: Optional[int] = None, publisher_filter_sql
         FROM brand_appearances
         GROUP BY url, url_normalized, vertical, category, publisher, brand
     ),
+    page_last_crawl AS (
+        SELECT url, MAX(last_seen) AS page_last_crawl
+        FROM sampled
+        GROUP BY url
+    ),
     brand_page_effective AS (
+        -- See the MySQL builder for the rationale: SEM activity defines the
+        -- active window; cataloguing only confirms which brands are on the page.
+        -- Brand still present at the latest crawl -> full ads interval; brand
+        -- removed in a later crawl -> capped at the removal date.
         SELECT
             bp.brand, bp.vertical, bp.category, bp.publisher, bp.url,
             bp.brand_first_on_page, bp.brand_last_on_page,
             ps.first_traffic_date, ps.last_traffic_date,
-            MAX(bp.brand_first_on_page, ps.first_traffic_date) AS effective_start,
-            MIN(bp.brand_last_on_page,  ps.last_traffic_date)  AS effective_end
+            CASE WHEN bp.brand_last_on_page = plc.page_last_crawl
+                 THEN ps.first_traffic_date
+                 ELSE MAX(bp.brand_first_on_page, ps.first_traffic_date) END AS effective_start,
+            CASE WHEN bp.brand_last_on_page = plc.page_last_crawl
+                 THEN ps.last_traffic_date
+                 ELSE MIN(bp.brand_last_on_page,  ps.last_traffic_date) END AS effective_end
         FROM brand_per_page bp
+        JOIN page_last_crawl plc ON plc.url = bp.url
         LEFT JOIN page_publish_status ps
             ON ps.url_normalized = bp.url_normalized
     )
