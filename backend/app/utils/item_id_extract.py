@@ -260,6 +260,39 @@ def _extract_products_from_raw_json_snippets(html_content: str) -> list[dict]:
     return out
 
 
+def extract_hidden_item_ids(html_content: str) -> set[str]:
+    """Return the set of product item_ids the page has flagged as hidden.
+
+    Forbes "sniper widget" / Builder.io pages (e.g. /health/l/...) render their
+    product table client-side from an embedded JSON payload. Each product object
+    carries `productLookup.productIdentifier` (== our item_id) and a sibling
+    `hideProduct` boolean. `hideProduct: true` means the product is configured
+    but NOT shown on the page; absent/false means visible.
+
+    The payload is JSON embedded in a Next.js RSC stream, so quotes are
+    backslash-escaped (\\"). We normalise that, then read the productIdentifier
+    of every product whose object contains "hideProduct": true.
+
+    Pages without this payload (e.g. classic data-ecom-product pages) simply
+    yield an empty set, making this a safe no-op there.
+    """
+    if not html_content:
+        return set()
+    work = html_content.replace('\\"', '"')
+    hidden: set[str] = set()
+    # Splitting on the productLookup key bounds each chunk to a single product
+    # object: it runs from this product's productLookup up to the next one, so
+    # the hideProduct sibling we find belongs to THIS product.
+    chunks = re.split(r'"productLookup"\s*:', work)
+    for chunk in chunks[1:]:
+        pid = re.search(r'"productIdentifier"\s*:\s*"([^"]+)"', chunk)
+        if not pid:
+            continue
+        if re.search(r'"hideProduct"\s*:\s*true', chunk):
+            hidden.add(pid.group(1).strip())
+    return hidden
+
+
 def extract_all_products_from_html(html_content: str) -> list[dict]:
     """
     Scan entire HTML and extract all product entities with item_id and context.
@@ -516,4 +549,18 @@ def enrich_extract_data(html: str, data: dict) -> dict:
         data["other_promotions"] = enrich_other_promotions_with_item_ids(
             html, data["other_promotions"]
         )
+
+    # Tag products the page configured as hidden (hideProduct:true). We keep them
+    # in the catalogue but flag them so downstream (e.g. the brand-coverage
+    # report) can exclude products that aren't actually shown on the page. The
+    # flag is deterministic and set to False by default so consumers can rely on
+    # it being present.
+    hidden_ids = extract_hidden_item_ids(html or "")
+    for key in ("listings", "other_promotions"):
+        for row in data.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            iid = (row.get("item_id") or "").strip()
+            row["hidden"] = bool(iid and iid in hidden_ids)
+
     return data

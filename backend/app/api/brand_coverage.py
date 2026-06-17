@@ -8,6 +8,7 @@ import csv
 import os
 import time
 import threading
+from collections import Counter
 from datetime import date
 import calendar
 from pathlib import Path
@@ -289,12 +290,19 @@ def _load_affiliate_networks() -> dict:
 
     by_brand: dict = {}
     by_product: dict = {}
+    by_product_brand: dict = {}  # product_id -> canonical PCat brand_id
+    brand_id_to_name: dict = {}  # brand_id -> canonical PCat brand name
 
-    def _ingest(brand_raw: str, network: str, pub_raw: str, product_id: str) -> None:
+    def _ingest(brand_raw: str, network: str, pub_raw: str, product_id: str, brand_id: str = "") -> None:
         brand = (brand_raw or "").strip().lower()
         network = (network or "").strip()
         pub_raw = (pub_raw or "").strip().lower()
         product_id = (product_id or "").strip()
+        brand_id = (brand_id or "").strip()
+        if product_id and brand_id:
+            by_product_brand[product_id] = brand_id
+        if brand_id and (brand_raw or "").strip():
+            brand_id_to_name.setdefault(brand_id, (brand_raw or "").strip())
         if not network:
             return
         if product_id:
@@ -304,21 +312,36 @@ def _load_affiliate_networks() -> dict:
             for key in ((brand, pub), (brand, None)):
                 by_brand.setdefault(key, set()).add(network)
 
-    # Primary: DB table
+    # Primary: DB table. brand_id is newer (migration 0025) so tolerate its
+    # absence on a DB that hasn't migrated yet.
     try:
         with get_session() as session:
-            rows = session.execute(text("""
-                SELECT product_id, brand_name, publisher, affiliate_network
-                FROM prodcat_lookup
-            """)).all()
+            try:
+                rows = session.execute(text("""
+                    SELECT product_id, brand_name, publisher, affiliate_network, brand_id
+                    FROM prodcat_lookup
+                """)).all()
+                has_brand_id = True
+            except Exception:
+                rows = session.execute(text("""
+                    SELECT product_id, brand_name, publisher, affiliate_network
+                    FROM prodcat_lookup
+                """)).all()
+                has_brand_id = False
         for r in rows:
-            _ingest(r.brand_name, r.affiliate_network, r.publisher, r.product_id)
+            _ingest(
+                r.brand_name,
+                r.affiliate_network,
+                r.publisher,
+                r.product_id,
+                getattr(r, "brand_id", "") if has_brand_id else "",
+            )
     except Exception:
         # Table might not exist yet on a brand-new DB. Fall through to CSV.
         rows = []
 
-    # Fallback: CSV (dev environments that haven't run import_prodcat_lookup)
-    if not by_product and not by_brand:
+    # Fallback: CSV (dev environments that haven't run a refresh)
+    if not by_product and not by_brand and not by_product_brand:
         path = _affiliate_lookup_path()
         if path.exists():
             with open(path, "r", encoding="utf-8", newline="") as f:
@@ -329,9 +352,15 @@ def _load_affiliate_networks() -> dict:
                         row.get("affiliate_network", ""),
                         row.get("publisher", ""),
                         row.get("product_id", ""),
+                        row.get("brand_id", ""),
                     )
 
-    lookups = {"by_brand": by_brand, "by_product": by_product}
+    lookups = {
+        "by_brand": by_brand,
+        "by_product": by_product,
+        "by_product_brand": by_product_brand,
+        "brand_id_to_name": brand_id_to_name,
+    }
     with _CACHE_LOCK:
         _CACHE[cache_key] = {"timestamp": now, "rows": lookups}
     return lookups
@@ -425,7 +454,7 @@ def _fetch_brand_page_item_ids() -> dict:
         FROM page_ai_extracts
         GROUP BY page_id
     )
-    SELECT e.url, e.data
+    SELECT e.id, e.url, e.data, e.created_at
     FROM page_ai_extracts e
     INNER JOIN latest_extracts le ON e.id = le.max_id
     """
@@ -433,7 +462,14 @@ def _fetch_brand_page_item_ids() -> dict:
     import json as _json
     from app.utils.canonical import normalize_url as _canonical_normalize
 
-    result: dict = {}
+    # A single (normalized) URL can have MULTIPLE page_ids in page_ai_extracts:
+    # an old hash-style page_id from an earlier crawl scheme AND a newer
+    # `unified_*` page_id. The old rows are stale (some carry a since-fixed
+    # extraction bug where every listing got the same item_id). "Latest per
+    # page_id" therefore drags those stale extracts back in alongside the good
+    # ones. Collapse to the single NEWEST extract (max id) per normalized URL
+    # first, then build the brand->item_id map from that winner only.
+    best_by_url: dict = {}  # url_norm -> (id, data_dict)
     with get_session() as session:
         rows = session.execute(text(sql))
         for r in rows.mappings():
@@ -448,21 +484,50 @@ def _fetch_brand_page_item_ids() -> dict:
                     continue
             if not isinstance(data, dict):
                 continue
-            listings = data.get("listings") or []
-            if not isinstance(listings, list):
-                continue
-            # Normalize the URL so it matches whatever's in pages_sem_inventory.
             url_norm = _canonical_normalize(raw_url) or raw_url
-            for li in listings:
-                if not isinstance(li, dict):
-                    continue
-                brand_raw = li.get("brand_name") or li.get("brand")
-                item_id = li.get("item_id")
-                if not brand_raw or not item_id:
-                    continue
-                brand_norm = str(brand_raw).strip().lower()
-                key = (url_norm, brand_norm)
-                result.setdefault(key, set()).add(str(item_id).strip())
+            cur = best_by_url.get(url_norm)
+            if cur is None or r["id"] > cur[0]:
+                best_by_url[url_norm] = (r["id"], data)
+
+    result: dict = {}
+    for url_norm, (_id, data) in best_by_url.items():
+        listings = data.get("listings") or []
+        if not isinstance(listings, list):
+            continue
+
+        # Collect (brand, item_id) pairs for this single extract, then drop any
+        # item_id that maps to MORE THAN ONE distinct brand. A real PCat product
+        # belongs to exactly one brand, so an item_id shared across brands within
+        # one page is a corrupt extract. The dominant case is full "collapse":
+        # some older extracts stamped the SAME item_id onto every listing on a
+        # comparison page (e.g. all 11 pet-insurance brands -> one AKC product),
+        # which otherwise drags a foreign brand_id onto every brand. This also
+        # catches partial collapses, while leaving clean pages untouched.
+        brands_per_item: dict = {}
+        pairs: list = []
+        for li in listings:
+            if not isinstance(li, dict):
+                continue
+            # Skip products the page configured as hidden (hideProduct:true).
+            # They're tagged at catalogue time (enrich_extract_data) and kept in
+            # the extract, but they aren't actually shown on the page, so they
+            # must not contribute brand_id / network attribution to the report.
+            if li.get("hidden"):
+                continue
+            brand_raw = li.get("brand_name") or li.get("brand")
+            item_id = li.get("item_id")
+            if not brand_raw or not item_id:
+                continue
+            brand_norm = str(brand_raw).strip().lower()
+            item_norm = str(item_id).strip()
+            pairs.append((brand_norm, item_norm))
+            brands_per_item.setdefault(item_norm, set()).add(brand_norm)
+
+        for brand_norm, item_norm in pairs:
+            if len(brands_per_item.get(item_norm, ())) > 1:
+                continue  # corrupt: same item_id under multiple brands
+            key = (url_norm, brand_norm)
+            result.setdefault(key, set()).add(item_norm)
 
     with _CACHE_LOCK:
         _CACHE[cache_key] = {"timestamp": now, "rows": result}
@@ -685,6 +750,8 @@ def _run_brand_coverage(
     network_lookup = _load_affiliate_networks()
     by_brand_lookup = network_lookup["by_brand"]
     by_product_lookup = network_lookup["by_product"]
+    by_product_brand_lookup = network_lookup["by_product_brand"]
+    brand_id_to_name_lookup = network_lookup["brand_id_to_name"]
     brand_to_urls = _fetch_brand_to_urls(publisher_for_sql=publisher)
     brand_page_items = _fetch_brand_page_item_ids()
 
@@ -695,14 +762,32 @@ def _run_brand_coverage(
         row_vertical = r.get("vertical")
         row_category = r.get("category")
 
-        # Step 1: try product-level resolution
+        # Step 1: try product-level resolution. Collect the product IDs the
+        # brand actually lists on its pages, then resolve both the affiliate
+        # network and the canonical PCat brand_id from those product IDs.
         urls_for_brand = brand_to_urls.get((brand_norm, row_vertical, row_category, row_publisher), set())
         product_networks: set = set()
+        brand_id_counts: Counter = Counter()
         for u in urls_for_brand:
             for item_id in brand_page_items.get((u, brand_norm), set()):
                 net = by_product_lookup.get(item_id)
                 if net:
                     product_networks.add(net)
+                bid = by_product_brand_lookup.get(item_id)
+                if bid:
+                    brand_id_counts[bid] += 1
+
+        # A brand row should map to one PCat brand_id, but a single stray /
+        # mis-attributed product (page extract labelling a competitor's product
+        # under this brand) used to be enough to blank the whole row when we
+        # demanded unanimity. Pick the MAJORITY brand_id instead: the dominant
+        # brand_id wins over outliers (e.g. Surfshark 78 vs a stray PIA 1).
+        brand_id = brand_id_counts.most_common(1)[0][0] if brand_id_counts else None
+
+        # Canonical PCat brand name resolved from brand_id (independent of the
+        # page-extracted brand). Falls back to None when unresolved; the UI
+        # shows the page brand as the visible fallback.
+        canonical_brand = brand_id_to_name_lookup.get(brand_id) if brand_id else None
 
         if product_networks:
             nets = sorted(product_networks)
@@ -715,10 +800,10 @@ def _run_brand_coverage(
             )
 
         if not nets:
-            expanded.append({**r, "network": None})
+            expanded.append({**r, "network": None, "brand_id": brand_id, "canonical_brand": canonical_brand})
         else:
             for n in nets:
-                expanded.append({**r, "network": n})
+                expanded.append({**r, "network": n, "brand_id": brand_id, "canonical_brand": canonical_brand})
     rows = expanded
 
     filtered: List[dict] = []
@@ -1210,7 +1295,7 @@ def brand_coverage_csv(
     writer = csv.DictWriter(
         text_buf,
         fieldnames=[
-            "brand", "vertical", "category", "publisher", "network",
+            "brand", "brand_id", "canonical_brand", "vertical", "category", "publisher", "network",
             "start_date", "end_date", "last_seen_date",
             "pages", "pages_with_ads", "sem_active",
         ],
@@ -1219,6 +1304,8 @@ def brand_coverage_csv(
     for row in rows:
         out = {
             "brand": row.get("brand"),
+            "brand_id": row.get("brand_id") or "",
+            "canonical_brand": row.get("canonical_brand") or "",
             "vertical": row.get("vertical"),
             "category": row.get("category"),
             "publisher": row.get("publisher"),
