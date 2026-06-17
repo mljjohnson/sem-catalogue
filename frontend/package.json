@@ -35,5 +35,10 @@
     "eslint-config-next": "^15.5.14",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "form-data": "^4.0.6",
+    "tar": "^7.5.16",
+    "js-yaml": "^4.2.0"
   }
 }
