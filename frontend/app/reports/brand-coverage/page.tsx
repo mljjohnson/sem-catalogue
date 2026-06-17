@@ -27,6 +27,8 @@ const { Title, Text } = Typography;
 
 type Row = {
   brand: string;
+  brand_id?: string | null;
+  canonical_brand?: string | null;
   vertical: string | null;
   category: string | null;
   publisher: string;
@@ -194,6 +196,37 @@ export default function BrandCoveragePage() {
 
   const columns: ColumnsType<Row> = [
     { title: "Brand", dataIndex: "brand", key: "brand", sorter: (a, b) => (a.brand || "").localeCompare(b.brand || "") },
+    {
+      title: "Brand ID",
+      dataIndex: "brand_id",
+      key: "brand_id",
+      sorter: (a, b) => (a.brand_id || "").localeCompare(b.brand_id || ""),
+      render: (v: string | null | undefined) =>
+        v ? (
+          <Tooltip title="Canonical Product Catalogue brandIdentifier">
+            <Text code copyable={{ text: v }} style={{ fontSize: 12 }}>{v}</Text>
+          </Tooltip>
+        ) : (
+          <Text type="secondary">—</Text>
+        ),
+    },
+    {
+      title: "Canonical Brand",
+      dataIndex: "canonical_brand",
+      key: "canonical_brand",
+      sorter: (a, b) =>
+        (a.canonical_brand || a.brand || "").localeCompare(b.canonical_brand || b.brand || ""),
+      render: (v: string | null | undefined, row: Row) =>
+        v ? (
+          <Tooltip title="Canonical Product Catalogue brand name (resolved from product ID)">
+            <Text>{v}</Text>
+          </Tooltip>
+        ) : (
+          <Tooltip title="No Product Catalogue match — showing page-extracted brand">
+            <Text type="secondary">{row.brand || "—"}</Text>
+          </Tooltip>
+        ),
+    },
     { title: "Vertical", dataIndex: "vertical", key: "vertical" },
     { title: "Category", dataIndex: "category", key: "category" },
     { title: "Publisher", dataIndex: "publisher", key: "publisher" },
