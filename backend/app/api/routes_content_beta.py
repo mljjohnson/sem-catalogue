@@ -1,31 +1,324 @@
 """
 Beta extraction API routes.
 
-GET  /content-beta-api/runs          — list the N most recent beta runs
-GET  /content-beta-api/runs/{id}     — single run detail
-POST /content-beta-api/runs/seed     — seed DB from the two saved JSON fixtures
+GET  /content-api/runs          — list the N most recent beta runs
+GET  /content-api/runs/{id}     — single run detail
+POST /content-api/runs/seed     — seed DB from the two saved JSON fixtures
 """
 
 from __future__ import annotations
 
 import asyncio
+import threading
+import csv
+import io
 import json
+import os
 import random
-from datetime import datetime
+import time
+import uuid
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
 import sqlalchemy as sa
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_, or_, text, update
+
+from loguru import logger
 
 from app.core.config import settings
-from app.models.db import get_session
-from app.models.tables import ContentBetaRun, ContentPage
+from app.models.db import get_session, get_bg_session
+from app.models.tables import ContentBetaRun, ContentBetaReviewPool, ContentPage
 from app.utils.canonical import normalize_url
 
-router = APIRouter(prefix="/content-beta-api")
+router = APIRouter(prefix="/content-api")
+
+
+# Mobile + desktop renders of the same Forbes table produce two cards per
+# product row (one with card_type=table_widget_mob, one with table_widget_desk).
+# Visually they're the same thing, and the runs UI already collapses them in
+# `cardsByType`. The status badge ("X cards") should agree, so we use this
+# helper anywhere we expose a user-facing total.
+_TABLE_WIDGET_VARIANTS = {"table_widget", "table_widget_mob", "table_widget_desk"}
+
+
+def _cards_for_validation(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Filter the cards array for vision validation.
+
+    Mobile and desktop renders of a comparison table contain the same rows
+    (same brands, same products, same CTA text) — sending both to the
+    vision model causes it to flag the redundant set as "extra cards" or
+    waste tokens quibbling about mobile variants that aren't actually
+    visible on the desktop screenshot we capture.
+
+    Rule: drop every `table_widget_mob` card. If a row has both mob + desk
+    variants, the desk version stays. If a row was only ever extracted as
+    `table_widget_mob` (rare; would mean the mobile DOM is the only render
+    that fired), it would be skipped — acceptable because a desktop
+    screenshot wouldn't show it either.
+    """
+    return [c for c in (cards or []) if (c.get("card_type") or "") != "table_widget_mob"]
+
+
+def _deduped_card_count(cards: list[dict[str, Any]]) -> int:
+    """Count cards but collapse table_widget_mob + table_widget_desk variants
+    that represent the same product row into one. Keys on item_id when present
+    (the data-ecom-product itemId), otherwise on (brand, product, position) —
+    same fallback the frontend uses in cardsByType.
+    """
+    seen_table_keys: set[str] = set()
+    count = 0
+    for c in cards or []:
+        ct = (c.get("card_type") or "").strip().lower()
+        if ct in _TABLE_WIDGET_VARIANTS:
+            item_id = (c.get("item_id") or "").strip().lower()
+            if item_id:
+                key = item_id
+            else:
+                key = (
+                    f"{(c.get('brand_name') or '').lower()}|"
+                    f"{(c.get('product_name') or '').lower()}|"
+                    f"{c.get('position')}"
+                )
+            if key in seen_table_keys:
+                continue
+            seen_table_keys.add(key)
+        count += 1
+    return count
+
+
+def _card_type_counts(cards: list[dict[str, Any]]) -> dict[str, int]:
+    """Per-card-type tallies for the page list 'Widgets' column.
+
+    Normalises every table_widget_* variant to "table_widget" (matching the
+    list/export endpoints). Stored on the run's debug at catalogue time so the
+    consumer /pages list can render widget counts WITHOUT loading the full (and
+    very large, ~40MB across all pages) cards JSON over the VPN on every call.
+    """
+    counts: dict[str, int] = {}
+    for c in cards or []:
+        ct = (c.get("card_type") or "").strip()
+        if ct.startswith("table_widget"):
+            ct = "table_widget"
+        if ct:
+            counts[ct] = counts.get(ct, 0) + 1
+    return counts
+
+
+def _card_networks(cards: list[dict[str, Any]]) -> list[str]:
+    """Distinct affiliate networks present across a run's cards.
+
+    Stored on the run's debug at catalogue time (alongside card_type_counts) so
+    the consumer /pages list can filter + facet by network WITHOUT loading the
+    full cards JSON. The set is tiny (a handful of network names), so it adds
+    negligible weight to the debug blob the fast path already loads per row.
+    """
+    seen: set[str] = set()
+    for c in cards or []:
+        net = (c.get("network") or "").strip()
+        if net:
+            seen.add(net)
+    return sorted(seen)
+
+
+def _card_link_urls(card: dict[str, Any]) -> list[str]:
+    """Every link URL on a card across all link buckets (image/name/buttons/
+    phone/other). Used for the affiliate-link substring search."""
+    urls: list[str] = []
+
+    def _add(obj: Any) -> None:
+        if isinstance(obj, dict):
+            u = obj.get("url")
+            if u:
+                urls.append(str(u))
+
+    _add(card.get("image_link"))
+    _add(card.get("name_link"))
+    for bucket in ("button_links", "phone_links", "other_links"):
+        for lk in (card.get(bucket) or []):
+            _add(lk)
+    return urls
+
+
+def _primary_affiliate_link(card: dict[str, Any]) -> tuple[str, str]:
+    """Best single affiliate (monetised) link for a card → (url, link_type).
+
+    Prefers the first *external* link in priority order name → button → image,
+    which is the one most useful for the PCS product-creation use case. Falls
+    back to the first link of any type if none are flagged external.
+    """
+    candidates: list[dict[str, Any]] = []
+    nl = card.get("name_link")
+    if isinstance(nl, dict):
+        candidates.append(nl)
+    for lk in (card.get("button_links") or []):
+        if isinstance(lk, dict):
+            candidates.append(lk)
+    il = card.get("image_link")
+    if isinstance(il, dict):
+        candidates.append(il)
+
+    for c in candidates:
+        if (c.get("link_type") or "").strip().lower() == "external" and c.get("url"):
+            return str(c.get("url")), "external"
+    for c in candidates:
+        if c.get("url"):
+            return str(c.get("url")), (c.get("link_type") or "")
+    return "", ""
+
+
+def _norm_component(card_type: Any) -> str:
+    """Normalise a card_type to its component family (table_widget_* collapse)."""
+    ct = (card_type or "").strip() if isinstance(card_type, str) else ""
+    if ct.startswith("table_widget"):
+        ct = "table_widget"
+    return ct
+
+
+def _is_numeric_pid(pid: Any) -> bool:
+    """A real product PID is the numeric data-ecom-product itemId.
+
+    Some catalogued elements (e.g. CTA builders, certain table cells) carry a
+    free-text label in the item_id slot like "Compare Rates and Save on Your
+    Auto Loan" — those are not products and must be excluded from the PID
+    report. Rule: the PID is real iff it is all digits.
+    """
+    if not isinstance(pid, str):
+        return False
+    return pid.strip().isdigit()
+
+
+def _card_product_pids(cards: list[dict[str, Any]]) -> list[str]:
+    """Distinct numeric product PIDs on a page.
+
+    Denormalised onto the run's debug at catalogue time (alongside
+    card_type_counts + networks) so the per-sub-vertical report overview can
+    count pages + distinct products WITHOUT loading the full cards JSON over the
+    VPN. Non-numeric item_ids are excluded (see _is_numeric_pid)."""
+    seen: set[str] = set()
+    for c in cards or []:
+        pid = (c.get("item_id") or "").strip()
+        if not _is_numeric_pid(pid):
+            continue
+        # CTA-builder PIDs are promo banners, not products — exclude them here so
+        # the overview product counts match the detail report (see _grouped_pid_rows).
+        if _norm_component(c.get("card_type")) == "cta_builder":
+            continue
+        seen.add(pid)
+    return sorted(seen)
+
+
+def _grouped_pid_rows(
+    cards: list[dict[str, Any]],
+    include_non_pid: bool = False,
+) -> list[dict[str, Any]]:
+    """Collapse a page's cards into one row per (PID, component_type).
+
+    This is the core of the per-sub-vertical PID report. A single product (PID)
+    can render multiple times on a page — mobile + desktop table variants, or
+    the same product promoted into a card AND listed in a table — so we group
+    by (item_id, component_family) and aggregate:
+
+      * instances  — how many raw cards collapsed into this row
+      * positions  — sorted unique positions the PID appears at
+      * is_monetised / has_cta / has_promotion / is_lto — true if ANY instance is
+      * everything else — first non-empty value across instances
+
+    When ``include_non_pid`` is False (default) cards without an item_id (PID)
+    are skipped — Ryan's PCS use case is PID-driven. Set it True for Dean's
+    component-replacement scoping, which cares about components regardless of PID.
+    """
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+
+    for c in cards or []:
+        pid = (c.get("item_id") or "").strip()
+        # Only numeric item_ids are real product PIDs. Free-text labels that land
+        # in the item_id slot (e.g. "Compare Rates...") are not products: drop
+        # the PID so the card is treated as a no-PID component row (kept only when
+        # include_non_pid is set, for component-scoping consumers like Dean's).
+        if not _is_numeric_pid(pid):
+            pid = ""
+        component = _norm_component(c.get("card_type"))
+        # CTA builders are promo/journey banners, not real product placements.
+        # Any PID sourced from a CTA builder is not a product listing — drop the
+        # PID so it never surfaces in the product report. The card survives only
+        # as a no-PID component row (for component-scoping consumers).
+        if component == "cta_builder":
+            pid = ""
+        if not pid and not include_non_pid:
+            continue
+        key = (pid, component)
+        g = groups.get(key)
+        if g is None:
+            aff_url, aff_type = _primary_affiliate_link(c)
+            g = {
+                "pid": pid,
+                "component_type": component,
+                "product_name": (c.get("product_name") or "").strip(),
+                "brand_name": (c.get("brand_name") or "").strip(),
+                "network": (c.get("network") or "").strip(),
+                "listing_section": (c.get("listing_section") or "").strip(),
+                "superlative": (c.get("superlative") or "").strip(),
+                "star_rating": c.get("star_rating"),
+                "cta_text": (c.get("cta_text") or "").strip(),
+                "promotion_text": (c.get("promotion_text") or "").strip(),
+                "affiliate_url": aff_url,
+                "affiliate_link_type": aff_type,
+                "is_monetised": bool(c.get("is_monetised")),
+                "has_cta": bool(c.get("has_cta")),
+                "has_promotion": bool(c.get("has_promotion")),
+                "is_lto": bool(c.get("is_lto")),
+                "instances": 0,
+                "_positions": set(),
+            }
+            groups[key] = g
+            order.append(key)
+        else:
+            # Fill any field that was empty on the first instance.
+            for fld in (
+                "product_name", "brand_name", "network", "listing_section",
+                "superlative", "cta_text", "promotion_text",
+            ):
+                if not g[fld]:
+                    v = (c.get(fld) or "").strip() if isinstance(c.get(fld), str) else c.get(fld)
+                    if v:
+                        g[fld] = v
+            if g["star_rating"] in (None, "", 0):
+                g["star_rating"] = c.get("star_rating")
+            if not g["affiliate_url"]:
+                au, at = _primary_affiliate_link(c)
+                if au:
+                    g["affiliate_url"], g["affiliate_link_type"] = au, at
+            g["is_monetised"] = g["is_monetised"] or bool(c.get("is_monetised"))
+            g["has_cta"] = g["has_cta"] or bool(c.get("has_cta"))
+            g["has_promotion"] = g["has_promotion"] or bool(c.get("has_promotion"))
+            g["is_lto"] = g["is_lto"] or bool(c.get("is_lto"))
+
+        g["instances"] += 1
+        pos = c.get("position")
+        if isinstance(pos, int):
+            g["_positions"].add(pos)
+
+    rows: list[dict[str, Any]] = []
+    for key in order:
+        g = groups[key]
+        positions = sorted(g.pop("_positions"))
+        g["positions"] = positions
+        g["position"] = positions[0] if positions else None
+        rows.append(g)
+
+    # Stable, report-friendly order: by component, then first position, then PID.
+    rows.sort(key=lambda r: (
+        r["component_type"],
+        r["position"] if r["position"] is not None else 1_000_000,
+        r["pid"],
+    ))
+    return rows
+
 
 # Paths to the pre-computed JSON fixtures (relative to this file's package root)
 _DATA_DIR = Path(__file__).parent.parent.parent / "data"
@@ -54,13 +347,23 @@ def _run_to_dict(run: ContentBetaRun) -> dict[str, Any]:
         "cards": run.cards,
         "debug": run.debug,
         "validation": run.validation,
+        "human_review_status": run.human_review_status,
+        "human_reviewed_by": run.human_reviewed_by,
+        "human_reviewed_at": run.human_reviewed_at.isoformat() if run.human_reviewed_at else None,
+        "human_review_notes": run.human_review_notes,
     }
 
 
 def _ensure_seeded(session) -> None:
     """If the table is empty, load the two fixture JSON files."""
-    count = session.execute(select(ContentBetaRun)).first()
-    if count is not None:
+    # Cheap existence check: SELECT one id with LIMIT 1. The old
+    # `select(ContentBetaRun)).first()` issued an unbounded SELECT * that
+    # pymysql buffers WHOLE — every row's full cards/debug/validation JSON —
+    # into memory on every list_runs call, just to test non-emptiness. Over the
+    # VPN that dragged the entire table across the link per history fetch,
+    # pinning a connection + the GIL (JSON parse) and starving everything else.
+    exists = session.execute(select(ContentBetaRun.id).limit(1)).first()
+    if exists is not None:
         return
 
     for fixture in _FIXTURES:
@@ -78,13 +381,876 @@ def _ensure_seeded(session) -> None:
             url=data.get("url", str(path.name)),
             run_at=fixture["run_at"],
             model_name=fixture["model_name"],
+            engine=(debug.get("engine") or "llm"),
             contexts_sent=debug.get("contexts_sent", len(cards)),
-            cards_returned=len(cards),
+            cards_returned=_deduped_card_count(cards),
             cards=cards,
             debug=debug,
         )
         session.add(run)
     session.commit()
+
+
+VALID_PATH_STATUSES = {"untested", "in_progress", "done", "needs_work"}
+
+
+class PathStatusUpsertRequest(BaseModel):
+    page_type: str
+    vertical: str
+    status: str  # one of VALID_PATH_STATUSES
+    notes: str | None = None
+    tested_by: str | None = None  # caller-supplied display name; optional
+
+
+@router.get("/paths/known")
+def list_known_paths(region: str = Query("us")) -> dict[str, Any]:
+    """Enumerate every (vertical, page_type) combination present in content_pages.
+
+    Used by the batch-validate page selector and the paths matrix view.
+    Returns row counts per combination so we can show "5 pages exist for
+    FinServ / Best" etc.
+    """
+    base = (
+        select(
+            ContentPage.vertical.label("vertical"),
+            ContentPage.page_type.label("page_type"),
+            func.count(ContentPage.id).label("page_count"),
+        )
+        .where(ContentPage.vertical.isnot(None), ContentPage.page_type.isnot(None))
+        .group_by(ContentPage.vertical, ContentPage.page_type)
+    )
+    base = _apply_region_filter_pages(base, region)
+
+    with get_session() as session:
+        rows = session.execute(base).all()
+
+    combinations = [
+        {
+            "vertical": r.vertical,
+            "page_type": r.page_type,
+            "page_count": int(r.page_count or 0),
+        }
+        for r in rows
+        if r.vertical and r.page_type
+    ]
+    combinations.sort(key=lambda c: (c["vertical"], c["page_type"]))
+
+    verticals = sorted({c["vertical"] for c in combinations})
+    page_types = sorted({c["page_type"] for c in combinations})
+
+    return {
+        "combinations": combinations,
+        "verticals": verticals,
+        "page_types": page_types,
+    }
+
+
+@router.get("/prompts/path-status")
+def list_path_statuses() -> dict[str, Any]:
+    """List every (page_type, vertical) row in prompt_path_status, plus the
+    current set of configured extract/validate addendums.
+
+    The "matrix" view shipped in the UI is built client-side from this — it
+    cross-references status rows against the addendum keys so users see
+    which paths have prompt customisations vs which are just being tested
+    against the base prompt.
+    """
+    from app.ai.extract_beta_prompts import list_paths as list_extract_paths  # noqa: PLC0415
+    from app.ai.validate_beta_prompts import list_paths as list_validate_paths  # noqa: PLC0415
+
+    with get_session() as session:
+        rows = session.execute(
+            text("SELECT page_type, vertical, status, notes, last_tested_at, last_tested_by, updated_at "
+                 "FROM prompt_path_status ORDER BY vertical ASC, page_type ASC")
+        ).mappings().all()
+
+    statuses = [
+        {
+            "page_type": r["page_type"],
+            "vertical": r["vertical"],
+            "status": r["status"],
+            "notes": r["notes"],
+            "last_tested_at": r["last_tested_at"].isoformat() if r["last_tested_at"] else None,
+            "last_tested_by": r["last_tested_by"],
+            "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None,
+        }
+        for r in rows
+    ]
+    extract_paths = list_extract_paths()
+    validate_paths = list_validate_paths()
+    return {
+        "statuses": statuses,
+        "extract_addendum_paths": [(p["page_type"], p["vertical"]) for p in extract_paths],
+        "validate_addendum_paths": [(p["page_type"], p["vertical"]) for p in validate_paths],
+    }
+
+
+@router.post("/prompts/path-status")
+def upsert_path_status(req: PathStatusUpsertRequest) -> dict[str, Any]:
+    """Create or update the testing status for a single (page_type, vertical) path."""
+    if req.status not in VALID_PATH_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"status must be one of {sorted(VALID_PATH_STATUSES)}",
+        )
+    page_type = (req.page_type or "").strip()
+    vertical = (req.vertical or "").strip()
+    if not page_type or not vertical:
+        raise HTTPException(status_code=400, detail="page_type and vertical are required")
+
+    now = datetime.utcnow()
+    # MySQL ON DUPLICATE KEY UPDATE via the unique (page_type, vertical) constraint.
+    upsert_sql = text("""
+        INSERT INTO prompt_path_status
+            (page_type, vertical, status, notes, last_tested_at, last_tested_by, updated_at)
+        VALUES
+            (:page_type, :vertical, :status, :notes, :last_tested_at, :last_tested_by, :updated_at)
+        ON DUPLICATE KEY UPDATE
+            status = VALUES(status),
+            notes = VALUES(notes),
+            last_tested_at = VALUES(last_tested_at),
+            last_tested_by = COALESCE(VALUES(last_tested_by), last_tested_by),
+            updated_at = VALUES(updated_at)
+    """)
+    # Only stamp last_tested_at when transitioning into a tested-ish status.
+    last_tested_at = now if req.status in {"in_progress", "done", "needs_work"} else None
+
+    with get_session() as session:
+        session.execute(upsert_sql, {
+            "page_type": page_type,
+            "vertical": vertical,
+            "status": req.status,
+            "notes": req.notes,
+            "last_tested_at": last_tested_at,
+            "last_tested_by": req.tested_by,
+            "updated_at": now,
+        })
+        session.commit()
+        row = session.execute(text(
+            "SELECT page_type, vertical, status, notes, last_tested_at, last_tested_by, updated_at "
+            "FROM prompt_path_status WHERE page_type = :pt AND vertical = :v"
+        ), {"pt": page_type, "v": vertical}).mappings().first()
+
+    return {
+        "page_type": row["page_type"],
+        "vertical": row["vertical"],
+        "status": row["status"],
+        "notes": row["notes"],
+        "last_tested_at": row["last_tested_at"].isoformat() if row["last_tested_at"] else None,
+        "last_tested_by": row["last_tested_by"],
+        "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
+    }
+
+
+@router.get("/prompts/extract")
+def preview_extract_prompt(
+    page_type: str | None = None,
+    vertical: str | None = None,
+) -> dict[str, Any]:
+    """Inspect the path-routed extraction prompt.
+
+    With no params: lists every (page_type, vertical) pair that has an
+    addendum configured, plus the BASE prompt.
+
+    With params: returns the resolved prompt for that path — exactly what
+    extract_beta would send to OpenAI for a URL of that page_type/vertical.
+    """
+    from app.ai.extract_beta_prompts import (  # noqa: PLC0415
+        BASE_PROMPT,
+        list_paths,
+        resolve_prompt,
+    )
+
+    if page_type is None and vertical is None:
+        return {
+            "base_prompt": BASE_PROMPT.strip(),
+            "paths": list_paths(),
+            "path_count": len(list_paths()),
+        }
+
+    resolved = resolve_prompt(page_type, vertical)
+    return {
+        "requested": {"page_type": page_type, "vertical": vertical},
+        "matched_path": {
+            "page_type": resolved["matched_path"][0],
+            "vertical": resolved["matched_path"][1],
+        },
+        "addendum": resolved["addendum"],
+        "full_prompt": resolved["prompt"],
+    }
+
+
+@router.get("/prompts/validate")
+def preview_validate_prompt(
+    page_type: str | None = None,
+    vertical: str | None = None,
+) -> dict[str, Any]:
+    """Inspect the path-routed validation prompt. Same shape as the extract preview."""
+    from app.ai.validate_beta_prompts import (  # noqa: PLC0415
+        BASE_PROMPT,
+        list_paths,
+        resolve_prompt,
+    )
+
+    if page_type is None and vertical is None:
+        return {
+            "base_prompt": BASE_PROMPT.strip(),
+            "paths": list_paths(),
+            "path_count": len(list_paths()),
+        }
+
+    resolved = resolve_prompt(page_type, vertical)
+    return {
+        "requested": {"page_type": page_type, "vertical": vertical},
+        "matched_path": {
+            "page_type": resolved["matched_path"][0],
+            "vertical": resolved["matched_path"][1],
+        },
+        "addendum": resolved["addendum"],
+        "full_prompt": resolved["prompt"],
+    }
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Prompt inspector
+# ────────────────────────────────────────────────────────────────────────────
+
+
+@router.get("/prompts/structure")
+def get_prompt_structure() -> dict[str, Any]:
+    """Layered view of the extract + validate prompts.
+
+    Returns the global BASE for each, plus every configured path addendum.
+    Powers the Prompt Inspector UI so the team can see exactly what gets
+    appended to the base for each (vertical, page_type).
+    """
+    from app.ai.extract_beta_prompts import (  # noqa: PLC0415
+        BASE_PROMPT as EXTRACT_BASE,
+        list_paths as list_extract_paths,
+    )
+    from app.ai.validate_beta_prompts import (  # noqa: PLC0415
+        BASE_PROMPT as VALIDATE_BASE,
+        list_paths as list_validate_paths,
+    )
+
+    return {
+        "extract": {
+            "base_prompt": EXTRACT_BASE.strip(),
+            "base_description": (
+                "Applied to every cataloguing run regardless of vertical or "
+                "page type. Path addendums are appended verbatim after this "
+                "for combinations that need extra instructions."
+            ),
+            "paths": list_extract_paths(),
+        },
+        "validate": {
+            "base_prompt": VALIDATE_BASE.strip(),
+            "base_description": (
+                "Applied to every validation run. The validator checks the "
+                "catalogued cards against a screenshot of the live page."
+            ),
+            "paths": list_validate_paths(),
+        },
+    }
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Review pool — curated URLs per (page_type, vertical)
+# ────────────────────────────────────────────────────────────────────────────
+
+
+def _hash_url(url: str) -> str:
+    """Stable short hash of a URL for the unique constraint on the pool table."""
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha1((url or "").encode("utf-8")).hexdigest()
+
+
+_VALID_REGIONS = {"us", "uk", "ca", "au"}
+
+
+def _region_from_url(url: str) -> str:
+    """Detect region (us | uk | ca | au) from a Forbes URL path.
+
+    Forbes structures non-US content under `/uk/`, `/ca/`, `/au/` path
+    segments under `/advisor/`. Anything without one of those is treated
+    as US. Mirrors the logic in `_apply_region_filter_pages`.
+    """
+    u = (url or "").lower()
+    if "/uk/" in u:
+        return "uk"
+    if "/ca/" in u:
+        return "ca"
+    if "/au/" in u:
+        return "au"
+    return "us"
+
+
+def _norm_region(region: str | None) -> str:
+    r = (region or "us").strip().lower()
+    return r if r in _VALID_REGIONS else "us"
+
+
+def _apply_region_filter_to_content_pages_select(stmt, region: str):
+    """Same logic as `_apply_region_filter_pages` but for a SELECT that
+    already references ContentPage.url. Kept separate because the shared
+    helper is used in more places and changing its signature would ripple."""
+    r = _norm_region(region)
+    if r == "uk":
+        return stmt.where(ContentPage.url.ilike("%/uk/%"))
+    if r == "ca":
+        return stmt.where(ContentPage.url.ilike("%/ca/%"))
+    if r == "au":
+        return stmt.where(ContentPage.url.ilike("%/au/%"))
+    # US = exclude the three non-US regions
+    return stmt.where(
+        ~ContentPage.url.ilike("%/uk/%"),
+        ~ContentPage.url.ilike("%/ca/%"),
+        ~ContentPage.url.ilike("%/au/%"),
+    )
+
+
+def _stage_status_for_runs(runs: list[ContentBetaRun]) -> dict[str, Any]:
+    """Summarise cataloguing / validation / review status across a URL's runs.
+
+    `runs` is the full set of runs for a single URL, newest-first. The most
+    recent run drives "current" status; older runs are informational.
+    """
+    if not runs:
+        return {
+            "catalogued": False,
+            "validated": False,
+            "validation_verdict": None,
+            "reviewed": False,
+            "review_status": None,
+            "latest_run_id": None,
+            "latest_run_at": None,
+            "run_count": 0,
+        }
+    latest = runs[0]
+    debug = latest.debug or {}
+    catalog_status = debug.get("status")
+    is_catalogued = catalog_status == "complete" or latest.cards_returned > 0
+    validation = latest.validation or {}
+    is_validated = (validation.get("status") or "") == "complete"
+    verdict = validation.get("verdict") if is_validated else None
+
+    # Review can come from ANY run for this URL — we record reviews against
+    # specific runs, so if a prior run was reviewed but the latest wasn't,
+    # surface that as "previously reviewed, fresh run unreviewed".
+    reviewed_run = next((r for r in runs if r.human_review_status), None)
+    return {
+        "catalogued": is_catalogued,
+        "catalog_status": catalog_status,
+        # Extra debug fields the per-path UI uses to distinguish soft-404 /
+        # redirect / unreachable in the Catalogued column. Cheap to pass
+        # through; the frontend ignores them when they're not relevant.
+        "catalog_http_status": debug.get("http_status"),
+        "catalog_soft_404": bool(debug.get("soft_404")),
+        "catalog_redirect_location": debug.get("redirect_location"),
+        "catalog_redirect_status": debug.get("redirect_status"),
+        "validated": is_validated,
+        "validation_verdict": verdict,
+        "reviewed": latest.human_review_status is not None,
+        "review_status": latest.human_review_status,
+        "review_status_any": reviewed_run.human_review_status if reviewed_run else None,
+        "reviewed_by_any": reviewed_run.human_reviewed_by if reviewed_run else None,
+        "latest_run_id": latest.id,
+        "latest_run_at": latest.run_at.isoformat() if latest.run_at else None,
+        "latest_cards": latest.cards_returned,
+        "run_count": len(runs),
+    }
+
+
+def _gather_runs_for_urls(session, urls: list[str]) -> dict[str, list[ContentBetaRun]]:
+    """Return {url: [runs newest-first]} for every URL in `urls`.
+
+    Matches both raw and normalised URL forms so a pool entry stored as
+    `.../foo/` still picks up runs stored as `.../foo`.
+    """
+    if not urls:
+        return {}
+    candidates: set[str] = set()
+    raw_to_candidates: dict[str, set[str]] = {}
+    for u in urls:
+        try:
+            n = normalize_url(u)
+        except Exception:  # noqa: BLE001
+            n = u
+        forms = {u, n, u.rstrip("/"), n.rstrip("/")}
+        raw_to_candidates[u] = forms
+        candidates.update(forms)
+    if not candidates:
+        return {}
+    rows = session.execute(
+        select(ContentBetaRun)
+        .where(ContentBetaRun.url.in_(candidates))
+        .order_by(ContentBetaRun.run_at.desc())
+    ).scalars().all()
+    by_url: dict[str, list[ContentBetaRun]] = {u: [] for u in urls}
+    for r in rows:
+        for u, forms in raw_to_candidates.items():
+            if r.url in forms:
+                by_url[u].append(r)
+    return by_url
+
+
+@router.get("/review/paths")
+def list_review_paths() -> dict[str, Any]:
+    """Matrix view: every (region, page_type, vertical) combination.
+
+    For each combo we return the pool size, stage counts (catalogued /
+    validated / reviewed), and any path-level status. Combos come from
+    THREE sources unioned:
+      1. content_pages — derive region from URL path segment
+      2. content_beta_review_pool — already keyed by region
+      3. prompt path addendums — region "*" so they appear once
+    """
+    from app.ai.extract_beta_prompts import list_paths as list_extract_paths  # noqa: PLC0415
+
+    with get_session() as session:
+        # content_pages, grouped by (page_type, vertical), splitting by URL token.
+        # Use four SUMs of CASE so we count US / UK / CA / AU in one query.
+        page_count_sql = text("""
+            SELECT
+                page_type,
+                vertical,
+                SUM(CASE WHEN LOWER(url) LIKE '%/uk/%' THEN 1 ELSE 0 END) AS uk_count,
+                SUM(CASE WHEN LOWER(url) LIKE '%/ca/%' THEN 1 ELSE 0 END) AS ca_count,
+                SUM(CASE WHEN LOWER(url) LIKE '%/au/%' THEN 1 ELSE 0 END) AS au_count,
+                SUM(
+                    CASE
+                        WHEN LOWER(url) NOT LIKE '%/uk/%'
+                         AND LOWER(url) NOT LIKE '%/ca/%'
+                         AND LOWER(url) NOT LIKE '%/au/%'
+                        THEN 1 ELSE 0
+                    END
+                ) AS us_count
+            FROM content_pages
+            WHERE page_type IS NOT NULL AND vertical IS NOT NULL
+            GROUP BY page_type, vertical
+        """)
+        cp_rows = session.execute(page_count_sql).mappings().all()
+
+        # Pool counts per (region, pt, v).
+        pool_rows = session.execute(
+            select(
+                ContentBetaReviewPool.region,
+                ContentBetaReviewPool.page_type,
+                ContentBetaReviewPool.vertical,
+                func.count(ContentBetaReviewPool.id).label("pool_size"),
+            ).group_by(
+                ContentBetaReviewPool.region,
+                ContentBetaReviewPool.page_type,
+                ContentBetaReviewPool.vertical,
+            )
+        ).all()
+        pool_counts = {
+            (r.region, r.page_type, r.vertical): int(r.pool_size or 0)
+            for r in pool_rows
+        }
+
+        # All pool URLs grouped by (region, pt, v) so we can compute stage status.
+        pool_url_rows = session.execute(
+            select(
+                ContentBetaReviewPool.region,
+                ContentBetaReviewPool.page_type,
+                ContentBetaReviewPool.vertical,
+                ContentBetaReviewPool.url,
+            )
+        ).all()
+        url_groups: dict[tuple[str, str, str], list[str]] = {}
+        for r in pool_url_rows:
+            url_groups.setdefault((r.region, r.page_type, r.vertical), []).append(r.url)
+
+        # Path-status table is still keyed by (page_type, vertical) — region-
+        # agnostic. Surface it on every region row so the user sees the legacy
+        # value, but the new review pool drives the real status going forward.
+        status_rows = session.execute(
+            text(
+                "SELECT page_type, vertical, status, notes, last_tested_at, updated_at "
+                "FROM prompt_path_status"
+            )
+        ).mappings().all()
+        status_by_key = {(r["page_type"], r["vertical"]): r for r in status_rows}
+
+        all_urls = [u for urls in url_groups.values() for u in urls]
+        runs_by_url = _gather_runs_for_urls(session, all_urls)
+
+        combos: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+
+        def _record(region: str, pt: str, v: str, page_count: int):
+            key = (region, pt, v)
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            urls = url_groups.get(key, [])
+            catalogued = validated = reviewed = 0
+            for u in urls:
+                runs = runs_by_url.get(u, [])
+                summary = _stage_status_for_runs(runs)
+                if summary["catalogued"]:
+                    catalogued += 1
+                if summary["validated"]:
+                    validated += 1
+                if summary["reviewed"]:
+                    reviewed += 1
+            status_row = status_by_key.get((pt, v))
+            combos.append({
+                "region": region,
+                "page_type": pt,
+                "vertical": v,
+                "page_count": page_count,
+                "pool_size": pool_counts.get(key, 0),
+                "catalogued": catalogued,
+                "validated": validated,
+                "reviewed": reviewed,
+                "path_status": status_row["status"] if status_row else None,
+                "path_notes": status_row["notes"] if status_row else None,
+                "last_tested_at": (
+                    status_row["last_tested_at"].isoformat()
+                    if status_row and status_row["last_tested_at"] else None
+                ),
+            })
+
+        # Emit one row per (region, pt, v) where content_pages has matching pages
+        # in that region. Don't emit rows with page_count=0 for content_pages-
+        # derived combos — otherwise we'd flood the matrix with US/UK/CA/AU
+        # quadruples for every combination even when the vertical doesn't exist
+        # outside a single market.
+        for r in cp_rows:
+            for region, count_key in (("us", "us_count"), ("uk", "uk_count"),
+                                       ("ca", "ca_count"), ("au", "au_count")):
+                page_count = int(r[count_key] or 0)
+                if page_count > 0:
+                    _record(region, r["page_type"], r["vertical"], page_count)
+        # Add any pool combos not already represented.
+        for key in pool_counts.keys():
+            _record(key[0], key[1], key[2], 0)
+        # Surface configured prompt addendums per region too, so a path with a
+        # custom prompt shows up even before its pool is seeded.
+        for p in list_extract_paths():
+            if p["page_type"] == "*" or p["vertical"] == "*":
+                continue
+            for region in ("us", "uk", "ca", "au"):
+                _record(region, p["page_type"], p["vertical"], 0)
+
+    combos.sort(key=lambda c: (c["region"], c["vertical"], c["page_type"]))
+    verticals = sorted({c["vertical"] for c in combos})
+    page_types = sorted({c["page_type"] for c in combos})
+    regions = sorted({c["region"] for c in combos})
+    return {
+        "combinations": combos,
+        "verticals": verticals,
+        "page_types": page_types,
+        "regions": regions,
+    }
+
+
+@router.get("/review/paths/{region}/{page_type}/{vertical}")
+def get_review_path(region: str, page_type: str, vertical: str) -> dict[str, Any]:
+    """Detail for one (region, page_type, vertical) combo: every pool URL
+    with its cataloguing / validation / review status, plus the path's
+    recorded status row (untested / in_progress / done / needs_work).
+    """
+    region = _norm_region(region)
+    page_type = (page_type or "").strip()
+    vertical = (vertical or "").strip()
+    if not page_type or not vertical:
+        raise HTTPException(status_code=400, detail="page_type and vertical are required")
+
+    with get_session() as session:
+        pool = session.execute(
+            select(ContentBetaReviewPool)
+            .where(
+                ContentBetaReviewPool.region == region,
+                ContentBetaReviewPool.page_type == page_type,
+                ContentBetaReviewPool.vertical == vertical,
+            )
+            .order_by(ContentBetaReviewPool.added_at.asc())
+        ).scalars().all()
+        urls = [p.url for p in pool]
+        runs_by_url = _gather_runs_for_urls(session, urls)
+
+        items: list[dict[str, Any]] = []
+        for p in pool:
+            runs = runs_by_url.get(p.url, [])
+            summary = _stage_status_for_runs(runs)
+            items.append({
+                "id": p.id,
+                "url": p.url,
+                "page_id": p.page_id,
+                "added_at": p.added_at.isoformat() if p.added_at else None,
+                "added_by": p.added_by,
+                "notes": p.notes,
+                **summary,
+            })
+
+        # path_status is still keyed by (page_type, vertical) — region-agnostic.
+        # Surface it but note that region scoping isn't tracked there yet.
+        status_row = session.execute(
+            text(
+                "SELECT status, notes, last_tested_at, last_tested_by, updated_at "
+                "FROM prompt_path_status "
+                "WHERE page_type = :pt AND vertical = :v"
+            ),
+            {"pt": page_type, "v": vertical},
+        ).mappings().first()
+
+    return {
+        "region": region,
+        "page_type": page_type,
+        "vertical": vertical,
+        "pool_size": len(items),
+        "items": items,
+        "path_status": {
+            "status": status_row["status"] if status_row else "untested",
+            "notes": status_row["notes"] if status_row else None,
+            "last_tested_at": (
+                status_row["last_tested_at"].isoformat()
+                if status_row and status_row["last_tested_at"] else None
+            ),
+            "last_tested_by": status_row["last_tested_by"] if status_row else None,
+        },
+    }
+
+
+class SeedPoolRequest(BaseModel):
+    n: int = 10
+    added_by: str | None = None
+
+
+@router.post("/review/paths/{region}/{page_type}/{vertical}/seed")
+def seed_review_pool(region: str, page_type: str, vertical: str, req: SeedPoolRequest) -> dict[str, Any]:
+    """Auto-populate the pool with up to N URLs sampled from content_pages
+    matching (region, page_type, vertical). Region is matched via the URL
+    path tokens (/uk/, /ca/, /au/, else US).
+    """
+    region = _norm_region(region)
+    page_type = (page_type or "").strip()
+    vertical = (vertical or "").strip()
+    if not page_type or not vertical:
+        raise HTTPException(status_code=400, detail="page_type and vertical are required")
+    n = max(1, min(req.n or 10, 50))
+
+    with get_session() as session:
+        existing = {
+            r.url_hash for r in session.execute(
+                select(ContentBetaReviewPool.url_hash)
+                .where(
+                    ContentBetaReviewPool.region == region,
+                    ContentBetaReviewPool.page_type == page_type,
+                    ContentBetaReviewPool.vertical == vertical,
+                )
+            ).all()
+        }
+        # Over-fetch so we have room to round-robin across primary_category
+        # AND skip URLs already in the pool. Per-category we keep the
+        # last_seen-DESC order, so picks within a bucket stay recency-biased.
+        stmt = (
+            select(ContentPage.url, ContentPage.page_id, ContentPage.primary_category)
+            .where(
+                ContentPage.page_type == page_type,
+                ContentPage.vertical == vertical,
+                # Skip pages we already know redirect (3xx) or are unreachable
+                # (4xx/5xx). status_code is refreshed on every catalogue run by
+                # _persist_page_http_status, so this self-cleans over time and
+                # stops the "sampled a 301, re-sample" loop. 0/unknown (<300)
+                # stays eligible and gets corrected on its first run.
+                ContentPage.status_code < 300,
+            )
+            .order_by(ContentPage.last_seen.desc(), ContentPage.id.desc())
+            .limit(n * 8)
+        )
+        stmt = _apply_region_filter_to_content_pages_select(stmt, region)
+        rows = session.execute(stmt).all()
+
+        # Bucket candidates by primary_category, preserving last_seen order
+        # within each bucket. URLs without a primary_category get "" so they
+        # still participate (rather than being thrown away).
+        from collections import OrderedDict  # noqa: PLC0415
+
+        buckets: "OrderedDict[str, list[Any]]" = OrderedDict()
+        for r in rows:
+            key = (r.primary_category or "").strip() or ""
+            buckets.setdefault(key, []).append(r)
+
+        added = 0
+        added_urls: list[str] = []
+
+        # Round-robin: pull one from each bucket in turn until we hit `n` or
+        # every bucket is exhausted. Categories with more content get more
+        # picks over time, but no single one can dominate the first 10.
+        while added < n and any(buckets.values()):
+            for cat in list(buckets.keys()):
+                if not buckets[cat]:
+                    continue
+                if added >= n:
+                    break
+                r = buckets[cat].pop(0)
+                url = (r.url or "").strip()
+                if not url:
+                    continue
+                uh = _hash_url(url)
+                if uh in existing:
+                    continue
+                session.add(ContentBetaReviewPool(
+                    region=region,
+                    page_type=page_type,
+                    vertical=vertical,
+                    url=url,
+                    url_hash=uh,
+                    page_id=r.page_id,
+                    added_by=req.added_by,
+                ))
+                existing.add(uh)
+                added_urls.append(url)
+                added += 1
+        session.commit()
+
+    return {
+        "region": region,
+        "page_type": page_type,
+        "vertical": vertical,
+        "added": added,
+        "added_urls": added_urls,
+        "requested": n,
+    }
+
+
+class AddPoolUrlRequest(BaseModel):
+    url: str
+    notes: str | None = None
+    added_by: str | None = None
+
+
+@router.post("/review/paths/{region}/{page_type}/{vertical}/url")
+def add_review_pool_url(region: str, page_type: str, vertical: str, req: AddPoolUrlRequest) -> dict[str, Any]:
+    """Manually add a URL to the pool. Idempotent — if already present,
+    returns the existing row. The URL's region is taken from the path
+    param (NOT inferred from the URL itself) so a reviewer can deliberately
+    park, say, a US-style page under a different region for testing.
+    """
+    region = _norm_region(region)
+    page_type = (page_type or "").strip()
+    vertical = (vertical or "").strip()
+    url = (req.url or "").strip()
+    if not page_type or not vertical or not url:
+        raise HTTPException(status_code=400, detail="page_type, vertical, and url are required")
+    uh = _hash_url(url)
+
+    with get_session() as session:
+        existing = session.execute(
+            select(ContentBetaReviewPool).where(
+                ContentBetaReviewPool.region == region,
+                ContentBetaReviewPool.page_type == page_type,
+                ContentBetaReviewPool.vertical == vertical,
+                ContentBetaReviewPool.url_hash == uh,
+            )
+        ).scalar_one_or_none()
+        if existing:
+            return {"id": existing.id, "url": existing.url, "created": False}
+
+        row = ContentBetaReviewPool(
+            region=region,
+            page_type=page_type,
+            vertical=vertical,
+            url=url,
+            url_hash=uh,
+            notes=req.notes,
+            added_by=req.added_by,
+        )
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        return {"id": row.id, "url": row.url, "created": True}
+
+
+@router.delete("/review/paths/{region}/{page_type}/{vertical}/url")
+def remove_review_pool_url(region: str, page_type: str, vertical: str, url: str = Query(...)) -> dict[str, Any]:
+    """Remove a URL from the pool. Does not affect any runs / reviews tied
+    to that URL — those still live in content_beta_runs.
+    """
+    region = _norm_region(region)
+    page_type = (page_type or "").strip()
+    vertical = (vertical or "").strip()
+    url = (url or "").strip()
+    if not page_type or not vertical or not url:
+        raise HTTPException(status_code=400, detail="page_type, vertical, and url are required")
+    uh = _hash_url(url)
+
+    with get_session() as session:
+        deleted = session.execute(
+            sa.delete(ContentBetaReviewPool).where(
+                ContentBetaReviewPool.region == region,
+                ContentBetaReviewPool.page_type == page_type,
+                ContentBetaReviewPool.vertical == vertical,
+                ContentBetaReviewPool.url_hash == uh,
+            )
+        ).rowcount
+        session.commit()
+    return {"deleted": int(deleted or 0)}
+
+
+class HumanReviewRequest(BaseModel):
+    status: str  # pass | needs_work | fail | clear (to wipe)
+    reviewer: str | None = None
+    notes: str | None = None
+
+
+VALID_HUMAN_REVIEW = {"pass", "needs_work", "fail"}
+
+
+@router.post("/review/runs/{run_id}/human-review")
+def record_human_review(run_id: int, req: HumanReviewRequest) -> dict[str, Any]:
+    """Record (or clear) a human-review verdict on a specific run."""
+    raw_status = (req.status or "").strip().lower()
+    clearing = raw_status == "clear"
+    if not clearing and raw_status not in VALID_HUMAN_REVIEW:
+        raise HTTPException(
+            status_code=400,
+            detail=f"status must be one of {sorted(VALID_HUMAN_REVIEW) + ['clear']}",
+        )
+
+    # Over the VPN each round-trip to the London RDS costs ~350ms, so do this in
+    # the fewest possible: ONE targeted UPDATE (rowcount doubles as the 404
+    # check), then ONE SELECT to build the response. The old get->commit->refresh
+    # pattern was 4 round-trips; this is 2 (+commit).
+    if clearing:
+        values: dict[str, Any] = {
+            "human_review_status": None,
+            "human_reviewed_by": None,
+            "human_reviewed_at": None,
+            "human_review_notes": None,
+        }
+    else:
+        values = {
+            "human_review_status": raw_status,
+            "human_reviewed_at": datetime.utcnow(),
+            "human_review_notes": req.notes,
+        }
+        reviewer = (req.reviewer or "").strip()
+        if reviewer:
+            # Only overwrite reviewer when one was supplied (mirrors the old
+            # "or run.human_reviewed_by" fallback without needing to read first).
+            values["human_reviewed_by"] = reviewer
+
+    with get_session() as session:
+        session.execute(
+            update(ContentBetaRun)
+            .where(ContentBetaRun.id == run_id)
+            .values(**values)
+        )
+        session.commit()
+        # The post-commit read doubles as the 404 check — a missing run yields
+        # None here. (Can't rely on UPDATE rowcount: MySQL reports 0 affected
+        # rows when the new values equal the old, e.g. clearing an already-clear
+        # run, which would be a false 404.)
+        run = session.get(ContentBetaRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+        return _run_to_dict(run)
 
 
 @router.get("/pipeline")
@@ -114,9 +1280,10 @@ def get_pipeline() -> dict[str, Any]:
                     {"hint": "table_widget",       "condition": "Ancestor is an HTML <table>, or class matches summary-table / mkpl-market-table"},
                     {"hint": "table_widget_mob",   "condition": "Ancestor class contains summary-table_mob, table-container-mob, table-container mob (space-separated), or mkpl-mobile-table-container"},
                     {"hint": "table_widget_desk",  "condition": "Ancestor class contains summary-table_desk, table-container-desk, table-container desk (space-separated), or mkpl-desktop-table-container"},
+                    {"hint": "header_cta",         "condition": "The data-ecom-product JSON's itemId or itemName is a generic CTA token ('forbes', 'advisor', 'find the best credit cards') — Forbes uses these for internal funnel banners ('Get Matched Now', 'Find a Financial Advisor') rather than real products. Confirmed by class hooks like analyze-button-wrap when present."},
                     {"hint": "cta_builder",        "condition": "Triggers on EITHER (a) the data-ecom-product is on an <a> element directly (anchor-as-product = a CTA button, e.g. <a class='compare-btn'>), OR (b) the element's own class/id OR any ancestor's class/id contains one of these banner-CTA tokens: cta-builder, hb-cta-wrapper, journey-cta, journey-wrapper, compare-cta, compare-plans-cta, advisor-cta-banner, advisor-journey, compare-buy-travel-insurance, compare-buy-, compare-btn. (We deliberately don't match the generic `cta-wrapper` because Forbes uses it inside product cards too, e.g. `apply-cta-wrapper`.)"},
                     {"hint": "sticky_header",      "condition": "Ancestor class contains sticky-cc-header"},
-                    {"hint": "fpo",                "condition": "Element's own text contains 'Featured Partner(s)' (with optional 'offer/offers')"},
+                    {"hint": "fpo",                "condition": "Ancestor id is 'featured-partners' OR ancestor class contains featured-partners-card / multi-featured-products / featured-partners-container / fp-wrapper. Falls back to element-own-text containing 'Featured Partner(s)'."},
                     {"hint": "product_card",       "condition": "No ancestor rule matched — fallback"},
                 ],
             },
@@ -140,12 +1307,87 @@ def get_pipeline() -> dict[str, Any]:
 
 
 @router.get("/runs")
-def list_runs(limit: int = 20) -> list[dict[str, Any]]:
+def list_runs(
+    limit: int = 20, url: str | None = None, engine: str | None = None,
+    slim: bool = False,
+) -> list[dict[str, Any]]:
+    """List recent runs, newest first.
+
+    When `url` is provided, returns every run for that URL (raw + normalised
+    forms, with and without trailing slash). Used by the page-view history
+    strip on the run detail page so the user can switch between historical
+    extractions of the same page.
+
+    When `engine` is provided ("llm" | "deterministic"), only runs produced by
+    that extractor are returned. `engine` is now a real indexed column, so this
+    is a SQL predicate (no over-fetch + Python filter). Runs predating the
+    column default to "llm" via its server_default.
+
+    When `slim=True`, only the lightweight summary columns are selected — never
+    the heavy `cards` / `debug` JSON. The history strip only renders id /
+    run_at / cards_returned / model_name, so slim avoids hauling every run's
+    full cards array across the VPN on every page load.
+    """
     with get_session() as session:
         _ensure_seeded(session)
-        rows = session.execute(
-            select(ContentBetaRun).order_by(ContentBetaRun.run_at.desc()).limit(limit)
-        ).scalars().all()
+
+        url_candidates: list[str] | None = None
+        if url:
+            from app.utils.canonical import normalize_url  # noqa: PLC0415
+
+            raw = url.strip()
+            try:
+                normalised = normalize_url(raw)
+            except Exception:  # noqa: BLE001
+                normalised = raw
+            url_candidates = list({raw, normalised, raw.rstrip("/"), normalised.rstrip("/")})
+
+        want_engine = engine.strip().lower() if engine else None
+
+        if slim:
+            cols = select(
+                ContentBetaRun.id,
+                ContentBetaRun.url,
+                ContentBetaRun.run_at,
+                ContentBetaRun.model_name,
+                ContentBetaRun.engine,
+                ContentBetaRun.contexts_sent,
+                ContentBetaRun.cards_returned,
+                ContentBetaRun.validation,
+                ContentBetaRun.human_review_status,
+                ContentBetaRun.human_reviewed_by,
+                ContentBetaRun.human_reviewed_at,
+            ).order_by(ContentBetaRun.run_at.desc())
+            if url_candidates is not None:
+                cols = cols.where(ContentBetaRun.url.in_(url_candidates))
+            if want_engine:
+                cols = cols.where(ContentBetaRun.engine == want_engine)
+            rows = session.execute(cols.limit(limit)).mappings().all()
+            return [
+                {
+                    "id": r["id"],
+                    "url": r["url"],
+                    "run_at": r["run_at"].isoformat() if r["run_at"] else None,
+                    "model_name": r["model_name"],
+                    "engine": r["engine"],
+                    "contexts_sent": r["contexts_sent"],
+                    "cards_returned": r["cards_returned"],
+                    "validation": r["validation"],
+                    "human_review_status": r["human_review_status"],
+                    "human_reviewed_by": r["human_reviewed_by"],
+                    "human_reviewed_at": (
+                        r["human_reviewed_at"].isoformat() if r["human_reviewed_at"] else None
+                    ),
+                }
+                for r in rows
+            ]
+
+        stmt = select(ContentBetaRun).order_by(ContentBetaRun.run_at.desc())
+        if url_candidates is not None:
+            stmt = stmt.where(ContentBetaRun.url.in_(url_candidates))
+        if want_engine:
+            stmt = stmt.where(ContentBetaRun.engine == want_engine)
+        rows = session.execute(stmt.limit(limit)).scalars().all()
         return [_run_to_dict(r) for r in rows]
 
 
@@ -196,6 +1438,7 @@ def get_runs_by_ids(ids: str = Query(..., description="Comma-separated run IDs")
                 ContentBetaRun.url,
                 ContentBetaRun.cards_returned,
                 ContentBetaRun.debug,
+                ContentBetaRun.validation,
                 ContentBetaRun.run_at,
             ).where(ContentBetaRun.id.in_(id_list))
         ).all()
@@ -204,6 +1447,7 @@ def get_runs_by_ids(ids: str = Query(..., description="Comma-separated run IDs")
         for r in rows:
             debug = r.debug or {}
             status = debug.get("status") or "pending"
+            validation = r.validation or {}
             out.append({
                 "id": r.id,
                 "url": r.url,
@@ -214,16 +1458,22 @@ def get_runs_by_ids(ids: str = Query(..., description="Comma-separated run IDs")
                 "redirect_location": debug.get("redirect_location"),
                 "finished_at": debug.get("finished_at"),
                 "run_at": r.run_at.isoformat() if r.run_at else None,
+                "validation_status": validation.get("status"),
             })
         return {"runs": out}
 
 
 @router.get("/runs/by-url")
-def get_run_by_url(url: str) -> dict[str, Any]:
+def get_run_by_url(url: str, engine: str | None = None) -> dict[str, Any]:
     """
     Look up the most recent run for a URL where cards were returned.
     Matches on both the raw URL and its normalised form. Returns 404 if
     nothing usable exists.
+
+    When `engine` is given ("llm" | "deterministic"), returns the latest run for
+    that extractor only — used by the deterministic compare view to fetch the
+    most recent LLM run for the same URL. `engine` is an indexed column, so this
+    is a SQL predicate; runs predating the column default to "llm".
     """
     from app.utils.canonical import normalize_url  # noqa: PLC0415
 
@@ -234,13 +1484,15 @@ def get_run_by_url(url: str) -> dict[str, Any]:
     candidates = list({raw, normalised, raw.rstrip("/"), normalised.rstrip("/")})
 
     with get_session() as session:
-        run = session.execute(
+        stmt = (
             select(ContentBetaRun)
             .where(ContentBetaRun.url.in_(candidates))
             .where(ContentBetaRun.cards_returned > 0)
             .order_by(ContentBetaRun.run_at.desc())
-            .limit(1)
-        ).scalars().first()
+        )
+        if engine:
+            stmt = stmt.where(ContentBetaRun.engine == engine.strip().lower())
+        run = session.execute(stmt.limit(1)).scalars().first()
         if run is None:
             raise HTTPException(status_code=404, detail="No run with cards found for this URL")
         return _run_to_dict(run)
@@ -255,15 +1507,108 @@ def get_run(run_id: int) -> dict[str, Any]:
         return _run_to_dict(run)
 
 
+class ReapStaleRequest(BaseModel):
+    # Runs still pending/running but older than this are treated as dead. 0 means
+    # "everything currently in-progress" (use after a known server stop).
+    older_than_minutes: int = 10
+    engine: Optional[str] = None
+
+
+@router.post("/runs/reap-stale")
+def reap_stale_runs(body: ReapStaleRequest) -> dict[str, Any]:
+    """Mark in-progress runs that can never finish as failed.
+
+    A run interrupted by a server stop keeps debug.status="pending"/"running"
+    forever — it shows as "Running" in the workspace and makes the section view
+    poll indefinitely. This reaps those: any run whose debug.status is
+    pending/running and which started more than ``older_than_minutes`` ago is
+    flagged failed (debug.aborted=True). Deterministic runs finish in seconds and
+    even LLM runs in well under a minute, so a stale in-progress run is dead.
+    """
+    cutoff = datetime.utcnow() - timedelta(minutes=max(0, body.older_than_minutes))
+    eng = (body.engine or "").strip().lower()
+    eng = eng if eng in ("llm", "deterministic") else None
+
+    with get_session() as session:
+        # Filter the in-progress status in SQL (JSON path) so we don't scan every
+        # historical run just to check a flag in Python.
+        if session.bind.dialect.name == "mysql":
+            status_pred = text(
+                "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.status')) "
+                "IN ('pending', 'running')"
+            )
+        else:  # sqlite (dev) and other json_extract dialects
+            status_pred = text(
+                "json_extract(content_beta_runs.debug, '$.status') "
+                "IN ('pending', 'running')"
+            )
+        # Select ONLY id + debug — never the full ORM object. The cards/contexts
+        # JSON columns are huge, and pulling them for every stale row made this
+        # endpoint take 30-40s (and the section page auto-fires it on mount).
+        q = (
+            select(ContentBetaRun.id, ContentBetaRun.debug)
+            .where(ContentBetaRun.run_at < cutoff, status_pred)
+        )
+        if eng:
+            q = q.where(ContentBetaRun.engine == eng)
+
+        reaped: list[int] = []
+        for run_id, debug_val in session.execute(q).all():
+            debug = dict(debug_val or {})
+            if debug.get("status") not in ("pending", "running"):
+                continue  # belt-and-braces against JSON quirks
+            debug["status"] = "failed"
+            debug["aborted"] = True
+            debug["error"] = debug.get("error") or (
+                "Run aborted — the server stopped before it finished."
+            )
+            session.execute(
+                update(ContentBetaRun)
+                .where(ContentBetaRun.id == run_id)
+                .values(debug=debug)
+            )
+            reaped.append(run_id)
+        session.commit()
+
+    return {"reaped": len(reaped), "run_ids": reaped}
+
+
+@router.get("/runs/{run_id}/contexts")
+def get_run_contexts(run_id: int) -> dict[str, Any]:
+    """The DOM-harvested components the LLM actually saw for this run.
+
+    Kept out of the by-ids poll (full html_snippets are heavy); fetched
+    on-demand when a reviewer opens a card's "what the model saw" detail.
+    Each context carries a context_number that maps to a card's context_number.
+    """
+    with get_session() as session:
+        run = session.get(ContentBetaRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        contexts = run.contexts or []
+        return {
+            "run_id": run.id,
+            "url": run.url,
+            "contexts_sent": run.contexts_sent,
+            "count": len(contexts),
+            "contexts": contexts,
+        }
+
+
 @router.get("/runs/{run_id}/s3-html")
-async def get_run_s3_html(run_id: int) -> Response:
+async def get_run_s3_html(run_id: int, download: bool = False) -> Response:
     """Stream the archived S3 HTML for this run's URL straight to the browser.
 
-    Live pull on every request — no DB storage, no on-disk cache. Injects a
-    `<base href="…">` tag so relative URLs (CSS, JS, images, internal links)
-    resolve against the original Forbes origin rather than the backend.
+    Live pull on every request — no DB storage, no on-disk cache. By default
+    injects a `<base href="…">` tag so relative URLs (CSS, JS, images, internal
+    links) resolve against the original Forbes origin rather than the backend.
+
+    When `download=true`, the raw archived HTML is returned verbatim (no
+    `<base>` injection) with a `Content-Disposition: attachment` header so the
+    browser saves it as a file — i.e. the exact bytes stored in S3.
     """
     import re  # noqa: PLC0415
+    from urllib.parse import urlparse  # noqa: PLC0415
     from app.utils.s3_utils import fetch_html_from_s3  # noqa: PLC0415
 
     with get_session() as session:
@@ -275,6 +1620,27 @@ async def get_run_s3_html(run_id: int) -> Response:
     html, last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
     if not html:
         raise HTTPException(status_code=404, detail=f"No archived HTML in S3 for {url}")
+
+    base_headers = {
+        "Cache-Control": "no-store, must-revalidate",
+        "X-S3-Last-Modified": last_modified.isoformat() if last_modified else "",
+        "X-Source-Url": url,
+    }
+
+    if download:
+        # Build a readable, filesystem-safe filename from the URL path.
+        parsed = urlparse(url)
+        slug = (parsed.path or "").strip("/").replace("/", "-") or (parsed.netloc or "page")
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", slug).strip("-") or "page"
+        filename = f"{slug}-run{run_id}.html"
+        return Response(
+            content=html,
+            media_type="text/html; charset=utf-8",
+            headers={
+                **base_headers,
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
 
     base_tag = f'<base href="{url}">'
     if re.search(r"<head[^>]*>", html, flags=re.IGNORECASE):
@@ -291,17 +1657,174 @@ async def get_run_s3_html(run_id: int) -> Response:
     return Response(
         content=html_out,
         media_type="text/html; charset=utf-8",
-        headers={
-            "Cache-Control": "no-store, must-revalidate",
-            "X-S3-Last-Modified": last_modified.isoformat() if last_modified else "",
-            "X-Source-Url": url,
-        },
+        headers=base_headers,
     )
 
 
 class ExtractRequest(BaseModel):
     url: str
     model: str | None = None
+    # Optional path overrides. If not provided, we auto-look them up from
+    # content_pages by URL. Useful to set explicitly when testing prompts on
+    # a URL whose catalogued classification you want to override.
+    page_type: str | None = None
+    vertical: str | None = None
+    # Skip the S3 archive and fetch live via ScrapingBee. Use when the archived
+    # HTML is stale (e.g. page updated after the last crawl).
+    force_live: bool = False
+    # "llm" (default) → extract_beta; "deterministic" → extract_deterministic.
+    engine: str = "llm"
+
+
+class ValidateRequest(BaseModel):
+    model: str | None = None
+    page_type: str | None = None
+    vertical: str | None = None
+    force_live: bool = False
+
+
+def _lookup_path_for_url(url: str) -> tuple[str | None, str | None]:
+    """Auto-resolve (page_type, vertical) for a URL from content_pages.
+
+    Returns (None, None) if no matching row. Used by extract/validate when
+    the caller didn't pass page_type/vertical explicitly.
+    """
+    if not url:
+        return (None, None)
+    try:
+        from app.utils.canonical import normalize_url  # noqa: PLC0415
+        normalized = normalize_url(url)
+    except Exception:
+        normalized = url
+    with get_session() as session:
+        row = session.execute(
+            select(ContentPage.page_type, ContentPage.vertical)
+            .where(ContentPage.url == normalized)
+            .limit(1)
+        ).first()
+        if row is None and normalized != url:
+            row = session.execute(
+                select(ContentPage.page_type, ContentPage.vertical)
+                .where(ContentPage.url == url)
+                .limit(1)
+            ).first()
+    if row is None:
+        return (None, None)
+    return (row.page_type, row.vertical)
+
+
+def _persist_page_http_status(
+    url: str,
+    status_code: int | None,
+    canonical_url: str | None = None,
+) -> None:
+    """Write the live HTTP status (and resolved/canonical URL) back to the
+    matching content_pages row.
+
+    Called from the extraction background task whenever we learn a URL's
+    current status — a 301/302 redirect, a 4xx / soft-404, or a clean 200.
+    Keeping content_pages.status_code fresh lets review-pool seeding skip
+    pages that now redirect or 404 instead of repeatedly sampling them
+    (which is the daily friction this addresses). The per-run debug JSON
+    still carries the same signal for the UI; this just promotes it to the
+    durable inventory row.
+
+    Best-effort: never raises into the caller. A URL with no content_pages
+    row (ad-hoc extraction) is a silent no-op.
+    """
+    if not url or not status_code:
+        return
+    try:
+        from app.utils.canonical import normalize_url  # noqa: PLC0415
+        normalized = normalize_url(url)
+    except Exception:  # noqa: BLE001
+        normalized = url
+    try:
+        with get_bg_session() as session:
+            page = session.execute(
+                select(ContentPage).where(ContentPage.url == normalized).limit(1)
+            ).scalar_one_or_none()
+            if page is None and normalized != url:
+                page = session.execute(
+                    select(ContentPage).where(ContentPage.url == url).limit(1)
+                ).scalar_one_or_none()
+            if page is None:
+                return
+            page.status_code = int(status_code)
+            if canonical_url:
+                page.canonical_url = canonical_url
+            session.commit()
+            logger.info(
+                f"[extract] persisted content_pages.status_code={status_code} "
+                f"for {normalized}"
+                + (f" canonical={canonical_url}" if canonical_url else "")
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[extract] could not persist page status for {url}: {e}")
+
+
+# Markers that almost always appear on Forbes' soft-404 templates. These are
+# Forbes-specific because that's the only domain we catalogue — the og:title
+# and <title> markers are the strongest signals (Forbes' template puts "404"
+# in both regardless of the page's HTTP status code, including 403 anti-bot
+# responses that still serve the not-found chrome). The phrase markers are
+# secondary fallbacks for layout changes.
+_SOFT_404_HARD_MARKERS = (
+    'og:title" content="404"',
+    'og:title" content="404 — ',
+    'og:title" content="404 - ',
+    "<title>404</title>",
+    "<title>404 — ",
+    "<title>404 - ",
+)
+_SOFT_404_PHRASE_MARKERS = (
+    "page not found",
+    "page you requested could not be found",
+    "page you were looking for",
+    "this page doesn't exist",
+    "this page does not exist",
+    "404 — page not found",
+    "404 - page not found",
+    "we can't find the page",
+    "we couldn't find the page",
+    "sorry, that page",
+    "oops! we can't find",
+    "the page you're looking for",
+    "the page you are looking for",
+)
+
+
+def _looks_like_soft_404(html: str | None) -> bool:
+    """Heuristic: is this HTML really a not-found template?
+
+    Forbes returns the not-found template for genuinely missing pages
+    behind a range of HTTP statuses — 200 (true soft 404), 403 (anti-bot
+    still serves the not-found chrome), occasionally 404 itself. So this
+    runs regardless of HTTP status; the caller decides what to do with
+    the verdict.
+
+    Strong signal (any one of):
+      - og:title meta tag value is "404"
+      - <title>404...</title>
+
+    Phrase signal (any one of `_SOFT_404_PHRASE_MARKERS`) PLUS no
+    `data-ecom-product` anchors. The data-ecom-product check guards
+    against false positives where a real editorial article discusses
+    missing pages.
+    """
+    if not html:
+        return False
+
+    # Strong markers — present even when the page is otherwise un-content-y,
+    # and reliable enough that we don't require the data-ecom-product gate.
+    for marker in _SOFT_404_HARD_MARKERS:
+        if marker in html:
+            return True
+
+    if "data-ecom-product" in html:
+        return False
+    lowered = html.lower()
+    return any(marker in lowered for marker in _SOFT_404_PHRASE_MARKERS)
 
 
 async def _peek_url_status(url: str) -> tuple[int, str | None]:
@@ -334,18 +1857,37 @@ async def _peek_url_status(url: str) -> tuple[int, str | None]:
         return 0, None
 
 
-async def _run_extraction_background(run_id: int, url: str, model: str | None) -> None:
+async def _run_extraction_background(
+    run_id: int,
+    url: str,
+    model: str | None,
+    page_type: str | None = None,
+    vertical: str | None = None,
+    force_live: bool = False,
+    engine: str = "llm",
+    pre_claimed: bool = False,
+) -> None:
     """Long-running extraction. Updates the run row in place as it progresses.
 
-    Status transitions: pending → running → (complete | failed | no_data | redirected).
-    Stored in debug.status so cloudflare/proxy timeouts on the POST are
-    irrelevant — the frontend polls the DB row.
-    """
-    from app.ai.extract_beta import extract_beta  # noqa: PLC0415
-    from app.crawler.scrape import fetch_html  # noqa: PLC0415
+    Status transitions: pending → running → (complete | failed | no_data | redirected | unreachable).
+    Stored in debug.status so proxy timeouts on the POST are irrelevant — the
+    frontend polls the DB row.
 
-    def _patch(d_updates: dict[str, Any], **row_updates: Any) -> None:
-        with get_session() as s:
+    engine: "llm" (default) routes to extract_beta (single OpenAI call);
+    "deterministic" routes to extract_deterministic (pure-Python, no LLM). Both
+    share identical fetch + status handling and return the same card shape — the
+    only difference is which extractor turns html → cards.
+    """
+    # Pick the extractor by engine. Both have the same (url, html, *, model_override,
+    # page_type, vertical) signature and return shape, so the call site is uniform.
+    if engine == "deterministic":
+        from app.ai.extract_deterministic import extract_deterministic as _extract  # noqa: PLC0415
+    else:
+        from app.ai.extract_beta import extract_beta as _extract  # noqa: PLC0415
+    from app.crawler.scrape import fetch_html, forbes_status_check  # noqa: PLC0415
+
+    def _patch_sync(d_updates: dict[str, Any], **row_updates: Any) -> None:
+        with get_bg_session() as s:
             r = s.get(ContentBetaRun, run_id)
             if r is None:
                 return
@@ -356,28 +1898,114 @@ async def _run_extraction_background(run_id: int, url: str, model: str | None) -
                 setattr(r, k, v)
             s.commit()
 
-    _patch({"status": "running", "started_at": datetime.utcnow().isoformat()})
+    async def _patch(d_updates: dict[str, Any], **row_updates: Any) -> None:
+        # CRITICAL: offload the blocking DB round-trip to a worker thread. This
+        # coroutine runs on the main event loop; on the shared RDS over the VPN
+        # each get+commit is hundreds of ms (the final cards/contexts persist is a
+        # multi-MB write — even slower). Running it inline froze the event loop, so
+        # a catalogue starved every concurrent HTTP request and pages stopped
+        # loading. asyncio.to_thread keeps the loop free to serve foreground work.
+        await asyncio.to_thread(_patch_sync, d_updates, **row_updates)
 
-    # NOTE: the upfront ScrapingBee peek was removed. With S3 archive as the
-    # primary fetch path, peeking on every job burned credits unnecessarily.
-    # 3xx redirects from ScrapingBee are still surfaced via fetch_html's
-    # returned status, which is handled directly below.
+    # Queue-sourced runs were already flipped to status="running" (and stamped
+    # with claimed_at/worker/claim_token) by _claim_pending_sync in the SAME
+    # UPDATE that won the row — re-writing it here is a wasted ~700ms round-trip
+    # (get + commit) over the VPN, multiplied across every row of a big drain.
+    # Only the legacy direct fan-out path (and single-run callers) still need it.
+    if not pre_claimed:
+        await _patch({"status": "running", "engine": engine, "started_at": datetime.utcnow().isoformat()})
+
     try:
-        status_code, html, resolved_url = await fetch_html(url, render_js=True)
-        # ScrapingBee may also bubble a 3xx origin status as the main response code.
+        # --- Free status pre-check via Forbes internal whitelisted UA ---
+        # Forbes whitelists ForbesInternalMarketplaceBotUA at the CDN, so a plain
+        # httpx GET (no ScrapingBee, no credits) returns real 301/404/200 etc.
+        # Skip on ?check=b CMS variants — those don't follow the same URL patterns.
+        from app.utils.canonical import url_has_check_b  # noqa: PLC0415
+        if not url_has_check_b(url):
+            pre_status, pre_location = await forbes_status_check(url)
+            logger.info(
+                f"[extract] Pre-check | run_id={run_id} url={url} "
+                f"status={pre_status} location={pre_location or '—'}"
+            )
+            if pre_status == 404:
+                await asyncio.to_thread(_persist_page_http_status,url, 404)
+                await _patch({
+                    "status": "unreachable",
+                    "http_status": 404,
+                    "error": "Page not found (HTTP 404)",
+                    "finished_at": datetime.utcnow().isoformat(),
+                })
+                return
+            if 300 <= pre_status < 400:
+                await asyncio.to_thread(_persist_page_http_status,url, pre_status, pre_location)
+                await _patch({
+                    "status": "redirected",
+                    "redirect_status": pre_status,
+                    "redirect_location": pre_location,
+                    "finished_at": datetime.utcnow().isoformat(),
+                })
+                return
+            # pre_status == 0 (network failure) → fall through and try anyway.
+            # pre_status == 200 → fall through to full fetch.
+
+        # --- Full fetch (S3 archive → ScrapingBee fallback) ---
+        # `fetch_meta` lets us tell a genuine archive MISS from an S3 ACCESS error
+        # (expired creds / AccessDenied). Both fall back to ScrapingBee, but the
+        # access error is recorded on the run so it's not invisible (task #22).
+        fetch_meta: dict[str, Any] = {}
+        status_code, html, resolved_url = await fetch_html(
+            url, render_js=True, force_live=force_live, meta=fetch_meta
+        )
+        arch_dbg: dict[str, Any] = {}
+        if fetch_meta.get("archive_status") == "error":
+            arch_dbg = {
+                "archive_status": "error",
+                "archive_error": fetch_meta.get("archive_error"),
+            }
+            logger.warning(
+                f"[extract] S3 archive access error | run_id={run_id} url={url} "
+                f"detail={fetch_meta.get('archive_error')} — used ScrapingBee fallback"
+            )
+        logger.info(
+            f"[extract] fetch_html result | run_id={run_id} url={url} "
+            f"http_status={status_code} resolved={resolved_url or '—'} html_bytes={len(html) if html else 0} "
+            f"archive_status={fetch_meta.get('archive_status')}"
+        )
         if 300 <= (status_code or 0) < 400:
-            _patch({
+            await asyncio.to_thread(_persist_page_http_status,url, status_code, resolved_url)
+            await _patch({
                 "status": "redirected",
                 "redirect_status": status_code,
                 "redirect_location": resolved_url,
                 "finished_at": datetime.utcnow().isoformat(),
             })
             return
-        # Any 4xx is unreachable — even if ScrapingBee returned an HTML error
-        # page body, the page itself didn't render. Block this BEFORE we try
-        # to extract products from the error page.
+
+        # Soft-404 detection runs BEFORE the 4xx unreachable branch on
+        # purpose: Forbes returns the not-found template behind a range
+        # of HTTP statuses (200, 403, sometimes 404) — we want all three
+        # to land on the same `soft_404=true` verdict so the UI can label
+        # them consistently as "404 page" rather than "Unreachable HTTP X".
+        if _looks_like_soft_404(html):
+            # Persist as 404 even when served behind HTTP 200 so seeding
+            # excludes it — the page IS a not-found template regardless of
+            # the status code Forbes wrapped it in.
+            await asyncio.to_thread(_persist_page_http_status,url, 404)
+            await _patch({
+                "status": "unreachable",
+                "http_status": status_code if status_code else 200,
+                "soft_404": True,
+                "error": (
+                    f"Page not found — 404 template detected"
+                    + (f" (HTTP {status_code})" if status_code else "")
+                ),
+                "finished_at": datetime.utcnow().isoformat(),
+            })
+            return
+
         if status_code and 400 <= status_code < 500:
-            _patch({
+            await asyncio.to_thread(_persist_page_http_status,url, status_code)
+            await _patch({
                 "status": "unreachable",
                 "http_status": status_code,
                 "error": f"Page unreachable (HTTP {status_code})",
@@ -386,31 +2014,91 @@ async def _run_extraction_background(run_id: int, url: str, model: str | None) -
             return
         # 5xx or any other non-2xx with no usable html
         if not html or (status_code and status_code >= 500):
-            _patch({
+            await _patch({
                 "status": "failed",
-                "error": f"fetch failed (status={status_code})",
+                # When S3 access failed, the fallback was our only shot — say so,
+                # since "fetch failed" alone hides that the archive path is broken.
+                "error": (
+                    f"fetch failed (status={status_code}; "
+                    f"S3 archive inaccessible: {arch_dbg['archive_error']})"
+                    if arch_dbg else f"fetch failed (status={status_code})"
+                ),
                 "finished_at": datetime.utcnow().isoformat(),
+                **arch_dbg,
             })
             return
 
-        result = await extract_beta(url, html, model_override=model)
+        logger.info(f"[extract] HTML ready, calling {engine} extractor | run_id={run_id} url={url}")
+        _t0 = time.perf_counter()
+        result = await _extract(
+            url, html,
+            model_override=model,
+            page_type=page_type,
+            vertical=vertical,
+        )
+        _elapsed = time.perf_counter() - _t0
         cards = result.get("cards", []) or []
         debug = result.get("debug", {}) or {}
+        debug["engine"] = engine
         debug["status"] = "complete" if cards else "no_data"
         debug["finished_at"] = datetime.utcnow().isoformat()
+        # Self-heal: the page resolved cleanly, so refresh the inventory row.
+        # A page previously marked 3xx/4xx that now returns 200 becomes
+        # samplable again; a 200 stays 200.
+        await asyncio.to_thread(_persist_page_http_status,url, status_code or 200, resolved_url)
+        logger.info(f"[extract] Done | run_id={run_id} url={url} cards={len(cards)} status={debug['status']} took={_elapsed:.1f}s")
+        # Preserve the raw card count for evals/diagnostics; the user-facing
+        # `cards_returned` is the deduped value so the status badge ("X cards")
+        # matches what the UI actually renders (mobile+desktop tables collapsed).
+        debug["cards_returned_raw"] = len(cards)
+        # Precompute the per-type tallies so the consumer /pages list can render
+        # the Components column without re-loading the full cards JSON per request.
+        debug["card_type_counts"] = _card_type_counts(cards)
+        # Precompute distinct affiliate networks for the same reason (network
+        # filter + facet on the consumer list run off this, not the cards blob).
+        debug["networks"] = _card_networks(cards)
+        # Precompute distinct numeric product PIDs so the per-sub-vertical PID
+        # report overview can count pages + products without the cards blob.
+        debug["product_pids"] = _card_product_pids(cards)
+        # Record an S3 archive access error even on success: extraction worked via
+        # the ScrapingBee fallback, but the archive path was degraded — surface it
+        # so a credential outage isn't invisible just because cards came back.
+        if arch_dbg:
+            debug.update(arch_dbg)
 
-        _patch(
+        await _patch(
             debug,
             contexts_sent=debug.get("contexts_sent", 0),
-            cards_returned=len(cards),
+            cards_returned=_deduped_card_count(cards),
             cards=cards,
+            contexts=result.get("contexts") or [],
         )
-    except Exception as e:  # noqa: BLE001
-        _patch({
+        logger.info(f"[extract] DB updated | run_id={run_id} status={debug['status']}")
+    except asyncio.TimeoutError:
+        # asyncio.TimeoutError has an empty str() — surface a useful message
+        # instead of a blank `error` field. Most often this fires when the
+        # OpenAI call exceeded the asyncio.wait_for budget (200s in
+        # extract_beta); means the API was slow, not that our code crashed.
+        logger.warning(f"[extract] Timeout | run_id={run_id} url={url}")
+        await _patch({
             "status": "failed",
-            "error": str(e)[:500],
+            "error": "OpenAI call timed out (>200s). API was slow or queued — try re-cataloguing.",
+            "timeout": True,
             "finished_at": datetime.utcnow().isoformat(),
         })
+    except Exception as e:  # noqa: BLE001
+        # Fall through with a useful message even when str(e) is empty
+        # (some exception classes have unhelpful default __str__).
+        msg = (str(e) or repr(e) or f"{type(e).__name__}: <no message>").strip()
+        logger.exception(f"[extract] Unexpected error | run_id={run_id} url={url} error={msg[:200]}")
+        try:
+            await _patch({
+                "status": "failed",
+                "error": msg[:500],
+                "finished_at": datetime.utcnow().isoformat(),
+            })
+        except Exception as patch_err:  # noqa: BLE001
+            logger.error(f"[extract] _patch also failed | run_id={run_id} patch_error={patch_err!r}")
 
 
 @router.post("/runs/extract")
@@ -423,16 +2111,32 @@ async def extract_run(req: ExtractRequest, background_tasks: BackgroundTasks) ->
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
 
+    # Auto-lookup path identifiers when caller didn't pass them.
+    page_type = req.page_type
+    vertical = req.vertical
+    if page_type is None or vertical is None:
+        auto_pt, auto_v = _lookup_path_for_url(url)
+        page_type = page_type or auto_pt
+        vertical = vertical or auto_v
+
+    engine = "deterministic" if (req.engine or "llm").lower() == "deterministic" else "llm"
+
     with get_session() as session:
         run = ContentBetaRun(
             url=url,
-            model_name=req.model or settings.openai_model,
+            engine=engine,
+            model_name=("deterministic-v1" if engine == "deterministic"
+                        else (req.model or settings.openai_model)),
             contexts_sent=0,
             cards_returned=0,
             cards=[],
             debug={
                 "status": "pending",
+                "engine": engine,
                 "queued_at": datetime.utcnow().isoformat(),
+                "requested_page_type": page_type,
+                "requested_vertical": vertical,
+                "force_live": req.force_live,
             },
         )
         session.add(run)
@@ -441,11 +2145,18 @@ async def extract_run(req: ExtractRequest, background_tasks: BackgroundTasks) ->
         run_id = run.id
         run_dict = _run_to_dict(run)
 
-    background_tasks.add_task(_run_extraction_background, run_id, url, req.model)
+    background_tasks.add_task(
+        _run_extraction_background, run_id, url, req.model, page_type, vertical, req.force_live, engine,
+    )
     return run_dict
 
 
-async def _run_validation_background(run_id: int) -> None:
+async def _run_validation_background(
+    run_id: int,
+    model: str | None = None,
+    page_type: str | None = None,
+    vertical: str | None = None,
+) -> None:
     """Run vision-LLM validation for an existing run. Updates the row in place."""
     from app.ai.validate_beta import validate_run  # noqa: PLC0415
 
@@ -454,15 +2165,28 @@ async def _run_validation_background(run_id: int) -> None:
         if r is None:
             return
         url = r.url
-        cards = list(r.cards or [])
+        # Drop mobile-table variants — they duplicate desktop rows and only
+        # exist in the mobile DOM, not the desktop screenshot.
+        cards = _cards_for_validation(list(r.cards or []))
         # Mark as running so the frontend can show a spinner
         r.validation = {"status": "running", "started_at": datetime.utcnow().isoformat()}
         s.commit()
 
+    logger.info(f"[validate] Starting | run_id={run_id} url={url} cards={len(cards)}")
+    _t0 = time.perf_counter()
     try:
-        result = await validate_run(url, cards)
+        result = await validate_run(
+            url, cards,
+            model=model,
+            page_type=page_type,
+            vertical=vertical,
+        )
         result["status"] = "complete"
+        _elapsed = time.perf_counter() - _t0
+        logger.info(f"[validate] Done | run_id={run_id} verdict={result.get('verdict')} took={_elapsed:.1f}s")
     except Exception as e:  # noqa: BLE001
+        _elapsed = time.perf_counter() - _t0
+        logger.exception(f"[validate] Failed | run_id={run_id} took={_elapsed:.1f}s error={e!r}")
         result = {"status": "failed", "error": str(e)[:500]}
 
     with get_session() as s:
@@ -471,11 +2195,107 @@ async def _run_validation_background(run_id: int) -> None:
             return
         r.validation = result
         s.commit()
+    logger.info(f"[validate] DB updated | run_id={run_id} status={result.get('status')}")
+
+
+async def _run_dual_validation_background(
+    run_id: int,
+    model: str | None = None,
+    page_type: str | None = None,
+    vertical: str | None = None,
+    force_live: bool = False,
+) -> None:
+    """Run BOTH the screenshot and HTML checkers and store the merged digest.
+
+    Result is written to `run.validation` with mode="dual": the merged issue
+    list (with per-issue agreement + confidence) plus each checker's raw report
+    under `sources`. The combined verdict remains at the top level so the
+    existing single-validate UI degrades gracefully.
+    """
+    from app.ai.dual_validate import dual_validate  # noqa: PLC0415
+
+    with get_session() as s:
+        r = s.get(ContentBetaRun, run_id)
+        if r is None:
+            return
+        url = r.url
+        cards = _cards_for_validation(list(r.cards or []))
+        r.validation = {"status": "running", "mode": "dual", "started_at": datetime.utcnow().isoformat()}
+        s.commit()
+
+    logger.info(f"[validate-dual] Starting | run_id={run_id} url={url} cards={len(cards)}")
+    _t0 = time.perf_counter()
+    try:
+        result = await dual_validate(
+            url, cards, model=model, page_type=page_type, vertical=vertical,
+            force_live=force_live,
+        )
+        result["status"] = "complete"
+        _elapsed = time.perf_counter() - _t0
+        logger.info(
+            f"[validate-dual] Done | run_id={run_id} verdict={result.get('verdict')} "
+            f"agreed={result.get('counts', {}).get('agreed')} took={_elapsed:.1f}s"
+        )
+    except Exception as e:  # noqa: BLE001
+        _elapsed = time.perf_counter() - _t0
+        logger.exception(f"[validate-dual] Failed | run_id={run_id} took={_elapsed:.1f}s error={e!r}")
+        result = {"status": "failed", "mode": "dual", "error": str(e)[:500]}
+
+    with get_session() as s:
+        r = s.get(ContentBetaRun, run_id)
+        if r is None:
+            return
+        r.validation = result
+        s.commit()
+    logger.info(f"[validate-dual] DB updated | run_id={run_id} status={result.get('status')}")
+
+
+@router.post("/runs/{run_id}/validate-dual")
+def validate_run_dual_endpoint(
+    run_id: int,
+    background_tasks: BackgroundTasks,
+    req: ValidateRequest | None = None,
+) -> dict[str, Any]:
+    """Queue a dual-checker validation (screenshot + HTML) for this run.
+
+    Optional body: { "model": "<override>", "page_type": ..., "vertical": ... }.
+    """
+    with get_session() as session:
+        run = session.get(ContentBetaRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        if not run.cards:
+            raise HTTPException(status_code=400, detail="Run has no cards to validate")
+        run.validation = {"status": "queued", "mode": "dual", "queued_at": datetime.utcnow().isoformat()}
+        session.commit()
+        session.refresh(run)
+        run_dict = _run_to_dict(run)
+
+    model = (req.model if req else None)
+    page_type = (req.page_type if req else None)
+    vertical = (req.vertical if req else None)
+    force_live = (req.force_live if req else False)
+    if page_type is None or vertical is None:
+        auto_pt, auto_v = _lookup_path_for_url(run_dict.get("url", ""))
+        page_type = page_type or auto_pt
+        vertical = vertical or auto_v
+    background_tasks.add_task(
+        _run_dual_validation_background, run_id, model, page_type, vertical, force_live,
+    )
+    return run_dict
 
 
 @router.post("/runs/{run_id}/validate")
-def validate_run_endpoint(run_id: int, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    """Queue a vision-LLM validation pass against the latest cards for this run."""
+def validate_run_endpoint(
+    run_id: int,
+    background_tasks: BackgroundTasks,
+    req: ValidateRequest | None = None,
+) -> dict[str, Any]:
+    """Queue a vision-LLM validation pass against the latest cards for this run.
+
+    Optional request body: { "model": "<model-name>" } to override the
+    default vision model.
+    """
     with get_session() as session:
         run = session.get(ContentBetaRun, run_id)
         if run is None:
@@ -487,7 +2307,16 @@ def validate_run_endpoint(run_id: int, background_tasks: BackgroundTasks) -> dic
         session.refresh(run)
         run_dict = _run_to_dict(run)
 
-    background_tasks.add_task(_run_validation_background, run_id)
+    model = (req.model if req else None)
+    page_type = (req.page_type if req else None)
+    vertical = (req.vertical if req else None)
+    if page_type is None or vertical is None:
+        auto_pt, auto_v = _lookup_path_for_url(run_dict.get("url", ""))
+        page_type = page_type or auto_pt
+        vertical = vertical or auto_v
+    background_tasks.add_task(
+        _run_validation_background, run_id, model, page_type, vertical,
+    )
     return run_dict
 
 
@@ -753,7 +2582,7 @@ def evals_summary() -> dict[str, Any]:
 
 
 # ─── Pages view ───────────────────────────────────────────────────────────────
-# /content-beta-api/pages — content_pages joined with the latest beta run per URL.
+# /content-api/pages — content_pages joined with the latest beta run per URL.
 
 def _apply_region_filter_pages(query, region: str):
     region_norm = (region or "us").strip().lower()
@@ -768,16 +2597,455 @@ def _apply_region_filter_pages(query, region: str):
     )
 
 
-def _latest_beta_run_by_url_subq():
-    return (
+def _latest_beta_run_by_url_subq(engine: str | None = None):
+    q = (
         select(
             ContentBetaRun.url.label("url"),
             func.max(ContentBetaRun.id).label("max_id"),
         )
         .where(ContentBetaRun.cards_returned > 0)
-        .group_by(ContentBetaRun.url)
-        .subquery()
     )
+    if engine:
+        q = q.where(ContentBetaRun.engine == engine)
+    return q.group_by(ContentBetaRun.url).subquery()
+
+
+# In-process TTL cache for the progress snapshot. The snapshot is GLOBAL per
+# engine, so every open progress tab computing it independently is pure waste —
+# and the underlying query is a full scan over JSON-extracted columns (no index)
+# that is slow over the VPN. Each SSE stream ticks every 2s; without this cache,
+# N tabs = N expensive foreground queries every 2s, which exhausts the
+# foreground connection pool. With it, all streams/polls within the TTL share a
+# single query result, so the DB sees ~1 progress query per engine per 2s total.
+_PROGRESS_TTL = 2.0
+_progress_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_progress_cache_lock = threading.Lock()
+
+
+def _compute_active_progress(engine: str) -> dict[str, Any]:
+    """Cached wrapper around :func:`_compute_active_progress_uncached`.
+
+    Returns a cached snapshot if one was computed within the last ``_PROGRESS_TTL``
+    seconds; otherwise computes a fresh one (under a lock, so concurrent callers
+    collapse to a single DB query rather than dogpiling)."""
+    now = time.monotonic()
+    cached = _progress_cache.get(engine)
+    if cached is not None and (now - cached[0]) < _PROGRESS_TTL:
+        return cached[1]
+    with _progress_cache_lock:
+        # Re-check inside the lock: a concurrent caller may have just refreshed it
+        # while we waited, in which case we reuse theirs instead of querying again.
+        cached = _progress_cache.get(engine)
+        if cached is not None and (time.monotonic() - cached[0]) < _PROGRESS_TTL:
+            return cached[1]
+        result = _compute_active_progress_uncached(engine)
+        _progress_cache[engine] = (time.monotonic(), result)
+        return result
+
+
+def _compute_active_progress_uncached(engine: str) -> dict[str, Any]:
+    """Snapshot of the in-flight cataloguing batch for an engine.
+
+    A "batch" is defined dynamically as every run queued at or after the earliest
+    still-active (pending/running) run — so as soon as the queue drains, ``active``
+    flips to False and the banner hides. Counts are read straight from MySQL via
+    the debug JSON status.
+
+    Returns ``{active, total, done, complete, no_data, running, pending, failed}``.
+    """
+    status_col = func.json_unquote(func.json_extract(ContentBetaRun.debug, "$.status"))
+    queued_col = func.json_unquote(func.json_extract(ContentBetaRun.debug, "$.queued_at"))
+
+    with get_session() as session:
+        active_start = session.execute(
+            select(func.min(queued_col))
+            .where(ContentBetaRun.engine == engine)
+            .where(status_col.in_(["pending", "running"]))
+        ).scalar()
+        if not active_start:
+            return {"active": False}
+
+        rows = session.execute(
+            select(status_col.label("st"), func.count().label("n"))
+            .where(ContentBetaRun.engine == engine)
+            .where(queued_col >= active_start)
+            .group_by(status_col)
+        ).all()
+
+    counts: dict[str, int] = {}
+    for st, n in rows:
+        counts[(st or "unknown")] = int(n)
+
+    pending = counts.get("pending", 0)
+    running = counts.get("running", 0)
+    total = sum(counts.values())
+    done = total - pending - running
+    return {
+        "active": True,
+        "total": total,
+        "done": done,
+        "complete": counts.get("complete", 0),
+        "no_data": counts.get("no_data", 0),
+        "running": running,
+        "pending": pending,
+        # Everything that finished without producing usable cards, grouped as
+        # "failed" for the banner (failed/unreachable/redirected).
+        "failed": counts.get("failed", 0) + counts.get("unreachable", 0) + counts.get("redirected", 0),
+    }
+
+
+# NOTE: must NOT live under /runs/* — the dynamic /runs/{run_id} (int) route is
+# registered earlier and would shadow it, parsing "active-progress" as an int and
+# returning 422.
+@router.get("/active-progress")
+def active_progress(engine: str = Query("deterministic")) -> dict[str, Any]:
+    """One-shot JSON progress snapshot (fallback for clients without SSE)."""
+    return _compute_active_progress(engine)
+
+
+@router.get("/active-progress/stream")
+async def active_progress_stream(engine: str = Query("deterministic")) -> StreamingResponse:
+    """Server-Sent Events stream of the in-flight batch progress.
+
+    Pushes a snapshot immediately, then on every change (and at least every 15s as
+    a keep-alive heartbeat) for as long as the connection is open. The browser's
+    EventSource reconnects automatically if the stream drops. Replaces client
+    polling for the workspace progress banner.
+    """
+    async def _gen():
+        last_payload: str | None = None
+        idle_ticks = 0
+        try:
+            while True:
+                data = await asyncio.to_thread(_compute_active_progress, engine)
+                payload = json.dumps(data)
+                # Emit on change, or every ~15s (idle_ticks * 2s) as a heartbeat so
+                # proxies don't time the connection out.
+                if payload != last_payload or idle_ticks >= 7:
+                    yield f"data: {payload}\n\n"
+                    last_payload = payload
+                    idle_ticks = 0
+                else:
+                    idle_ticks += 1
+                await asyncio.sleep(2)
+        except asyncio.CancelledError:  # client disconnected
+            return
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+class RecheckApprovedRequest(BaseModel):
+    engine: str = "deterministic"
+    # Safety cap so a huge approved set can't run forever in one request.
+    limit: int = 300
+
+
+@router.post("/recheck-approved")
+async def recheck_approved(body: RecheckApprovedRequest) -> dict[str, Any]:
+    """Re-run every approved page through the deterministic engine and report any
+    card that changed vs the approved snapshot.
+
+    This is the spot-check safety net for heuristic edits: after changing the
+    deterministic extractor, run this to confirm a fix for one layout/section
+    didn't silently move cards on pages you'd already signed off elsewhere. It
+    reuses the approved runs you create with the Approve button as the known-good
+    baseline — no separate golden-management system.
+
+    For each approved URL: re-fetch (S3 archive first, so it's cheap and stable),
+    re-extract, and diff with regression.scoring.score_cards. Returns only the
+    pages that changed, plus counts.
+    """
+    from app.ai.extract_deterministic import extract_deterministic  # noqa: PLC0415
+    from app.ai.regression.scoring import score_cards  # noqa: PLC0415
+    from app.crawler.scrape import fetch_html  # noqa: PLC0415
+
+    engine = "deterministic" if (body.engine or "").lower() == "deterministic" else "deterministic"
+    limit = max(1, min(int(body.limit or 300), 1000))
+
+    # Latest approved run per URL (highest id wins), newest first.
+    with get_session() as session:
+        rows = session.execute(
+            select(ContentBetaRun.id, ContentBetaRun.url, ContentBetaRun.cards)
+            .where(ContentBetaRun.engine == engine)
+            .where(ContentBetaRun.human_review_status == "pass")
+            .order_by(ContentBetaRun.id.desc())
+        ).all()
+
+    approved: list[tuple[int, str, list]] = []
+    seen: set[str] = set()
+    for rid, url, cards in rows:
+        if url in seen:
+            continue
+        seen.add(url)
+        approved.append((rid, url, list(cards or [])))
+        if len(approved) >= limit:
+            break
+
+    if not approved:
+        return {"engine": engine, "checked": 0, "changed": 0, "unchanged": 0,
+                "errors": 0, "results": []}
+
+    sem = asyncio.Semaphore(10)
+
+    async def _check_one(rid: int, url: str, baseline: list) -> dict[str, Any]:
+        async with sem:
+            page_type, vertical = _lookup_path_for_url(url)
+            try:
+                status_code, html, _resolved = await fetch_html(
+                    url, render_js=True, force_live=False,
+                )
+                if not html:
+                    return {"run_id": rid, "url": url, "vertical": vertical,
+                            "page_type": page_type, "error": f"no html (status={status_code})"}
+                fresh = await extract_deterministic(
+                    url, html, page_type=page_type, vertical=vertical,
+                )
+                actual = fresh.get("cards", []) or []
+            except Exception as e:  # noqa: BLE001
+                return {"run_id": rid, "url": url, "vertical": vertical,
+                        "page_type": page_type, "error": str(e)[:200]}
+
+            diff = score_cards(baseline, actual)
+            changed = (
+                diff["score"] < 1.0
+                or diff["missing"] or diff["extra"] or diff["field_issues"]
+            )
+            return {
+                "run_id": rid, "url": url, "vertical": vertical, "page_type": page_type,
+                "changed": bool(changed),
+                "score": diff["score"],
+                "n_baseline": diff["n_expected"],
+                "n_fresh": diff["n_actual"],
+                "missing": diff["missing"],
+                "extra": diff["extra"],
+                "field_issues": diff["field_issues"],
+            }
+
+    results = await asyncio.gather(
+        *(_check_one(rid, url, base) for rid, url, base in approved)
+    )
+
+    errors = [r for r in results if r.get("error")]
+    changed = [r for r in results if r.get("changed")]
+    return {
+        "engine": engine,
+        "checked": len(results),
+        "changed": len(changed),
+        "unchanged": len(results) - len(changed) - len(errors),
+        "errors": len(errors),
+        # Only surface the pages that moved (plus any that errored) — the whole
+        # point is to see what changed, not scroll past the unchanged ones.
+        "results": changed + errors,
+    }
+
+
+def _card_instance_summary(c: dict[str, Any]) -> dict[str, Any]:
+    """Compact per-card view for the component drill-down — enough to eyeball
+    whether an instance was extracted correctly without opening the full run."""
+    return {
+        "position": c.get("position"),
+        "item_id": (c.get("item_id") or "").strip(),
+        "product_name": (c.get("product_name") or "").strip(),
+        "brand_name": (c.get("brand_name") or "").strip(),
+        "card_type": (c.get("card_type") or "").strip(),
+        "widget_signal": (c.get("widget_signal") or "").strip(),
+        "cta_text": (c.get("cta_text") or "").strip(),
+    }
+
+
+def _json_str_array(raw: Any) -> list[str]:
+    """Parse a JSON_EXTRACT('$[*].key') result into a list of strings.
+
+    MySQL returns the extracted values as a JSON-text array (autowrapped, even for
+    a single match). Depending on the driver it may already be a Python list. A
+    bare scalar means a single matched value — keep it. Non-strings collapse to ""
+    so the array stays positionally aligned with its sibling array."""
+    if raw is None:
+        return []
+    val = raw
+    if isinstance(raw, str):
+        try:
+            val = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(val, list):
+        val = [val]
+    return [v if isinstance(v, str) else "" for v in val]
+
+
+def _component_signal_scan(session, latest_sq) -> list[tuple[int, str, list[str], list[str]]]:
+    """Return ``(run_id, url, card_types[], widget_signals[])`` for the latest
+    catalogued run per URL.
+
+    On MySQL we DO NOT load the full ``cards`` blob (tens of MB per row — loading
+    it for every row is what made this endpoint take forever over the VPN).
+    Instead we ask MySQL to extract just the two scalar arrays we need
+    (``$[*].card_type`` and ``$[*].widget_signal``), a few KB per row. Both keys
+    are present on every card, so the arrays align element-for-element. On sqlite
+    (dev, small data) ``$[*]`` wildcards aren't supported, so we fall back to
+    projecting the arrays from the full cards in Python."""
+    if session.bind.dialect.name == "mysql":
+        rows = session.execute(
+            select(
+                ContentBetaRun.id,
+                ContentBetaRun.url,
+                func.json_extract(ContentBetaRun.cards, "$[*].card_type").label("cts"),
+                func.json_extract(ContentBetaRun.cards, "$[*].widget_signal").label("sigs"),
+            ).join(latest_sq, latest_sq.c.max_id == ContentBetaRun.id)
+        ).all()
+        return [(rid, url, _json_str_array(cts), _json_str_array(sigs)) for rid, url, cts, sigs in rows]
+    rows = session.execute(
+        select(ContentBetaRun.id, ContentBetaRun.url, ContentBetaRun.cards)
+        .join(latest_sq, latest_sq.c.max_id == ContentBetaRun.id)
+    ).all()
+    out: list[tuple[int, str, list[str], list[str]]] = []
+    for rid, url, cards in rows:
+        cts = [(c.get("card_type") or "") for c in (cards or [])]
+        sigs = [(c.get("widget_signal") or "") for c in (cards or [])]
+        out.append((rid, url, cts, sigs))
+    return out
+
+
+@router.get("/component-signals")
+def component_signals(
+    engine: str = Query("deterministic"),
+    signal: str = Query("", description="Drill: list pages whose cards carry this signal."),
+    card_type: str = Query("", description="Scope overview/drill to one card_type family."),
+    match: str = Query("contains", description="Signal match mode: 'contains' (substring) or 'exact'."),
+    no_signal: bool = Query(False, description="Drill: list pages with cards that have NO widget_signal."),
+    include_cards: bool = Query(False, description="Drill: include matched per-card instance detail."),
+) -> dict[str, Any]:
+    """Find which pages a given component layout appears on, using the per-card
+    ``widget_signal`` fingerprint.
+
+    The fingerprint is the specific DOM token that decided a card's ``card_type``
+    (e.g. "table:mkpl-market-table"). ``card_type`` alone is a coarse bucket — two
+    very different tables both come back as "table_widget" — so the signal is the
+    sub-name that distinguishes layout *variants*.
+
+    Two modes:
+      * overview (no ``signal`` and not ``no_signal``) → every distinct
+        (card_type, signal) pair across the latest catalogued run per URL, with
+        card + page counts. The empty-signal bucket per family is INCLUDED (so
+        components that never got a sub-name surface for review). Pass
+        ``card_type`` to scope to one family.
+      * drill (``signal`` given, or ``no_signal=true``) → the list of pages whose
+        latest run has a matching card. ``match=exact`` pins to one signal;
+        ``no_signal=true`` finds cards with no sub-name; ``card_type`` scopes the
+        family. ``include_cards=true`` returns per-instance card detail.
+    """
+    needle = (signal or "").strip()
+    ct_filter = (card_type or "").strip()
+    needle_lc = needle.lower()
+    latest_sq = _latest_beta_run_by_url_subq(engine)
+
+    def _match_pair(ct: str, sig: str) -> bool:
+        if ct_filter and ct != ct_filter:
+            return False
+        if no_signal:
+            return sig == ""
+        if match == "exact":
+            return sig == needle
+        return needle_lc in sig.lower()
+
+    with get_session() as session:
+        scan = _component_signal_scan(session, latest_sq)
+
+        drill = no_signal or bool(needle)
+
+        if not drill:
+            # Overview: aggregate by (card_type, signal), INCLUDING empty-signal
+            # cards so each family surfaces a "(no sub-name)" bucket for review.
+            agg: dict[tuple[str, str], dict[str, Any]] = {}
+            for _rid, _url, cts, sigs in scan:
+                seen_on_page: set[tuple[str, str]] = set()
+                for ct, sig in zip(cts, sigs):
+                    ct = ct.strip()
+                    if ct_filter and ct != ct_filter:
+                        continue
+                    sig = sig.strip()
+                    key = (ct, sig)
+                    bucket = agg.get(key)
+                    if bucket is None:
+                        bucket = {"signal": sig, "card_type": ct, "has_signal": bool(sig), "cards": 0, "pages": 0}
+                        agg[key] = bucket
+                    bucket["cards"] += 1
+                    seen_on_page.add(key)
+                for key in seen_on_page:
+                    agg[key]["pages"] += 1
+            # Group within a family: real sub-names first (by reach), no-sub-name last.
+            signals = sorted(
+                agg.values(),
+                key=lambda d: (d["card_type"], not d["has_signal"], -d["pages"], -d["cards"], d["signal"]),
+            )
+            return {"engine": engine, "total_pages": len(scan), "signals": signals}
+
+        # Drill-down. First pass uses the lightweight arrays to find matching pages
+        # and their per-page summary — no full cards loaded yet.
+        matched_rows: list[tuple[int, str, int, set[str], set[str]]] = []
+        for rid, url, cts, sigs in scan:
+            n = 0
+            sigset: set[str] = set()
+            ctset: set[str] = set()
+            for ct, sig in zip(cts, sigs):
+                ct = ct.strip()
+                sig = sig.strip()
+                if _match_pair(ct, sig):
+                    n += 1
+                    sigset.add(sig)
+                    ctset.add(ct)
+            if n:
+                matched_rows.append((rid, url, n, sigset, ctset))
+        matched_rows.sort(key=lambda t: -t[2])
+
+        # Per-card instance detail is only needed for the rows we actually show, so
+        # load the full cards blob for just those (capped) — never the whole table.
+        cards_by_rid: dict[int, list[dict[str, Any]]] = {}
+        if include_cards and matched_rows:
+            top_ids = [rid for rid, *_ in matched_rows[:50]]
+            detail = session.execute(
+                select(ContentBetaRun.id, ContentBetaRun.cards)
+                .where(ContentBetaRun.id.in_(top_ids))
+            ).all()
+            for rid, cards in detail:
+                cards_by_rid[rid] = [
+                    _card_instance_summary(c)
+                    for c in (cards or [])
+                    if _match_pair((c.get("card_type") or "").strip(), (c.get("widget_signal") or "").strip())
+                ][:50]
+
+    pages: list[dict[str, Any]] = []
+    for rid, url, n, sigset, ctset in matched_rows:
+        page_type, vertical = _lookup_path_for_url(url)
+        row: dict[str, Any] = {
+            "run_id": rid,
+            "url": url,
+            "vertical": vertical,
+            "page_type": page_type,
+            "n_matched": n,
+            "signals": sorted(sigset),
+            "card_types": sorted(ctset),
+        }
+        if include_cards:
+            row["cards"] = cards_by_rid.get(rid, [])
+        pages.append(row)
+    return {
+        "engine": engine,
+        "signal": signal,
+        "card_type": ct_filter,
+        "no_signal": no_signal,
+        "match": match,
+        "page_count": len(pages),
+        "pages": pages,
+    }
 
 
 _KNOWN_COMPONENTS = {
@@ -798,17 +3066,41 @@ def list_beta_pages(
     component_filters: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
     product_id: Optional[str] = Query(None),
+    network: Optional[str] = Query(None),
+    affiliate_search: Optional[str] = Query(None),
+    sort: str = Query("recent"),
     limit: int = Query(50, le=200),
     offset: int = Query(0),
 ):
-    """List catalogued pages with their latest beta extraction summary."""
+    """List catalogued pages with their latest deterministic extraction summary.
+
+    Consumer-facing surface: deterministic is the primary cataloguing engine, so
+    we deliberately scope to the latest deterministic run per URL (LLM/beta runs
+    are admin-only and never surface here).
+    """
     requested_tokens = (
         {t.strip().lower() for t in component_filters.split(",") if t.strip()}
         if component_filters is not None else None
     )
 
+    brand_q = (brand_name or "").strip().lower() or None
+    product_q = (product_id or "").strip() or None
+    network_q = (network or "").strip() or None
+    affiliate_q = (affiliate_search or "").strip().lower() or None
+    # The brand/product/affiliate filters need to scan individual cards, so only
+    # then do we pay to load the (large) cards JSON. The default + component +
+    # network paths use the precomputed debug summary (card_type_counts +
+    # networks) and the cards_returned column, so the ~40MB cards blob never
+    # crosses the VPN for the common case. Network filter alone stays on the fast
+    # path via debug.networks.
+    needs_cards = bool(brand_q or product_q or affiliate_q)
+
     with get_session() as session:
-        latest_sq = _latest_beta_run_by_url_subq()
+        latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        cards_col = (
+            ContentBetaRun.cards.label("cards") if needs_cards
+            else ContentBetaRun.debug.label("debug")
+        )
         base = (
             select(
                 ContentPage.id,
@@ -821,9 +3113,14 @@ def list_beta_pages(
                 ContentPage.page_type,
                 ContentPage.airtable_id,
                 ContentPage.last_seen,
+                ContentPage.status_code,
+                ContentPage.sessions,
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
-                ContentBetaRun.cards.label("cards"),
+                cards_col,
+                # We always need the debug summary for networks; load it
+                # explicitly when the cards blob occupies the cards_col slot.
+                (ContentBetaRun.debug.label("debug2") if needs_cards else ContentBetaRun.id.label("debug2_unused")),
                 ContentBetaRun.cards_returned.label("cards_returned"),
             )
             .select_from(ContentPage)
@@ -845,9 +3142,6 @@ def list_beta_pages(
 
         rows = session.execute(base).all()
 
-    brand_q = (brand_name or "").strip().lower() or None
-    product_q = (product_id or "").strip() or None
-
     def _matches_components(card_types: set[str]) -> bool:
         if requested_tokens is None:
             return True
@@ -858,23 +3152,33 @@ def list_beta_pages(
 
     items: list[dict] = []
     for r in rows:
-        cards = r.cards or []
-        # Normalise card_type for filter & counts
-        card_types: set[str] = set()
-        type_counts: dict[str, int] = {}
-        for c in cards:
-            ct = (c.get("card_type") or "").strip()
-            if ct.startswith("table_widget"):
-                ct = "table_widget"
-            if ct:
-                card_types.add(ct)
-                type_counts[ct] = type_counts.get(ct, 0) + 1
+        if needs_cards:
+            cards = r.cards or []
+            type_counts = _card_type_counts(cards)
+            dbg = r.debug2 if isinstance(r.debug2, dict) else {}
+            networks = _card_networks(cards)
+        else:
+            # Fast path: counts + networks come from the run's precomputed debug
+            # summary. Older rows lacking it show no chips until re-catalogued or
+            # backfilled (cards_returned still reflects total).
+            cards = []
+            dbg = r.debug if isinstance(r.debug, dict) else {}
+            type_counts = dbg.get("card_type_counts") or {}
+            networks = dbg.get("networks") or []
+        card_types = set(type_counts.keys())
 
         if not _matches_components(card_types):
+            continue
+        if network_q and network_q not in networks:
             continue
         if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in cards):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in cards):
+            continue
+        if affiliate_q and not any(
+            affiliate_q in url.lower()
+            for c in cards for url in _card_link_urls(c)
+        ):
             continue
 
         items.append({
@@ -887,11 +3191,27 @@ def list_beta_pages(
             "page_type": r.page_type,
             "airtable_id": r.airtable_id,
             "last_seen": r.last_seen.isoformat() if r.last_seen else None,
+            "status_code": r.status_code,
+            "sessions": r.sessions,
             "run_id": r.run_id,
             "run_at": r.run_at.isoformat() if r.run_at else None,
             "cards_returned": r.cards_returned or 0,
             "card_type_counts": type_counts,
+            "networks": networks,
         })
+
+    # Server-side sort so ordering is consistent across the whole result set, not
+    # just the rows on the current page (filtering + pagination both happen in
+    # Python above, so we sort here too).
+    sort_key = (sort or "recent").strip().lower()
+    if sort_key == "cards_desc":
+        items.sort(key=lambda it: it["cards_returned"], reverse=True)
+    elif sort_key == "cards_asc":
+        items.sort(key=lambda it: it["cards_returned"])
+    elif sort_key == "url":
+        items.sort(key=lambda it: (it["url"] or "").lower())
+    else:  # "recent" (default): most-recently catalogued first, NULLs last
+        items.sort(key=lambda it: (it["run_at"] or ""), reverse=True)
 
     total = len(items)
     page = items[offset:offset + limit]
@@ -910,16 +3230,273 @@ def list_beta_pages_facets():
         ptypes = session.execute(
             select(ContentPage.page_type).where(ContentPage.page_type.isnot(None)).distinct()
         ).scalars().all()
+
+        # (vertical -> sorted primary_categories) so the UI can cascade the
+        # Category dropdown off the selected Vertical. Built from distinct
+        # (vertical, primary_category) pairs.
+        vc_pairs = session.execute(
+            select(ContentPage.vertical, ContentPage.primary_category)
+            .where(ContentPage.vertical.isnot(None))
+            .where(ContentPage.primary_category.isnot(None))
+            .distinct()
+        ).all()
+        vertical_categories: dict[str, set[str]] = {}
+        for vert, cat in vc_pairs:
+            if vert and cat:
+                vertical_categories.setdefault(vert, set()).add(cat)
+
+        # Networks come from the precomputed debug.networks summary on the latest
+        # deterministic run per URL — small JSON, no cards blob over the VPN.
+        latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        debug_rows = session.execute(
+            select(ContentBetaRun.debug)
+            .select_from(ContentPage)
+            .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
+            .where(ContentBetaRun.id.isnot(None))
+        ).scalars().all()
+        networks: set[str] = set()
+        for dbg in debug_rows:
+            if isinstance(dbg, dict):
+                for net in dbg.get("networks") or []:
+                    if net:
+                        networks.add(net)
+
         return {
             "verticals": sorted({v for v in verts if v}),
             "primary_categories": sorted({c for c in cats if c}),
+            "vertical_categories": {v: sorted(cs) for v, cs in sorted(vertical_categories.items())},
             "page_types": sorted({p for p in ptypes if p}),
+            "networks": sorted(networks),
         }
+
+
+@router.get("/pages/export.csv")
+def export_beta_pages(
+    search: Optional[str] = Query(None),
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    page_type: Optional[str] = Query(None),
+    region: str = Query("us"),
+    component_filters: Optional[str] = Query(None),
+    brand_name: Optional[str] = Query(None),
+    product_id: Optional[str] = Query(None),
+    network: Optional[str] = Query(None),
+    affiliate_search: Optional[str] = Query(None),
+):
+    """Export filtered pages + all cards as CSV (one row per card).
+
+    Deterministic-only, matching the consumer /pages list.
+    """
+    requested_tokens = (
+        {t.strip().lower() for t in component_filters.split(",") if t.strip()}
+        if component_filters is not None else None
+    )
+
+    with get_session() as session:
+        latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        base = (
+            select(
+                ContentPage.page_id,
+                ContentPage.url,
+                ContentPage.vertical,
+                ContentPage.primary_category,
+                ContentPage.team,
+                ContentPage.channel,
+                ContentPage.page_type,
+                ContentPage.airtable_id,
+                ContentPage.last_seen,
+                ContentBetaRun.id.label("run_id"),
+                ContentBetaRun.run_at.label("run_at"),
+                ContentBetaRun.cards.label("cards"),
+            )
+            .select_from(ContentPage)
+            .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
+            .where(ContentBetaRun.id.isnot(None))
+        )
+        base = _apply_region_filter_pages(base, region)
+        if search:
+            s = (search or "").strip()
+            if s:
+                base = base.where(ContentPage.url.ilike(f"%{s}%"))
+        if vertical:
+            base = base.where(ContentPage.vertical == vertical)
+        if primary_category:
+            base = base.where(ContentPage.primary_category == primary_category)
+        if page_type:
+            base = base.where(ContentPage.page_type == page_type)
+
+        rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
+
+    brand_q = (brand_name or "").strip().lower() or None
+    product_q = (product_id or "").strip() or None
+    network_q = (network or "").strip() or None
+    affiliate_q = (affiliate_search or "").strip().lower() or None
+
+    def _matches_components(card_types: set[str]) -> bool:
+        if requested_tokens is None:
+            return True
+        for token, ct in _KNOWN_COMPONENTS.items():
+            if token not in requested_tokens and ct in card_types:
+                return False
+        return True
+
+    def _na(v):
+        if v is None:
+            return ""
+        if isinstance(v, bool) or isinstance(v, (int, float)):
+            return v
+        if isinstance(v, str) and v.strip() == "":
+            return ""
+        return v
+
+    def _link_url(obj: dict | None) -> str:
+        return (obj or {}).get("url") or ""
+
+    def _link_type(obj: dict | None) -> str:
+        return (obj or {}).get("link_type") or ""
+
+    def _link_nofollow(obj: dict | None) -> str:
+        val = (obj or {}).get("nofollow")
+        return "" if val is None else val
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        # Page-level columns
+        "Page URL",
+        "Vertical",
+        "Primary Category",
+        "Page Type",
+        "Team",
+        "Channel",
+        "Airtable ID",
+        "Last Seen",
+        "Run Date",
+        # Card-level columns
+        "Card Type",
+        "Position",
+        "Listing Section",
+        "Carousel Rail",
+        "Brand Name",
+        "Product Name",
+        "Product ID",
+        "Star Rating",
+        "Superlative",
+        "Is Monetised",
+        "Network",
+        "Has CTA",
+        "CTA Text",
+        "Image Link URL",
+        "Image Link Type",
+        "Image Link Nofollow",
+        "Name Link URL",
+        "Name Link Type",
+        "Name Link Nofollow",
+        "Primary Button URL",
+        "Primary Button Type",
+        "Primary Button Nofollow",
+        "All Button URLs",
+        "Has Promotion",
+        "Promotion Text",
+        "Is LTO",
+    ])
+
+    for r in rows:
+        cards = r.cards or []
+
+        # Apply component + brand + product filters (same as list endpoint)
+        card_types: set[str] = set()
+        for c in cards:
+            ct = (c.get("card_type") or "").strip()
+            if ct.startswith("table_widget"):
+                ct = "table_widget"
+            if ct:
+                card_types.add(ct)
+
+        if not _matches_components(card_types):
+            continue
+        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in cards):
+            continue
+        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in cards):
+            continue
+        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in cards):
+            continue
+        if affiliate_q and not any(
+            affiliate_q in url.lower()
+            for c in cards for url in _card_link_urls(c)
+        ):
+            continue
+
+        page_prefix = [
+            _na(r.url),
+            _na(r.vertical),
+            _na(r.primary_category),
+            _na(r.page_type),
+            _na(r.team),
+            _na(r.channel),
+            _na(r.airtable_id),
+            r.last_seen.isoformat() if r.last_seen else "",
+            r.run_at.isoformat() if r.run_at else "",
+        ]
+
+        if cards:
+            for card in cards:
+                image_link = card.get("image_link") or {}
+                name_link = card.get("name_link") or {}
+                button_links = card.get("button_links") or []
+                primary_btn = button_links[0] if button_links else {}
+                all_btn_urls = " | ".join(
+                    b.get("url") or "" for b in button_links if (b.get("url") or "")
+                )
+                writer.writerow(page_prefix + [
+                    _na(card.get("card_type")),
+                    _na(card.get("position")),
+                    _na(card.get("listing_section")),
+                    _na(card.get("carousel_rail_index")),
+                    _na(card.get("brand_name")),
+                    _na(card.get("product_name")),
+                    _na(card.get("item_id")),
+                    _na(card.get("star_rating")),
+                    _na(card.get("superlative")),
+                    _na(card.get("is_monetised")),
+                    _na(card.get("network")),
+                    _na(card.get("has_cta")),
+                    _na(card.get("cta_text")),
+                    _link_url(image_link),
+                    _link_type(image_link),
+                    _link_nofollow(image_link),
+                    _link_url(name_link),
+                    _link_type(name_link),
+                    _link_nofollow(name_link),
+                    _link_url(primary_btn),
+                    _link_type(primary_btn),
+                    _link_nofollow(primary_btn),
+                    all_btn_urls,
+                    _na(card.get("has_promotion")),
+                    _na(card.get("promotion_text")),
+                    _na(card.get("is_lto", False)),
+                ])
+        else:
+            writer.writerow(page_prefix + [""] * 27)
+
+    csv_text = output.getvalue()
+    csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
+    filename = f"content_beta_export_{date.today().isoformat()}.csv"
+    return StreamingResponse(
+        iter([csv_bytes]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 @router.get("/pages/{page_id}")
 def get_beta_page(page_id: str):
-    """Detail for a single page — page metadata + latest beta run."""
+    """Detail for a single page — page metadata + latest deterministic run.
+
+    Consumer-facing: deterministic-only, matching the /pages list.
+    """
     with get_session() as session:
         page = session.execute(
             select(ContentPage).where(ContentPage.page_id == page_id).limit(1)
@@ -930,6 +3507,7 @@ def get_beta_page(page_id: str):
             select(ContentBetaRun)
             .where(ContentBetaRun.url == page.url)
             .where(ContentBetaRun.cards_returned > 0)
+            .where(ContentBetaRun.engine == "deterministic")
             .order_by(ContentBetaRun.id.desc())
             .limit(1)
         ).scalars().first()
@@ -957,6 +3535,500 @@ def get_beta_page(page_id: str):
         }
 
 
+# ─── PID report (per sub-vertical product/PID crawl) ───────────────────────────
+#
+# Purpose: a per-sub-vertical crawl of every SEO page mapped to the products /
+# PIDs present on it, plus the component each PID renders in. Two consumers:
+#   * PCS product-creation (Ryan's team) — needs the distinct products/PIDs per
+#     post so they know what to create in PCS.
+#   * WordPress→MFE scoping (Dean's team) — needs the component type each PID
+#     renders in to scope native-widget replacement.
+# Granularity: one row per (post_id, PID, component_type). Mobile/desktop and
+# duplicate renders collapse (see _grouped_pid_rows). Deterministic engine only,
+# matching the rest of the consumer surface.
+
+
+def _pid_report_query(session, *, vertical, primary_category, page_type, search, region):
+    """Shared SELECT for the PID report (list + CSV). Loads the cards blob, so
+    callers should scope by sub-vertical to keep the payload bounded."""
+    latest_sq = _latest_beta_run_by_url_subq("deterministic")
+    base = (
+        select(
+            ContentPage.page_id,
+            ContentPage.url,
+            ContentPage.vertical,
+            ContentPage.primary_category,
+            ContentPage.team,
+            ContentPage.channel,
+            ContentPage.page_type,
+            ContentPage.airtable_id,
+            ContentPage.sessions,
+            ContentBetaRun.run_at.label("run_at"),
+            ContentBetaRun.cards.label("cards"),
+        )
+        .select_from(ContentPage)
+        .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
+        .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
+        .where(ContentBetaRun.id.isnot(None))
+    )
+    base = _apply_region_filter_pages(base, region)
+    if search:
+        s = (search or "").strip()
+        if s:
+            base = base.where(ContentPage.url.ilike(f"%{s}%"))
+    if vertical:
+        base = base.where(ContentPage.vertical == vertical)
+    if primary_category:
+        base = base.where(ContentPage.primary_category == primary_category)
+    if page_type:
+        base = base.where(ContentPage.page_type == page_type)
+    return base
+
+
+@router.get("/pid-report")
+def pid_report(
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    page_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    region: str = Query("us"),
+    include_non_pid: bool = Query(False, description="Include component rows with no PID."),
+    component: Optional[str] = Query(None, description="Filter to one component_type."),
+    network: Optional[str] = Query(None),
+    monetised_only: bool = Query(False),
+    limit: int = Query(100, le=1000),
+    offset: int = Query(0),
+):
+    """Per-sub-vertical crawl: one row per (post_id, PID, component_type).
+
+    Scope by ``vertical`` and/or ``primary_category`` (the sub-vertical). This
+    loads the cards JSON for every matched page, so an unscoped call is heavy —
+    require at least one of vertical / primary_category / search.
+    """
+    if not (vertical or primary_category or search):
+        raise HTTPException(
+            status_code=400,
+            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+        )
+
+    component_q = (component or "").strip() or None
+    network_q = (network or "").strip() or None
+
+    with get_session() as session:
+        base = _pid_report_query(
+            session,
+            vertical=vertical,
+            primary_category=primary_category,
+            page_type=page_type,
+            search=search,
+            region=region,
+        )
+        rows = session.execute(base).all()
+
+    report_rows: list[dict[str, Any]] = []
+    post_ids: set[str] = set()
+    pids: set[str] = set()
+    for r in rows:
+        grouped = _grouped_pid_rows(r.cards or [], include_non_pid=include_non_pid)
+        for g in grouped:
+            if component_q and g["component_type"] != component_q:
+                continue
+            if network_q and g["network"] != network_q:
+                continue
+            if monetised_only and not g["is_monetised"]:
+                continue
+            post_ids.add(r.page_id)
+            if g["pid"]:
+                pids.add(g["pid"])
+            report_rows.append({
+                "sub_vertical": r.primary_category,
+                "vertical": r.vertical,
+                "post_id": r.page_id,
+                "url": r.url,
+                "page_type": r.page_type,
+                "team": r.team,
+                "channel": r.channel,
+                "sessions": r.sessions,
+                "run_at": r.run_at.isoformat() if r.run_at else None,
+                **g,
+            })
+
+    # Group by post, then component, then position — the natural reading order
+    # for both PCS (products per post) and MFE scoping (components per post).
+    report_rows.sort(key=lambda x: (
+        (x["url"] or "").lower(),
+        x["component_type"],
+        x["position"] if x["position"] is not None else 1_000_000,
+        x["pid"],
+    ))
+
+    total = len(report_rows)
+    page = report_rows[offset:offset + limit]
+    return {
+        "items": page,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "summary": {
+            "posts": len(post_ids),
+            "distinct_pids": len(pids),
+            "rows": total,
+        },
+    }
+
+
+@router.get("/pid-report/export.csv")
+def pid_report_export(
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    page_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    region: str = Query("us"),
+    include_non_pid: bool = Query(False),
+    component: Optional[str] = Query(None),
+    network: Optional[str] = Query(None),
+    monetised_only: bool = Query(False),
+):
+    """CSV of the PID report — one row per (post_id, PID, component_type).
+
+    Same filters + scope rules as GET /pid-report. This is the primary
+    deliverable handed to Ryan's (PCS) and Dean's (MFE) teams.
+    """
+    if not (vertical or primary_category or search):
+        raise HTTPException(
+            status_code=400,
+            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+        )
+
+    component_q = (component or "").strip() or None
+    network_q = (network or "").strip() or None
+
+    with get_session() as session:
+        base = _pid_report_query(
+            session,
+            vertical=vertical,
+            primary_category=primary_category,
+            page_type=page_type,
+            search=search,
+            region=region,
+        )
+        rows = session.execute(base.order_by(ContentPage.url)).all()
+
+    def _na(v):
+        if v is None:
+            return ""
+        return v
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "Sub Vertical",          # primary_category
+        "Vertical",
+        "Post ID",               # page_id
+        "Page URL",
+        "Page Type",
+        "Team",
+        "Channel",
+        "Sessions",
+        "PID",                   # item_id
+        "Product Name",
+        "Brand Name",
+        "Component Type",        # card_type family
+        "Network",
+        "Listing Section",
+        "Position",
+        "Instances",
+        "Star Rating",
+        "Superlative",
+        "Is Monetised",
+        "Has CTA",
+        "CTA Text",
+        "Affiliate URL",
+        "Affiliate Link Type",
+        "Has Promotion",
+        "Promotion Text",
+        "Is LTO",
+        "Run Date",
+    ])
+
+    for r in rows:
+        grouped = _grouped_pid_rows(r.cards or [], include_non_pid=include_non_pid)
+        for g in grouped:
+            if component_q and g["component_type"] != component_q:
+                continue
+            if network_q and g["network"] != network_q:
+                continue
+            if monetised_only and not g["is_monetised"]:
+                continue
+            writer.writerow([
+                _na(r.primary_category),
+                _na(r.vertical),
+                _na(r.page_id),
+                _na(r.url),
+                _na(r.page_type),
+                _na(r.team),
+                _na(r.channel),
+                _na(r.sessions),
+                _na(g["pid"]),
+                _na(g["product_name"]),
+                _na(g["brand_name"]),
+                _na(g["component_type"]),
+                _na(g["network"]),
+                _na(g["listing_section"]),
+                _na(g["position"]),
+                _na(g["instances"]),
+                _na(g["star_rating"]),
+                _na(g["superlative"]),
+                _na(g["is_monetised"]),
+                _na(g["has_cta"]),
+                _na(g["cta_text"]),
+                _na(g["affiliate_url"]),
+                _na(g["affiliate_link_type"]),
+                _na(g["has_promotion"]),
+                _na(g["promotion_text"]),
+                _na(g["is_lto"]),
+                r.run_at.isoformat() if r.run_at else "",
+            ])
+
+    csv_text = output.getvalue()
+    csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
+    scope = (primary_category or vertical or search or "all").strip().replace("/", "_").strip("_")
+    filename = f"pid_report_{scope}_{date.today().isoformat()}.csv"
+    return StreamingResponse(
+        iter([csv_bytes]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.get("/pid-report/overview")
+def pid_report_overview(region: str = Query("us")):
+    """Card-navigation overview: verticals → sub-verticals with page + product
+    counts. Fast path — reads the denormalised debug.product_pids summary, never
+    the cards blob. Sub-verticals lacking the summary (not yet re-catalogued or
+    backfilled) show a page count but 0 products until filled."""
+    with get_session() as session:
+        latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        base = (
+            select(
+                ContentPage.vertical,
+                ContentPage.primary_category,
+                ContentBetaRun.debug.label("debug"),
+            )
+            .select_from(ContentPage)
+            .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
+            .where(ContentBetaRun.id.isnot(None))
+        )
+        base = _apply_region_filter_pages(base, region)
+        rows = session.execute(base).all()
+
+    # (vertical, sub_vertical) -> {pages, pids:set}
+    agg: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        vert = r.vertical or "Unclassified"
+        sub = r.primary_category or "Uncategorised"
+        key = (vert, sub)
+        bucket = agg.get(key)
+        if bucket is None:
+            bucket = {"pages": 0, "pids": set()}
+            agg[key] = bucket
+        bucket["pages"] += 1
+        dbg = r.debug if isinstance(r.debug, dict) else {}
+        for pid in (dbg.get("product_pids") or []):
+            if pid:
+                bucket["pids"].add(pid)
+
+    # Group sub-verticals under their vertical.
+    verticals: dict[str, list[dict[str, Any]]] = {}
+    for (vert, sub), bucket in agg.items():
+        verticals.setdefault(vert, []).append({
+            "sub_vertical": sub,
+            "page_count": bucket["pages"],
+            "product_count": len(bucket["pids"]),
+        })
+
+    out = []
+    for vert in sorted(verticals):
+        subs = sorted(verticals[vert], key=lambda s: (-s["page_count"], s["sub_vertical"]))
+        out.append({
+            "vertical": vert,
+            "page_count": sum(s["page_count"] for s in subs),
+            "product_count": sum(s["product_count"] for s in subs),
+            "sub_verticals": subs,
+        })
+    out.sort(key=lambda v: (-v["page_count"], v["vertical"]))
+    return {"verticals": out}
+
+
+@router.get("/pid-report/pages")
+def pid_report_pages(
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    page_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    region: str = Query("us"),
+    component: Optional[str] = Query(None),
+    network: Optional[str] = Query(None),
+    limit: int = Query(100, le=1000),
+    offset: int = Query(0),
+):
+    """Page-first view: one row per page with the products/PIDs on it and the
+    component types present. Scope by sub-vertical (loads cards per page)."""
+    if not (vertical or primary_category or search):
+        raise HTTPException(
+            status_code=400,
+            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+        )
+    component_q = (component or "").strip() or None
+    network_q = (network or "").strip() or None
+
+    with get_session() as session:
+        base = _pid_report_query(
+            session, vertical=vertical, primary_category=primary_category,
+            page_type=page_type, search=search, region=region,
+        )
+        rows = session.execute(base).all()
+
+    items: list[dict[str, Any]] = []
+    distinct_pids: set[str] = set()
+    for r in rows:
+        grouped = _grouped_pid_rows(r.cards or [], include_non_pid=False)
+        if component_q:
+            grouped = [g for g in grouped if g["component_type"] == component_q]
+        if network_q:
+            grouped = [g for g in grouped if g["network"] == network_q]
+        if not grouped:
+            continue
+        products: list[dict[str, Any]] = []
+        seen_pid: set[str] = set()
+        components: set[str] = set()
+        networks: set[str] = set()
+        for g in grouped:
+            components.add(g["component_type"])
+            if g["network"]:
+                networks.add(g["network"])
+            if g["pid"] and g["pid"] not in seen_pid:
+                seen_pid.add(g["pid"])
+                distinct_pids.add(g["pid"])
+                products.append({
+                    "pid": g["pid"],
+                    "product_name": g["product_name"],
+                    "brand_name": g["brand_name"],
+                })
+        items.append({
+            "post_id": r.page_id,
+            "url": r.url,
+            "sub_vertical": r.primary_category,
+            "vertical": r.vertical,
+            "page_type": r.page_type,
+            "sessions": r.sessions,
+            "run_at": r.run_at.isoformat() if r.run_at else None,
+            "product_count": len(products),
+            "products": products,
+            "component_types": sorted(components),
+            "networks": sorted(networks),
+        })
+
+    items.sort(key=lambda x: (-x["product_count"], (x["url"] or "").lower()))
+    total = len(items)
+    page = items[offset:offset + limit]
+    return {
+        "items": page,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "summary": {"posts": total, "distinct_pids": len(distinct_pids)},
+    }
+
+
+@router.get("/pid-report/products")
+def pid_report_products(
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    page_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    region: str = Query("us"),
+    component: Optional[str] = Query(None),
+    network: Optional[str] = Query(None),
+    limit: int = Query(100, le=1000),
+    offset: int = Query(0),
+):
+    """Product-first view: one row per product (PID) with the pages it appears on
+    and the component types it renders in. Scope by sub-vertical."""
+    if not (vertical or primary_category or search):
+        raise HTTPException(
+            status_code=400,
+            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+        )
+    component_q = (component or "").strip() or None
+    network_q = (network or "").strip() or None
+
+    with get_session() as session:
+        base = _pid_report_query(
+            session, vertical=vertical, primary_category=primary_category,
+            page_type=page_type, search=search, region=region,
+        )
+        rows = session.execute(base).all()
+
+    # pid -> aggregate across pages
+    prods: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        grouped = _grouped_pid_rows(r.cards or [], include_non_pid=False)
+        for g in grouped:
+            if not g["pid"]:
+                continue
+            if component_q and g["component_type"] != component_q:
+                continue
+            if network_q and g["network"] != network_q:
+                continue
+            p = prods.get(g["pid"])
+            if p is None:
+                p = {
+                    "pid": g["pid"],
+                    "product_name": g["product_name"],
+                    "brand_name": g["brand_name"],
+                    "networks": set(),
+                    "component_types": set(),
+                    "_page_ids": set(),
+                    "pages": [],
+                }
+                prods[g["pid"]] = p
+            else:
+                if not p["product_name"] and g["product_name"]:
+                    p["product_name"] = g["product_name"]
+                if not p["brand_name"] and g["brand_name"]:
+                    p["brand_name"] = g["brand_name"]
+            if g["network"]:
+                p["networks"].add(g["network"])
+            p["component_types"].add(g["component_type"])
+            if r.page_id not in p["_page_ids"]:
+                p["_page_ids"].add(r.page_id)
+                p["pages"].append({"post_id": r.page_id, "url": r.url})
+
+    items = []
+    for p in prods.values():
+        items.append({
+            "pid": p["pid"],
+            "product_name": p["product_name"],
+            "brand_name": p["brand_name"],
+            "networks": sorted(p["networks"]),
+            "component_types": sorted(p["component_types"]),
+            "page_count": len(p["pages"]),
+            "pages": sorted(p["pages"], key=lambda x: (x["url"] or "").lower()),
+        })
+    items.sort(key=lambda x: (-x["page_count"], (x["product_name"] or x["brand_name"] or x["pid"]).lower()))
+    total = len(items)
+    page = items[offset:offset + limit]
+    return {
+        "items": page,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "summary": {"distinct_pids": total},
+    }
+
+
 # ─── To Do view ───────────────────────────────────────────────────────────────
 
 @router.get("/todo")
@@ -966,10 +4038,15 @@ def list_beta_todo(
     page_type: Optional[str] = Query(None),
     region: str = Query("us"),
     bucket: str = Query("uncatalogued"),
+    q: Optional[str] = Query(None, description="Substring match on URL (case-insensitive)"),
     limit: int = Query(100, le=500),
     offset: int = Query(0),
 ):
-    """Pages needing attention. Bucket: uncatalogued | failed | all."""
+    """Pages needing attention. Bucket: uncatalogued | failed | catalogued | all.
+
+    Results are sorted by latest run timestamp (most recent first, NULLs last)
+    then by URL. Use `q` for case-insensitive substring search on URL.
+    """
     with get_session() as session:
         latest_any_sq = (
             select(ContentBetaRun.url.label("url"), func.max(ContentBetaRun.id).label("max_id"))
@@ -990,10 +4067,13 @@ def list_beta_todo(
                 ContentPage.airtable_id,
                 latest_any_sq.c.max_id.label("latest_run_id"),
                 latest_success_sq.c.max_id.label("latest_success_id"),
+                # Pulled in via a second join below so we can show + sort by it.
+                ContentBetaRun.run_at.label("latest_run_at"),
             )
             .select_from(ContentPage)
             .join(latest_any_sq, latest_any_sq.c.url == ContentPage.url, isouter=True)
             .join(latest_success_sq, latest_success_sq.c.url == ContentPage.url, isouter=True)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_any_sq.c.max_id, isouter=True)
         )
         base = _apply_region_filter_pages(base, region)
         if vertical:
@@ -1002,6 +4082,8 @@ def list_beta_todo(
             base = base.where(ContentPage.primary_category == primary_category)
         if page_type:
             base = base.where(ContentPage.page_type == page_type)
+        if q:
+            base = base.where(ContentPage.url.ilike(f"%{q}%"))
 
         if bucket == "uncatalogued":
             base = base.where(latest_success_sq.c.max_id.is_(None))
@@ -1012,6 +4094,18 @@ def list_beta_todo(
                     latest_success_sq.c.max_id.is_(None),
                 )
             )
+        elif bucket == "catalogued":
+            base = base.where(latest_success_sq.c.max_id.isnot(None))
+
+        # Most-recent first (NULLs last), URL as tiebreaker.
+        # MySQL doesn't support NULLS LAST; the canonical workaround is to
+        # order by `col IS NULL ASC` first so non-NULL rows come before NULLs,
+        # then by the actual column.
+        base = base.order_by(
+            ContentBetaRun.run_at.is_(None).asc(),
+            ContentBetaRun.run_at.desc(),
+            ContentPage.url.asc(),
+        )
 
         rows = session.execute(base).all()
         items: list[dict] = []
@@ -1032,6 +4126,7 @@ def list_beta_todo(
                 "airtable_id": r.airtable_id,
                 "status": status,
                 "latest_run_id": r.latest_run_id,
+                "latest_run_at": r.latest_run_at.isoformat() if r.latest_run_at else None,
             })
 
     total = len(items)
@@ -1121,30 +4216,54 @@ def sample_beta_todo(body: SampleRequest):
 class TodoCatalogueRequest(BaseModel):
     urls: list[str]
     concurrency: int = 10
+    # "llm" (default) → extract_beta; "deterministic" → extract_deterministic.
+    engine: str = "llm"
 
 
 # Process-wide cap. Even if multiple batches are queued simultaneously, no more than
 # this many extractions are in flight at once across the whole backend.
-_BATCH_SEMAPHORE = asyncio.Semaphore(10)
+#
+# Two pools, picked by engine:
+#   * LLM extractions are network/token-bound (OpenAI) — keep this modest.
+#   * Deterministic extractions are CPU-bound BeautifulSoup parses offloaded to a
+#     worker-thread pool (see extract_deterministic's asyncio.to_thread wrapper),
+#     so a higher cap actually parallelises across the box's cores.
+# Process-wide caps for the legacy direct fan-out path (_run_batch_extraction).
+# Kept in line with the dispatcher's per-engine concurrency so neither path can
+# outrun the small background DB pool. See settings.catalogue_*_concurrency.
+_BATCH_SEMAPHORE = asyncio.Semaphore(max(1, settings.catalogue_llm_concurrency or 4))
+_DET_BATCH_SEMAPHORE = asyncio.Semaphore(max(1, settings.catalogue_det_concurrency or 6))
 
 
-async def _run_batch_extraction(jobs: list[dict[str, Any]], per_batch_concurrency: int) -> None:
+def _batch_semaphore_for(engine: str) -> asyncio.Semaphore:
+    return _DET_BATCH_SEMAPHORE if engine == "deterministic" else _BATCH_SEMAPHORE
+
+
+async def _run_batch_extraction(
+    jobs: list[dict[str, Any]], per_batch_concurrency: int, engine: str = "llm",
+) -> None:
     """Run a batch of extractions concurrently with bounded parallelism.
 
     - per_batch_concurrency: how many of THIS batch run in parallel
-    - _BATCH_SEMAPHORE: process-wide cap so concurrent batches don't dogpile
+    - process-wide cap (engine-specific) so concurrent batches don't dogpile
+    - engine: "llm" | "deterministic", forwarded to each extraction
     """
     inner_sem = asyncio.Semaphore(max(1, per_batch_concurrency))
+    proc_sem = _batch_semaphore_for(engine)
 
     async def _one(job: dict[str, Any]) -> None:
-        async with _BATCH_SEMAPHORE:
+        async with proc_sem:
             async with inner_sem:
                 try:
-                    await _run_extraction_background(job["id"], job["url"], None)
+                    url = job["url"]
+                    page_type, vertical = _lookup_path_for_url(url)
+                    await _run_extraction_background(
+                        job["id"], url, None, page_type, vertical, False, engine,
+                    )
                 except Exception as e:  # noqa: BLE001
                     # Persist the failure so the run row doesn't stay 'pending' forever.
                     try:
-                        with get_session() as s:
+                        with get_bg_session() as s:
                             r = s.get(ContentBetaRun, job["id"])
                             if r is not None:
                                 d = dict(r.debug or {})
@@ -1159,39 +4278,377 @@ async def _run_batch_extraction(jobs: list[dict[str, Any]], per_batch_concurrenc
     await asyncio.gather(*(_one(j) for j in jobs), return_exceptions=True)
 
 
-@router.post("/todo/catalogue")
-def todo_catalogue(body: TodoCatalogueRequest, background_tasks: BackgroundTasks):
-    """Queue extraction for selected URLs. Returns the new run rows.
+# ─── persistent catalogue queue + dispatcher ────────────────────────────────
+#
+# Why this exists: previously /todo/catalogue scheduled an in-memory background
+# task that fanned out extractions. Two problems with that under big batches:
+#   1. The work only lived in the process — a restart orphaned every not-yet-
+#      started 'pending' row (it stayed "pending" forever).
+#   2. Each call spawned its own fan-out, so firing many chunks (e.g. "catalogue
+#      all remaining") dogpiled the box and the workspace froze.
+#
+# Instead, enqueueing now ONLY writes 'pending' rows (tagged source="queue"). A
+# single long-lived dispatcher (started at app startup) claims those rows at a
+# bounded, per-engine rate and processes them. Enqueue is therefore cheap and
+# safe at any size; the queue drains steadily; a restart resumes it.
 
-    Runs all jobs concurrently in one background task with bounded parallelism
-    (default 5 in-flight). Avoids the FastAPI BackgroundTasks gotcha where
-    multiple `add_task` calls execute sequentially.
+# Marker that distinguishes queue-managed rows from one-off /runs/extract runs
+# (which keep running directly via their own background task). The dispatcher
+# only ever touches rows carrying this.
+_QUEUE_SOURCE = "queue"
+
+# Unique id for THIS process, so claimed rows are attributable and a restart can
+# tell its own orphans apart.
+_WORKER_ID = f"{os.getpid()}-{int(time.time())}"
+
+
+def _catalogue_concurrency(engine: str) -> int:
+    if engine == "deterministic":
+        n = settings.catalogue_det_concurrency
+        if n and n > 0:
+            return n
+        return max(2, (os.cpu_count() or 4) - 1)
+    n = settings.catalogue_llm_concurrency
+    return n if n and n > 0 else 8
+
+
+def _status_json_path(dialect: str) -> str:
+    if dialect == "mysql":
+        return "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.status'))"
+    return "json_extract(content_beta_runs.debug, '$.status')"
+
+
+def _source_json_path(dialect: str) -> str:
+    if dialect == "mysql":
+        return "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.source'))"
+    return "json_extract(content_beta_runs.debug, '$.source')"
+
+
+def _claim_pending_sync(engine: str, limit: int) -> list[dict[str, Any]]:
+    """Move up to ``limit`` oldest queued+pending rows for ``engine`` into
+    'running' (tagged with this worker) and return their id/url.
+
+    IMPORTANT — why this does NOT use ``SELECT ... FOR UPDATE``: the status and
+    source filters are JSON-extracted (``debug->>'$.status'``), which no index
+    can satisfy. Under ``FOR UPDATE`` MySQL must scan the table and locks EVERY
+    row it examines — including completed runs — holding those locks until the
+    claim transaction commits. While a big batch drained, that blocked unrelated
+    writes (e.g. clicking Approve on a finished run) until the 50s lock-wait
+    timeout fired (run #2972: "Lock wait timeout exceeded").
+
+    Instead: a plain non-locking read picks candidate ids, then a PK-targeted
+    conditional UPDATE claims them — locking ONLY those specific rows. A unique
+    per-claim token stamped into ``debug`` lets us (and a second app instance)
+    learn exactly which rows we won, so concurrent dispatchers never
+    double-process a row even without row locks held across the read.
     """
-    urls = [u.strip() for u in (body.urls or []) if u and u.strip()]
-    if not urls:
-        return {"queued": 0, "runs": []}
-    if len(urls) > 200:
-        raise HTTPException(status_code=400, detail="Max 200 URLs per call")
-
-    queued_at = datetime.utcnow().isoformat()
-    runs = [
-        ContentBetaRun(
-            url=url,
-            model_name=settings.openai_model,
-            contexts_sent=0,
-            cards_returned=0,
-            cards=[],
-            debug={"status": "pending", "queued_at": queued_at},
+    if limit <= 0:
+        return []
+    token = uuid.uuid4().hex
+    with get_bg_session() as s:
+        dialect = s.bind.dialect.name
+        st = _status_json_path(dialect)
+        src = _source_json_path(dialect)
+        setter = "JSON_SET" if dialect == "mysql" else "json_set"
+        tok_path = (
+            "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.claim_token'))"
+            if dialect == "mysql"
+            else "json_extract(content_beta_runs.debug, '$.claim_token')"
         )
-        for url in urls
-    ]
-    with get_session() as session:
-        session.add_all(runs)
-        # Single commit for all rows — one round-trip, not N.
-        session.commit()
-        for r in runs:
-            session.refresh(r)
-        created = [{"id": r.id, "url": r.url} for r in runs]
 
-    background_tasks.add_task(_run_batch_extraction, created, body.concurrency)
-    return {"queued": len(created), "runs": created, "concurrency": body.concurrency}
+        # 1. Non-locking read of candidate ids (no row locks taken).
+        sel = text(
+            f"SELECT id FROM content_beta_runs "
+            f"WHERE engine = :e AND {st} = 'pending' AND {src} = :src "
+            f"ORDER BY id ASC LIMIT :n"
+        )
+        ids = [r.id for r in s.execute(sel, {"e": engine, "src": _QUEUE_SOURCE, "n": limit}).all()]
+        if not ids:
+            return []
+
+        # 2. Claim by PK (locks ONLY these rows). The re-checked status guard +
+        #    unique token make this safe against a racing claim.
+        upd = text(
+            f"UPDATE content_beta_runs SET debug = {setter}("
+            f"debug, '$.status', 'running', '$.claimed_at', :ts, "
+            f"'$.worker', :w, '$.claim_token', :tok) "
+            f"WHERE id IN :ids AND {st} = 'pending'"
+        ).bindparams(sa.bindparam("ids", expanding=True))
+        s.execute(
+            upd,
+            {"ts": datetime.utcnow().isoformat(), "w": _WORKER_ID, "tok": token, "ids": ids},
+        )
+        s.commit()
+
+        # 3. Return exactly the rows this call won (token match).
+        chk = text(
+            f"SELECT id, url FROM content_beta_runs "
+            f"WHERE id IN :ids AND {tok_path} = :tok"
+        ).bindparams(sa.bindparam("ids", expanding=True))
+        won = s.execute(chk, {"ids": ids, "tok": token}).all()
+        return [{"id": r.id, "url": r.url} for r in won]
+
+
+async def _process_queued_run(job: dict[str, Any], engine: str, in_flight: dict[str, int]) -> None:
+    """Run one claimed job, then mark its slot free regardless of outcome."""
+    try:
+        url = job["url"]
+        page_type, vertical = _lookup_path_for_url(url)
+        await _run_extraction_background(
+            job["id"], url, None, page_type, vertical, False, engine, pre_claimed=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        try:
+            with get_bg_session() as s:
+                r = s.get(ContentBetaRun, job["id"])
+                if r is not None:
+                    d = dict(r.debug or {})
+                    d["status"] = "failed"
+                    d["error"] = f"queue task crashed: {str(e)[:200]}"
+                    d["finished_at"] = datetime.utcnow().isoformat()
+                    r.debug = d
+                    s.commit()
+        except Exception:
+            pass
+    finally:
+        in_flight[engine] = max(0, in_flight[engine] - 1)
+
+
+_dispatcher_task: Optional["asyncio.Task[None]"] = None
+
+
+async def _dispatcher_loop() -> None:
+    """Forever: keep each engine's in-flight count topped up to its cap by
+    claiming queued 'pending' rows and processing them. Cheap when idle."""
+    in_flight: dict[str, int] = {"deterministic": 0, "llm": 0}
+    logger.info(
+        "[queue] dispatcher started worker={} det_cap={} llm_cap={}",
+        _WORKER_ID, _catalogue_concurrency("deterministic"), _catalogue_concurrency("llm"),
+    )
+    while True:
+        try:
+            launched = 0
+            for engine in ("deterministic", "llm"):
+                cap = _catalogue_concurrency(engine)
+                free = cap - in_flight[engine]
+                if free <= 0:
+                    continue
+                claimed = await asyncio.to_thread(_claim_pending_sync, engine, free)
+                for job in claimed:
+                    in_flight[engine] += 1
+                    launched += 1
+                    asyncio.create_task(_process_queued_run(job, engine, in_flight))
+            # Poll fast while there's work flowing, slowly when the queue is dry.
+            await asyncio.sleep(0.25 if launched else 1.5)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("[queue] dispatcher loop error")
+            await asyncio.sleep(2.0)
+
+
+def _recover_orphaned_queue_runs() -> int:
+    """Requeue rows a previous process left mid-flight back to 'pending'.
+
+    A queue-managed run stuck in 'running' for more than a couple of minutes is
+    an orphan from a crashed/restarted worker (real deterministic runs finish in
+    seconds, LLM in well under a minute). We flip those back to 'pending' so the
+    dispatcher re-processes them, rather than failing them like reap-stale does.
+    The age guard keeps us from snatching a sibling instance's live runs.
+    """
+    cutoff = datetime.utcnow() - timedelta(minutes=2)
+    requeued = 0
+    with get_bg_session() as s:
+        dialect = s.bind.dialect.name
+        st = _status_json_path(dialect)
+        src = _source_json_path(dialect)
+        sel = text(
+            f"SELECT id FROM content_beta_runs "
+            f"WHERE {st} = 'running' AND {src} = :src AND run_at < :cutoff"
+        )
+        ids = [r.id for r in s.execute(sel, {"src": _QUEUE_SOURCE, "cutoff": cutoff}).all()]
+        if ids:
+            setter = "JSON_SET" if dialect == "mysql" else "json_set"
+            upd = text(
+                f"UPDATE content_beta_runs SET debug = {setter}("
+                f"debug, '$.status', 'pending', '$.requeued_at', :ts) WHERE id IN :ids"
+            ).bindparams(sa.bindparam("ids", expanding=True))
+            s.execute(upd, {"ts": datetime.utcnow().isoformat(), "ids": ids})
+            s.commit()
+            requeued = len(ids)
+    if requeued:
+        logger.info("[queue] recovered {} orphaned in-flight run(s) -> pending", requeued)
+    return requeued
+
+
+def start_catalogue_dispatcher() -> None:
+    """Start the single background dispatcher (idempotent). Call from startup."""
+    global _dispatcher_task
+    if _dispatcher_task is not None and not _dispatcher_task.done():
+        return
+    try:
+        _recover_orphaned_queue_runs()
+    except Exception:  # noqa: BLE001
+        logger.exception("[queue] orphan recovery failed (continuing)")
+    _dispatcher_task = asyncio.create_task(_dispatcher_loop())
+
+
+# Process-wide cap on how many validations run at once. Each validation is now a
+# single vision-LLM call (the HTML checker is disabled — see dual_validate.py),
+# so this bounds the burst when a whole section is validated in one click.
+_VALIDATION_SEMAPHORE = asyncio.Semaphore(20)
+
+
+async def _run_batch_validation(jobs: list[dict[str, Any]]) -> None:
+    """Run a batch of dual (vision-only) validations concurrently, capped at 20.
+
+    Each job: {"run_id", "model", "page_type", "vertical"}. Scheduled as ONE
+    background task that fans out with asyncio.gather rather than N sequential
+    add_task() calls (which FastAPI runs one-at-a-time). _run_dual_validation_background
+    writes its own failed-result on error; the outer guard only catches crashes
+    outside it so a run never stays stuck on "queued".
+    """
+    async def _one(job: dict[str, Any]) -> None:
+        async with _VALIDATION_SEMAPHORE:
+            try:
+                await _run_dual_validation_background(
+                    job["run_id"], job.get("model"),
+                    job.get("page_type"), job.get("vertical"),
+                )
+            except Exception as e:  # noqa: BLE001
+                try:
+                    with get_session() as s:
+                        r = s.get(ContentBetaRun, job["run_id"])
+                        if r is not None:
+                            r.validation = {
+                                "status": "failed", "mode": "dual",
+                                "error": f"batch task crashed: {str(e)[:200]}",
+                            }
+                            s.commit()
+                except Exception:
+                    pass
+
+    await asyncio.gather(*(_one(j) for j in jobs), return_exceptions=True)
+
+
+def _already_queued_urls(session, engine: str, urls: list[str]) -> set[str]:
+    """Return the subset of ``urls`` that already have an in-flight queue run
+    (status pending or running, tagged source="queue") for ``engine``.
+
+    Prevents a re-click of "Catalogue remaining" (or overlapping section +
+    global presses) from enqueueing the same page twice while the first attempt
+    is still draining.
+    """
+    if not urls:
+        return set()
+    dialect = session.bind.dialect.name
+    st = _status_json_path(dialect)
+    src = _source_json_path(dialect)
+    found: set[str] = set()
+    # Chunk the IN list so very large enqueues stay within driver limits.
+    for i in range(0, len(urls), 500):
+        chunk = urls[i : i + 500]
+        sel = text(
+            f"SELECT DISTINCT url FROM content_beta_runs "
+            f"WHERE engine = :e AND {src} = :src "
+            f"AND {st} IN ('pending', 'running') AND url IN :urls"
+        ).bindparams(sa.bindparam("urls", expanding=True))
+        rows = session.execute(sel, {"e": engine, "src": _QUEUE_SOURCE, "urls": chunk}).all()
+        found.update(r.url for r in rows)
+    return found
+
+
+def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
+    """Shared enqueue path for both /todo/catalogue and /catalogue-remaining.
+
+    Writes one 'pending' ContentBetaRun per URL tagged source="queue"; the
+    startup dispatcher drains them. Drops pruned URLs and URLs already in
+    flight. Returns a summary dict.
+    """
+    urls = [u.strip() for u in (urls or []) if u and u.strip()]
+    # De-dup within the request itself.
+    urls = list(dict.fromkeys(urls))
+    if not urls:
+        return {"queued": 0, "runs": [], "engine": engine, "skipped_excluded": 0, "skipped_in_flight": 0}
+
+    from app.services.exclusions import excluded_urls as _excluded_urls
+    with get_session() as session:
+        blocked = _excluded_urls(session)
+        skipped_excluded = sum(1 for u in urls if u in blocked)
+        urls = [u for u in urls if u not in blocked]
+
+        already = _already_queued_urls(session, engine, urls)
+        skipped_in_flight = len(already)
+        urls = [u for u in urls if u not in already]
+
+        if not urls:
+            return {
+                "queued": 0, "runs": [], "engine": engine,
+                "skipped_excluded": skipped_excluded,
+                "skipped_in_flight": skipped_in_flight,
+            }
+
+        queued_at = datetime.utcnow().isoformat()
+        batch_token = uuid.uuid4().hex
+        model_name = "deterministic-v1" if engine == "deterministic" else settings.openai_model
+        now = datetime.utcnow()
+        payload = [
+            {
+                "url": url,
+                "run_at": now,
+                "engine": engine,
+                "model_name": model_name,
+                "contexts_sent": 0,
+                "cards_returned": 0,
+                "cards": [],
+                "debug": {
+                    "status": "pending",
+                    "engine": engine,
+                    "queued_at": queued_at,
+                    "source": _QUEUE_SOURCE,
+                    "batch_token": batch_token,
+                },
+            }
+            for url in urls
+        ]
+        # One batched INSERT (pymysql collapses an executemany INSERT into a
+        # single multi-row statement) instead of the ORM's per-row INSERT.
+        # MySQL has no RETURNING, so ORM add_all/flush round-trips once PER ROW
+        # to read each autoincrement id (~350ms each over the VPN -> ~50s for a
+        # few hundred URLs). We tag the batch with a token and re-select the ids
+        # in a single follow-up query.
+        session.execute(sa.insert(ContentBetaRun), payload)
+        session.commit()
+        dialect = session.bind.dialect.name
+        tok = (
+            "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.batch_token'))"
+            if dialect == "mysql"
+            else "json_extract(content_beta_runs.debug, '$.batch_token')"
+        )
+        sel = text(f"SELECT id, url FROM content_beta_runs WHERE {tok} = :tok")
+        created = [
+            {"id": r.id, "url": r.url}
+            for r in session.execute(sel, {"tok": batch_token}).all()
+        ]
+
+    return {
+        "queued": len(created),
+        "runs": created,
+        "engine": engine,
+        "skipped_excluded": skipped_excluded,
+        "skipped_in_flight": skipped_in_flight,
+    }
+
+
+@router.post("/todo/catalogue")
+async def todo_catalogue(body: TodoCatalogueRequest):
+    """Enqueue extraction for selected URLs and return immediately.
+
+    Enqueue-only: writes 'pending' rows tagged source="queue"; the persistent
+    dispatcher (started at app startup) claims and processes them at a bounded
+    per-engine rate. This makes enqueue cheap and safe at any batch size, and
+    lets a restart resume the work rather than dropping in-memory tasks.
+    """
+    engine = "deterministic" if (body.engine or "llm").lower() == "deterministic" else "llm"
+    result = _enqueue_catalogue_runs(engine, body.urls or [])
+    return result

@@ -35,14 +35,33 @@ async def _get_browser():
         from playwright.async_api import async_playwright  # noqa: PLC0415
 
         _pw_instance = await async_playwright().start()
-        _browser = await _pw_instance.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-dev-shm-usage",
-                "--no-sandbox",
-                "--disable-gpu",
-            ],
+
+        # Playwright's managed-binary download is blocked on Ubuntu 26.04+.
+        # If a system Chromium exists (snap, apt, manually installed), use it
+        # directly — the Playwright library itself works fine; only `playwright
+        # install` checks the OS version.
+        import os  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        _candidates = [
+            "/snap/bin/chromium",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+        ]
+        _system_chromium = next(
+            (p for p in _candidates if shutil.which(p) or os.path.isfile(p)),
+            None,
         )
+        _launch_kwargs: dict = {
+            "headless": True,
+            "args": ["--disable-dev-shm-usage", "--no-sandbox", "--disable-gpu"],
+        }
+        if _system_chromium:
+            logger.info("[local_render] Using system Chromium at {}", _system_chromium)
+            _launch_kwargs["executable_path"] = _system_chromium
+
+        _browser = await _pw_instance.chromium.launch(**_launch_kwargs)
         logger.info("[local_render] Playwright chromium launched")
         return _browser
 

@@ -1,0 +1,62 @@
+{
+  "case_id": "can-you-add-money-to-a-cd-a4c5d69a",
+  "section": "banking",
+  "vertical_slug": "finserv",
+  "url": "https://www.forbes.com/advisor/banking/cds/can-you-add-money-to-a-cd/",
+  "page_type": "Guide",
+  "vertical": "Finserv",
+  "region": "us",
+  "expected_cards": [
+    {
+      "has_cta": true,
+      "item_id": "Find The Best CD Rates",
+      "network": "",
+      "cta_text": "Learn More",
+      "position": 1,
+      "card_type": "cta_builder",
+      "name_link": {
+        "url": "",
+        "text": "",
+        "follow": false,
+        "nofollow": false,
+        "link_type": "none"
+      },
+      "brand_name": "Find The Best CD Rates",
+      "image_link": {
+        "url": "",
+        "text": "",
+        "follow": false,
+        "nofollow": false,
+        "link_type": "none"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.forbes.com/advisor/banking/cds/best-cd-rates/",
+          "text": "Learn More",
+          "follow": true,
+          "nofollow": false,
+          "link_type": "internal"
+        }
+      ],
+      "is_monetised": false,
+      "is_text_only": false,
+      "product_name": "Find The Best CD Rates",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 1,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    }
+  ],
+  "source_run_id": 1448,
+  "approved_by": "workspace",
+  "captured_at": "2026-06-14T12:45:12.318813",
+  "notes": null,
+  "html_file": "can-you-add-money-to-a-cd-a4c5d69a.html.gz"
+}
