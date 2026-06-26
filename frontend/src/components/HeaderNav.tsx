@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
-import { SettingOutlined, ExperimentOutlined } from "@ant-design/icons";
+import { SettingOutlined, ExperimentOutlined, AppstoreOutlined } from "@ant-design/icons";
 import WhatsNewButton from "./WhatsNew";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
@@ -46,20 +46,25 @@ export default function HeaderNav() {
     };
   }, []);
 
+  // Consumer-facing entry: the catalogued-content table.
   const commonItems: MenuProps["items"] = [
     {
-      key: "content-tools",
-      label: <Link href="/content/utils">Content tools</Link>,
-      icon: <SettingOutlined />,
+      key: "catalogue",
+      label: <Link href="/content">Catalogued content</Link>,
+      icon: <AppstoreOutlined />,
     },
   ];
 
+  // Admin-only tooling. Archived/experiment surfaces (legacy Content tools,
+  // Vision/Web-search extraction experiments, Self-improvement) are intentionally
+  // omitted — they still exist as routes but are no longer linked from the nav
+  // now that the deterministic pipeline is the primary method.
   const adminItems: MenuProps["items"] = isAdmin
     ? [
         { type: "divider" as const },
         {
-          key: "content-beta",
-          label: <Link href="/content-beta">Content beta</Link>,
+          key: "workspace",
+          label: <Link href="/content/workspace-det">Cataloguing workspace</Link>,
           icon: <ExperimentOutlined />,
         },
         {

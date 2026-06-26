@@ -15,16 +15,16 @@ function deriveContentApiBase(): string {
   const semBase = process.env.NEXT_PUBLIC_API_URL;
   if (semBase) {
     if (semBase.includes("/sem-api")) {
-      // TEMP COMPAT: route content through /sem-api until edge/proxy exposes /content-api.
-      // Expected path becomes /sem-api/content-api/*.
-      // TODO: Switch back to /content-api once staging/prod routing is updated.
-      return semBase.replace(/\/sem-api\/?$/, "/sem-api/content-api");
+      // TEMP COMPAT: route content through /sem-api until edge/proxy exposes /content-v1-api.
+      // Expected path becomes /sem-api/content-v1-api/*.
+      // TODO: Switch back to /content-v1-api once staging/prod routing is updated.
+      return semBase.replace(/\/sem-api\/?$/, "/sem-api/content-v1-api");
     }
-    return `${semBase.replace(/\/$/, "")}/content-api`;
+    return `${semBase.replace(/\/$/, "")}/content-v1-api`;
   }
 
   // 3) Local default
-  return "http://localhost:8083/content-api";
+  return "http://localhost:8083/content-v1-api";
 }
 
 export const CONTENT_API_BASE = deriveContentApiBase();

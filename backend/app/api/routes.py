@@ -111,6 +111,84 @@ def crawler_url_info(
     return result
 
 
+@router.get("/crawler/s3-info")
+def crawler_s3_info(
+    url: str = Query(..., description="URL to look up the archived S3 scrape for"),
+):
+    """When was the S3 archive bucket last written with a scrape for this URL?
+
+    Returns {status: hit|miss|error, bucket, key, last_modified, size}. The
+    last_modified is the S3 object's own timestamp — i.e. when the scraper last
+    overwrote the archived HTML for this page.
+    """
+    from app.utils.s3_utils import s3_last_modified_for_url
+    return s3_last_modified_for_url(url)
+
+
+@router.get("/crawler/page-freshness")
+def crawler_page_freshness(
+    url: str = Query(..., description="URL to check freshness for"),
+    site_name: Optional[str] = Query(None, description="Crawler siteName; auto-inferred if omitted."),
+):
+    """Combined freshness for one URL: crawler record + S3 archive timestamp.
+
+    - crawler: last_modified_date (Forbes), crawl_date (crawler saw it), published_date, html_path.
+    - s3: when the archive bucket was last written with a scrape for this URL.
+    """
+    from app.utils.s3_utils import s3_last_modified_for_url
+    crawler = None
+    if settings.crawler_api_token:
+        crawler = crawler_graphql_service.get_url_last_updated(url, site_name=site_name)
+    return {
+        "url": url,
+        "crawler": crawler,
+        "crawler_configured": bool(settings.crawler_api_token),
+        "s3": s3_last_modified_for_url(url),
+    }
+
+
+@router.get("/crawler/updated-pages")
+def crawler_updated_pages(
+    start: Optional[str] = Query(None, description="Start date YYYY-MM-DD (inclusive)"),
+    end: Optional[str] = Query(None, description="End date YYYY-MM-DD (inclusive)"),
+    days: Optional[int] = Query(None, ge=1, le=92, description="Convenience: last N days ending today"),
+    site_name: Optional[str] = Query(None, description="Crawler siteName; sweeps default sites if omitted."),
+    post_type: Optional[str] = Query(None, description="Filter by postType (e.g. SEM, SEO). Omit for all types."),
+):
+    """List pages the crawler saw updated within a date range.
+
+    Date resolution:
+    - start and/or end given → use them (a single date if only one supplied).
+    - else days=N → last N days ending today.
+    - else → yesterday only.
+    """
+    if not settings.crawler_api_token:
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Crawler API not configured (CRAWLER_API_TOKEN missing)"},
+        )
+    from datetime import date as _date, timedelta as _td
+    today = _date.today()
+    if start or end:
+        s = start or end
+        e = end or start
+    elif days:
+        e = today.isoformat()
+        s = (today - _td(days=days - 1)).isoformat()
+    else:
+        y = (today - _td(days=1)).isoformat()
+        s = e = y
+
+    site_names = [site_name] if site_name else None
+    pages = crawler_graphql_service.get_updated_pages_in_range(
+        s, e, site_names=site_names, post_type=post_type
+    )
+    return {
+        "start": s, "end": e, "site_name": site_name, "post_type": post_type,
+        "count": len(pages), "pages": pages,
+    }
+
+
 class AdminFilter(BaseModel):
     field: str
     op: str = "eq"  # eq, contains, lt, lte, gt, gte, in
