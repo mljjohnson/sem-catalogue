@@ -2,7 +2,7 @@
 
 import React from "react";
 import "@ant-design/v5-patch-for-react-19";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import axios from "axios";
 import { Card, Typography, Tag, Table, Skeleton, Space, Select } from "antd";
 
@@ -13,15 +13,12 @@ type HistoryItem = { extract_id: number; created_at: string; url: string };
 export default function PageDetail() {
   const params = useParams<{ page_id: string }>();
   const pageId = params?.page_id as string;
-  const searchParams = useSearchParams();
   const [data, setData] = React.useState<any>(null);
   const [loading, setLoading] = React.useState<boolean>(true);
   const [error, setError] = React.useState<string | null>(null);
-  // Historical extracts dropdown — seed from ?extract_id= if present in URL.
+  // Historical extracts dropdown — undefined = latest (no override).
   const [history, setHistory] = React.useState<HistoryItem[]>([]);
-  const [selectedExtractId, setSelectedExtractId] = React.useState<number | undefined>(
-    searchParams.get("extract_id") ? Number(searchParams.get("extract_id")) : undefined
-  );
+  const [selectedExtractId, setSelectedExtractId] = React.useState<number | undefined>(undefined);
 
   // Load the history list once on mount
   React.useEffect(() => {

@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from pydantic import AliasChoices, Field
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.core.environment import env
 
@@ -21,41 +21,6 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="DATABASE_URL",
     )
-
-    # SQLAlchemy connection-pool sizing. Defaults give 30 usable connections
-    # (10 persistent + 20 burst), up from SQLAlchemy's stock 5 + 10 = 15, which
-    # the concurrent cataloguing batches + SSE progress stream + dashboard
-    # aggregation can exhaust ("QueuePool limit ... reached"). Tune via env if a
-    # shared RDS needs a lower ceiling.
-    # Foreground pool — serves user-facing HTTP requests (workspace, run pages,
-    # Approve). Kept reserved/separate from background cataloguing so a queue
-    # drain can never starve a click of connections.
-    # pool_size = connections kept open even when idle (keep low to stay a light
-    # tenant on the shared RDS); max_overflow = extra transient connections for
-    # bursts (opened on demand, closed on return). Idle footprint is small;
-    # bursts of concurrent user requests get headroom without permanently
-    # holding connections.
-    db_pool_size: int = Field(default=5, validation_alias="DB_POOL_SIZE")
-    db_max_overflow: int = Field(default=15, validation_alias="DB_MAX_OVERFLOW")
-    db_pool_timeout: int = Field(default=30, validation_alias="DB_POOL_TIMEOUT")
-    # Background pool — the catalogue dispatcher + extraction status writes draw
-    # ONLY from here. Capped low on purpose: on a SHARED staging RDS our whole
-    # process should stay well under the server's max_connections, and the
-    # extraction hot path only needs a connection in brief bursts (each _patch
-    # commits and releases). Total ceiling = fg(10) + bg(6) = 16, vs the old 30.
-    db_bg_pool_size: int = Field(default=3, validation_alias="DB_BG_POOL_SIZE")
-    db_bg_max_overflow: int = Field(default=5, validation_alias="DB_BG_MAX_OVERFLOW")
-
-    # Catalogue queue: how many extractions the background dispatcher keeps in
-    # flight at once, per engine. Deterministic is CPU/GIL-bound (0 = auto =
-    # cores-1, matching the parse pool); LLM is network-bound (OpenAI). Bumping
-    # these past the box's cores / OpenAI rate limits just deepens the queue.
-    # Defaults kept deliberately low: throughput here is bounded by the ~350ms
-    # DB round-trip (shared RDS over the VPN) and ScrapingBee, NOT local cores,
-    # so a high cap just hogs DB connections and starves the UI without going
-    # faster. Bump via env on a dedicated prod RDS if needed.
-    catalogue_det_concurrency: int = Field(default=6, validation_alias="CATALOGUE_DET_CONCURRENCY")
-    catalogue_llm_concurrency: int = Field(default=4, validation_alias="CATALOGUE_LLM_CONCURRENCY")
     scrapingbee_api_key: Optional[str] = Field(
         default=None, validation_alias="SCRAPINGBEE_API_KEY"
     )
@@ -69,12 +34,7 @@ class Settings(BaseSettings):
     )
     openai_api_key: Optional[str] = Field(default=None, validation_alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-4.1")
-    # Validation/QA checkers run on a stronger model than extraction: the
-    # validator is the only safety signal in the goldenless regime, so a weaker
-    # model's false flags would directly poison the auto-fix loop. Shared by the
-    # screenshot (vision) and HTML checkers.
-    openai_validation_model: str = Field(default="gpt-5.5", validation_alias="OPENAI_VALIDATION_MODEL")
-
+    
     # Airtable integration
     airtable_pat: Optional[str] = Field(default=None, validation_alias="AIRTABLE_PAT")
     airtable_base_id: Optional[str] = Field(default=None, validation_alias="AIRTABLE_BASE_ID")
@@ -91,13 +51,8 @@ class Settings(BaseSettings):
     # Partner Hub API (for combined list-pages)
     partners_hub_access_token: Optional[str] = Field(default=None, validation_alias="PARTNERS_HUB_ACCESS_TOKEN")
 
-    # Product Catalog API (GraphQL - product data, ratings, affiliate URLs).
-    # The live production key is PROD_CAT_API_KEY; the older PROD_CAT key is
-    # dead (401) but kept as a fallback so existing .env files don't break.
-    prod_cat_api_key: Optional[str] = Field(
-        default=None,
-        validation_alias=AliasChoices("PROD_CAT_API_KEY", "PROD_CAT"),
-    )
+    # Product Catalog API (GraphQL - product data, ratings, affiliate URLs)
+    prod_cat_api_key: Optional[str] = Field(default=None, validation_alias="PROD_CAT")
 
     # Optional: server-to-server admin actions (e.g. curl to staging) without browser OIDC
     admin_api_token: Optional[str] = Field(default=None, validation_alias="ADMIN_API_TOKEN")

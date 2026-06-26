@@ -53,7 +53,6 @@ from app.services.task_logger import log_task_execution
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
 from scripts.daily_tasks.check_updated_urls import check_updated_urls
 from scripts.database.sync_sessions_from_bigquery import sync_sessions  # ENABLED
-from scripts.database.sync_content_sessions_from_bigquery import sync_content_sessions  # ENABLED (content_pages, all paths)
 from scripts.check_and_sync_check_b_sessions import check_and_sync_check_b_sessions  # ENABLED
 from scripts.daily_tasks.check_low_sessions_db import check_and_update_low_sessions_db  # DB-only
 from app.tools.process_uncatalogued import process_uncatalogued
@@ -303,23 +302,6 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                     except Exception as e:
                         logger.error("❌ Low sessions check failed: %s", e, exc_info=True)
                         all_stats["low_sessions"] = {"error": str(e)}
-
-                    # TASK 5b: Content pages sessions sync (all paths, content_pages)
-                    # Runs after the SEM session tasks so its all-paths BigQuery
-                    # result doesn't overwrite the listicle-only disk cache they share.
-                    print("\n" + "=" * 80)
-                    print("📊 TASK 5b/6: CONTENT SESSIONS SYNC (content_pages, all paths)")
-                    print("=" * 80)
-                    try:
-                        content_sessions_stats = sync_content_sessions(use_cache=False)
-                        print(f"✅ Content sessions sync completed: {content_sessions_stats}")
-                        all_stats["content_sessions_sync"] = content_sessions_stats
-                        task_log.update_stats({"content_sessions_sync": content_sessions_stats})
-                    except DailyTasksKilled:
-                        raise
-                    except Exception as e:
-                        logger.error("❌ Content sessions sync failed: %s", e, exc_info=True)
-                        all_stats["content_sessions_sync"] = {"error": str(e)}
                 else:
                     skip_reason = f"skipped_outside_prod (ENV/environment={runtime_env or 'unset'})"
                     print("\n" + "=" * 80)
@@ -329,13 +311,11 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                     all_stats["sessions_sync"] = {"skipped": True, "reason": skip_reason}
                     all_stats["check_b_sync"] = {"skipped": True, "reason": skip_reason}
                     all_stats["low_sessions"] = {"skipped": True, "reason": skip_reason}
-                    all_stats["content_sessions_sync"] = {"skipped": True, "reason": skip_reason}
                     task_log.update_stats(
                         {
                             "sessions_sync": all_stats["sessions_sync"],
                             "check_b_sync": all_stats["check_b_sync"],
                             "low_sessions": all_stats["low_sessions"],
-                            "content_sessions_sync": all_stats["content_sessions_sync"],
                         }
                     )
 

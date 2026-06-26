@@ -23,10 +23,8 @@ export default function StagingBanner() {
     }
   }, []);
 
-  // Hide banner on the content surface — it has its own header. Match the
-  // content route exactly / as a path prefix so we don't also hide it on the
-  // unrelated content-vision / content-websearch experiment routes.
-  if (pathname === '/content' || pathname?.startsWith('/content/')) return null;
+  // Hide banner on the content-beta route — that surface has its own header.
+  if (pathname?.startsWith('/content-beta')) return null;
 
   if (!isVisible || !env) return null;
 

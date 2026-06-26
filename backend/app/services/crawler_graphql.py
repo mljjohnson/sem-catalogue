@@ -65,64 +65,54 @@ class CrawlerGraphQLService:
             logger.error(f"GraphQL request exception: {e}")
             return None
     
-    def get_updated_pages(self, date: str, site_name: str = "health", post_type: Optional[str] = None) -> List[Dict]:
+    def get_updated_pages(self, date: str, site_name: str = "health", post_type: str = "SEM") -> List[Dict]:
         """
         Get pages updated on a specific date
-
+        
         Args:
             date: Date in YYYY-MM-DD format
             site_name: Site name to filter by (default: "health")
-            post_type: Post type to filter by (e.g. "SEM", "SEO"). None = all
-                types. NOTE: a hardcoded "SEM" filter silently hides SEO pages
-                (e.g. /advisor/banking/best-credit-unions is postType SEO), so
-                the default is None to return everything.
-
+            post_type: Post type to filter by (default: "SEM")
+            
         Returns:
             List of updated page dictionaries
         """
-        # postType is only included in the condition (and the variable list) when
-        # the caller asks for one — otherwise an unused $postType variable would
-        # trip GraphQL validation, and a null condition would match IS NULL.
-        pt_decl = ", $postType: String" if post_type else ""
-        cond = "siteName: $siteName" + (", postType: $postType" if post_type else "")
-        query = f"""
-        query GetPosts($siteName: String{pt_decl}, $postUrlContains: String, $lastModifiedPrefix: String, $first: Int!, $offset: Int!) {{
+        query = """
+        query GetPosts($siteName: String, $postType: String, $postUrlContains: String, $lastModifiedPrefix: String, $first: Int!, $offset: Int!) {
             postsConnection(
-                condition: {{{cond}}},
-                first: $first,
-                offset: $offset,
-                filter: {{
-                    postUrl: {{ includesInsensitive: $postUrlContains }},
-                    lastModifiedDate: {{ includesInsensitive: $lastModifiedPrefix }}
-                }},
+                condition: {siteName: $siteName, postType: $postType}, 
+                first: $first, 
+                offset: $offset, 
+                filter: { 
+                    postUrl: { includesInsensitive: $postUrlContains }, 
+                    lastModifiedDate: { includesInsensitive: $lastModifiedPrefix } 
+                }, 
                 orderBy: LAST_MODIFIED_DATE_DESC
-            ) {{
-                nodes {{
+            ) {
+                nodes {
                     postUrl
-                    postType
                     publishedDate
                     lastModifiedDate
-                    annotationsConnection {{
+                    annotationsConnection {
                         totalCount
-                    }}
-                    crawlMetadatum {{
+                    }
+                    crawlMetadatum {
                         htmlPath
                         crawlDate
-                    }}
-                }}
-            }}
-        }}
+                    }
+                }
+            }
+        }
         """
-
+        
         variables = {
             "siteName": site_name,
+            "postType": post_type,
             "postUrlContains": None,  # No URL filtering
             "lastModifiedPrefix": date,  # Filter by date
             "first": 100,  # Get up to 100 results per request
             "offset": 0
         }
-        if post_type:
-            variables["postType"] = post_type
         
         all_pages = []
         
@@ -149,7 +139,6 @@ class CrawlerGraphQLService:
             for node in nodes:
                 page_data = {
                     "url": node.get("postUrl"),
-                    "post_type": node.get("postType"),
                     "published_date": node.get("publishedDate"),
                     "last_modified_date": node.get("lastModifiedDate"),
                     "annotations_count": node.get("annotationsConnection", {}).get("totalCount", 0),
@@ -202,149 +191,74 @@ class CrawlerGraphQLService:
         logger.info(f"Found {len(all_pages)} pages updated in last {days} day(s)")
         return all_pages
     
-    # Sites we sweep when the caller doesn't pin a specific one. The crawler
-    # filters by siteName, so "all updated pages" means querying each site.
-    DEFAULT_SITE_NAMES = ("advisor", "health", "home", "betting")
-    # Guardrail: a wide date range * many sites = a lot of paginated GraphQL
-    # calls. Cap the span so a fat-fingered range can't hammer the endpoint.
-    MAX_RANGE_DAYS = 92
-
-    def get_updated_pages_in_range(
-        self,
-        start_date: str,
-        end_date: str,
-        site_names: Optional[List[str]] = None,
-        post_type: Optional[str] = None,
-    ) -> List[Dict]:
-        """Get pages whose lastModifiedDate falls in [start_date, end_date] (inclusive).
-
-        Dates are YYYY-MM-DD. Sweeps each day x each site, dedupes by URL keeping
-        the most recent lastModifiedDate, and returns newest-first. If site_names
-        is omitted, DEFAULT_SITE_NAMES are swept.
-        """
-        sites = [s for s in (site_names or self.DEFAULT_SITE_NAMES) if s]
-        try:
-            sd = datetime.strptime(start_date, "%Y-%m-%d").date()
-            ed = datetime.strptime(end_date, "%Y-%m-%d").date()
-        except (TypeError, ValueError):
-            logger.error(f"Bad date range: start={start_date} end={end_date}")
-            return []
-        if ed < sd:
-            sd, ed = ed, sd
-        if (ed - sd).days > self.MAX_RANGE_DAYS:
-            logger.warning(
-                f"Range {sd}..{ed} exceeds {self.MAX_RANGE_DAYS} days; clamping start."
-            )
-            sd = ed - timedelta(days=self.MAX_RANGE_DAYS)
-
-        merged: Dict[str, Dict] = {}
-        cursor = sd
-        while cursor <= ed:
-            ds = cursor.strftime("%Y-%m-%d")
-            for site in sites:
-                for page in self.get_updated_pages(ds, site_name=site, post_type=post_type):
-                    url = page.get("url")
-                    if not url:
-                        continue
-                    page = {**page, "site_name": site}
-                    prev = merged.get(url)
-                    if prev is None or (page.get("last_modified_date") or "") > (prev.get("last_modified_date") or ""):
-                        merged[url] = page
-            cursor += timedelta(days=1)
-
-        pages = sorted(
-            merged.values(),
-            key=lambda p: p.get("last_modified_date") or "",
-            reverse=True,
-        )
-        logger.info(f"Found {len(pages)} unique pages updated {sd}..{ed} across sites {sites}")
-        return pages
-
-    def get_posts_by_url(
-        self,
-        site_name: str,
-        post_url_contains: str,
-        limit: int = 1,
-        post_type: Optional[str] = None,
-    ) -> List[Dict]:
+    def get_posts_by_url(self, site_name: str, post_url_contains: str, limit: int = 1) -> List[Dict]:
         """
         Get posts by URL pattern
-
+        
         Args:
             site_name: Site name to filter by
             post_url_contains: URL pattern to search for
             limit: Maximum number of results
-            post_type: Post type to filter by (e.g. "SEM", "SEO"). None = all
-                types. A hardcoded "SEM" filter silently hides SEO pages (e.g.
-                /advisor/banking/best-credit-unions is postType SEO), so the
-                default is None to return everything.
-
+            
         Returns:
             List of matching page dictionaries
         """
-        # Only declare/condition $postType when the caller pins one — an unused
-        # variable trips GraphQL validation and a null condition matches IS NULL.
-        pt_decl = ", $postType: String" if post_type else ""
-        cond = "siteName: $siteName" + (", postType: $postType" if post_type else "")
-        query = f"""
-        query GetPosts($siteName: String{pt_decl}, $postUrlContains: String, $first: Int!, $offset: Int!) {{
+        query = """
+        query GetPosts($siteName: String, $postType: String, $postUrlContains: String, $first: Int!, $offset: Int!) {
             postsConnection(
-                condition: {{{cond}}},
-                first: $first,
-                offset: $offset,
-                filter: {{
-                    postUrl: {{ includesInsensitive: $postUrlContains }}
-                }},
+                condition: {siteName: $siteName, postType: $postType}, 
+                first: $first, 
+                offset: $offset, 
+                filter: { 
+                    postUrl: { includesInsensitive: $postUrlContains }
+                }, 
                 orderBy: LAST_MODIFIED_DATE_DESC
-            ) {{
-                nodes {{
+            ) {
+                nodes {
                     postUrl
-                    postType
                     publishedDate
                     lastModifiedDate
-                    annotationsConnection {{
+                    annotationsConnection {
                         totalCount
-                    }}
-                    crawlMetadatum {{
+                    }
+                    crawlMetadatum {
                         htmlPath
                         crawlDate
-                    }}
-                }}
-            }}
-        }}
+                    }
+                }
+            }
+        }
         """
-
+        
         variables = {
             "siteName": site_name,
+            "postType": "SEM",
             "postUrlContains": post_url_contains,
             "first": limit,
             "offset": 0
         }
-        if post_type:
-            variables["postType"] = post_type
-
+        
         data = self._make_graphql_request(query, variables)
         if not data:
             return []
-
+        
         posts_connection = data.get("postsConnection")
         if not posts_connection:
             return []
-
+        
         nodes = posts_connection.get("nodes", [])
-
+        
         results = []
         for node in nodes:
             page_data = {
                 "url": node.get("postUrl"),
-                "post_type": node.get("postType"),
                 "published_date": node.get("publishedDate"),
                 "last_modified_date": node.get("lastModifiedDate"),
                 "annotations_count": node.get("annotationsConnection", {}).get("totalCount", 0),
                 "crawl_data": node.get("crawlMetadatum")
             }
             results.append(page_data)
-
+        
         return results
 
     def _infer_site_name_from_url(self, url: str) -> str:
@@ -367,17 +281,6 @@ class CrawlerGraphQLService:
             return "health"
         return "health"
 
-    @staticmethod
-    def _normalize_path(url: str) -> str:
-        """Reduce a URL to a comparable path: drop scheme/host, querystring,
-        fragment and any trailing slash, lowercased. Both our input and the
-        crawler's stored postUrl run through this so exact matching is robust to
-        trailing-slash / case differences.
-        """
-        u = (url or "").strip()
-        path = u.split(".com", 1)[-1] if ".com" in u else u
-        return path.split("?", 1)[0].split("#", 1)[0].rstrip("/").lower()
-
     def get_url_last_updated(self, url: str, site_name: Optional[str] = None) -> Optional[Dict]:
         """
         Get last updated date/time for a URL from the crawler (Method 2: by URL).
@@ -394,30 +297,15 @@ class CrawlerGraphQLService:
             return None
         url = url.strip()
         site = site_name or self._infer_site_name_from_url(url)
-        # Use path portion for search - crawler stores full URLs, includesInsensitive matches substring.
-        # Strip any querystring/fragment and the trailing slash: the crawler stores
-        # canonical URLs WITHOUT a trailing slash, so "/best-credit-unions/" would
-        # never match "/best-credit-unions".
-        target_path = self._normalize_path(url)
-        # includesInsensitive is a loose SUBSTRING match, so "/banking/best-banks"
-        # also matches "/banking/best-banks-in-ohio" et al. Ordered by
-        # last-modified-desc, the wrong (more recently changed) sibling floats to
-        # the top. So fetch a batch and pick the row whose path matches EXACTLY.
-        candidates = self.get_posts_by_url(site, target_path, limit=100)
-        if not candidates:
+        # Use path portion for search - crawler stores full URLs, includesInsensitive matches substring
+        post_url_contains = url.split(".com", 1)[-1] if ".com" in url else url
+        posts = self.get_posts_by_url(site, post_url_contains, limit=1)
+        if not posts:
             return None
-        p = next(
-            (c for c in candidates if self._normalize_path(c.get("url") or "") == target_path),
-            None,
-        )
-        if p is None:
-            # No exact match (only looser siblings). Don't return a different
-            # page — that's worse than admitting we didn't find it.
-            return None
+        p = posts[0]
         crawl_data = p.get("crawl_data") or {}
         return {
             "url": p.get("url"),
-            "post_type": p.get("post_type"),
             "published_date": p.get("published_date"),
             "last_modified_date": p.get("last_modified_date"),
             "crawl_date": crawl_data.get("crawlDate"),

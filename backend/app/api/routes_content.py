@@ -16,7 +16,7 @@ from app.models.db import get_session
 from app.models.tables import ContentPage, ContentPageExtract, ContentListing
 from app.utils.canonical import normalize_url, page_id_from_canonical
 
-router = APIRouter(prefix="/content-v1-api")
+router = APIRouter(prefix="/content-api")
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -130,10 +130,7 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
             #    be skipped on re-runs.
             print("[content_airtable_sync] preloading content_pages snapshot…")
             _set_progress("preloading_url_index")
-            # catalogued + status_code are read alongside the tracked metadata
-            # cols (but handled separately from the metadata diff): we use them
-            # to decide whether Airtable's crawl status may seed status_code.
-            select_cols = "id, url, catalogued, status_code, " + ", ".join(TRACKED_COLS)
+            select_cols = "id, url, " + ", ".join(TRACKED_COLS)
             existing_rows = session.execute(sa.text(f"SELECT {select_cols} FROM content_pages")).fetchall()
             url_to_row: dict[str, dict] = {}
             for row in existing_rows:
@@ -142,9 +139,7 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
                     continue
                 snapshot = {
                     "id": row[0],
-                    "_catalogued": row[2],
-                    "_status_code": row[3],
-                    **{col: row[i + 4] for i, col in enumerate(TRACKED_COLS)},
+                    **{col: row[i + 2] for i, col in enumerate(TRACKED_COLS)},
                 }
                 url_to_row[u] = snapshot
                 if u.endswith("/"):
@@ -258,18 +253,6 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
                             continue
                         if existing.get(k) != new_v:
                             diff[k] = new_v
-                    # Seed status_code from Airtable's crawl column ONLY while we
-                    # haven't catalogued the page ourselves. Once catalogued,
-                    # the live runtime status (set by _persist_page_http_status
-                    # during extraction) is authoritative and must not be
-                    # clobbered by Airtable's potentially-staler crawl.
-                    at_status = rec.get("status_code")
-                    if (
-                        at_status
-                        and (existing.get("_catalogued") or 0) == 0
-                        and existing.get("_status_code") != at_status
-                    ):
-                        diff["status_code"] = at_status
                     if not diff:
                         skipped_unchanged += 1
                         continue
@@ -284,7 +267,7 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
                         "page_id": new_id,
                         "url": norm,
                         "canonical_url": norm,
-                        "status_code": (rec.get("status_code") or 0),
+                        "status_code": 0,
                         "catalogued": 0,
                         "first_seen": date.today(),
                         "last_seen": date.today(),
