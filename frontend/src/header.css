@@ -97,6 +97,33 @@
     width: 32px;
     height: 32px;
   }
+
+  /* ── Blue chrome — scoped to the /content subtree ──────────────────────────
+     The /content area uses a blue-anchored design system. When the route is
+     active, app/content/layout.tsx adds `cx-blue-chrome` to <body>, which
+     recolours the otherwise-orange header chrome to match. Everything else in
+     the app keeps the original orange gradient. */
+  body.cx-blue-chrome .header-nav-icon-btn {
+    background-image: linear-gradient(90deg, #60a5fa 0%, #2563eb 50%, #1e3a8a 100%) !important;
+  }
+
+  body.cx-blue-chrome .header-nav-icon-btn--ghost {
+    background-image: none !important;
+    background-color: #ffffff !important;
+    border: 1px solid #e5e7eb !important;
+    color: #2563eb !important;
+  }
+
+  body.cx-blue-chrome .header-nav-icon-btn--ghost:hover,
+  body.cx-blue-chrome .header-nav-icon-btn--ghost:focus {
+    background-color: #eff6ff !important;
+    border-color: #2563eb !important;
+    color: #1e3a8a !important;
+  }
+
+  body.cx-blue-chrome .header-nav-whats-new .ant-badge-dot {
+    background: #2563eb !important;
+  }
   
   .header-title {
     color: #333333;

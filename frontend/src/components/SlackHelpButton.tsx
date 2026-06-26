@@ -1,10 +1,33 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
+import { usePathname } from 'next/navigation'
 
 export default function SlackHelpButton() {
   const [isOpen, setIsOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+
+  // The /content subtree uses a blue-anchored design system; everywhere else
+  // keeps the original orange gradient. usePathname() returns the path without
+  // the /catalogue basePath, so the route reads as /content here.
+  const pathname = usePathname()
+  const isBlue = pathname?.startsWith('/content') ?? false
+
+  const buttonGradient = isBlue
+    ? 'linear-gradient(90deg, #60a5fa 0%, #2563eb 50%, #1e3a8a 100%)'
+    : 'linear-gradient(90deg, #F7971E 0%, #FF512F 50%, #DD2476 100%)'
+  const mentionGradient = isBlue
+    ? 'linear-gradient(90deg, #2563eb 0%, #1e3a8a 100%)'
+    : 'linear-gradient(90deg, #F7971E 0%, #FF512F 100%)'
+  const buttonShadow = isBlue
+    ? '0 4px 12px rgba(37, 99, 235, 0.35)'
+    : '0 4px 12px rgba(221, 36, 118, 0.35)'
+  const buttonShadowHover = isBlue
+    ? '0 6px 16px rgba(37, 99, 235, 0.45)'
+    : '0 6px 16px rgba(221, 36, 118, 0.45)'
+  const popupShadow = isBlue
+    ? '0 10px 40px rgba(37, 99, 235, 0.12)'
+    : '0 10px 40px rgba(247, 151, 30, 0.12)'
 
   // Close popup when clicking outside
   useEffect(() => {
@@ -35,7 +58,7 @@ export default function SlackHelpButton() {
             width: '320px',
             backgroundColor: 'white',
             borderRadius: '12px',
-            boxShadow: '0 10px 40px rgba(247, 151, 30, 0.12)',
+            boxShadow: popupShadow,
             padding: '20px',
             border: '1px solid #eef0f4',
             opacity: 1,
@@ -73,7 +96,7 @@ export default function SlackHelpButton() {
               }}
             >
               <span style={{
-                background: 'linear-gradient(90deg, #F7971E 0%, #FF512F 100%)',
+                background: mentionGradient,
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent',
                 backgroundClip: 'text',
@@ -102,7 +125,7 @@ export default function SlackHelpButton() {
               }}
             >
               <span style={{
-                background: 'linear-gradient(90deg, #F7971E 0%, #FF512F 100%)',
+                background: mentionGradient,
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent',
                 backgroundClip: 'text',
@@ -131,7 +154,7 @@ export default function SlackHelpButton() {
               }}
             >
               <span style={{
-                background: 'linear-gradient(90deg, #F7971E 0%, #FF512F 100%)',
+                background: mentionGradient,
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent',
                 backgroundClip: 'text',
@@ -148,23 +171,23 @@ export default function SlackHelpButton() {
           width: '44px',
           height: '44px',
           borderRadius: '50%',
-          background: 'linear-gradient(90deg, #F7971E 0%, #FF512F 50%, #DD2476 100%)',
+          background: buttonGradient,
           border: 'none',
           cursor: 'pointer',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          boxShadow: '0 4px 12px rgba(221, 36, 118, 0.35)',
+          boxShadow: buttonShadow,
           transition: 'box-shadow 0.2s ease, transform 0.2s ease',
           transform: 'scale(1)',
         }}
         onMouseEnter={(e) => {
           e.currentTarget.style.transform = 'scale(1.05)'
-          e.currentTarget.style.boxShadow = '0 6px 16px rgba(221, 36, 118, 0.45)'
+          e.currentTarget.style.boxShadow = buttonShadowHover
         }}
         onMouseLeave={(e) => {
           e.currentTarget.style.transform = 'scale(1)'
-          e.currentTarget.style.boxShadow = '0 4px 12px rgba(221, 36, 118, 0.35)'
+          e.currentTarget.style.boxShadow = buttonShadow
         }}
         aria-label="Report a bug or contact support"
       >
