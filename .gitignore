@@ -76,23 +76,3 @@ backend/export_*.py
 backend/delete_*.py
 backend/fix_*.py
 *.log
-
-# Scratch / one-off investigation scripts and dumps (never deploy)
-backend/_*.py
-backend/diag_*.py
-backend/*transposed*.py
-backend/*.tsv
-backend/nohup.out
-backend/s3_html_downloads/
-backend/accounts_map.json
-
-# Root-level scratch artifacts
-/package-lock.json
-/design.md
-/fix-inotify.sh
-/residue_recent_recrawled.csv
-/troublesome_extracts.csv
-/troublesome_recrawl.csv
-
-# Local editor / agent tooling
-.vibestar/

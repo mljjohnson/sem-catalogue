@@ -161,47 +161,6 @@ Resources:
       LogGroupName: !Sub '/ecs/sem-catalogue/bigquery-cleanup/${Environment}'
       RetentionInDays: 30
 
-  # Task Definition for Google Ads Sync
-  # Re-pulls the last 3 days of landing_page_view data across every leaf
-  # account, upserts into page_ads_traffic, then rebuilds page_publish_status.
-  # --days 3 gives a 2-day cushion for late-arriving Google Ads metrics and
-  # for catching any missed days from a previous failed run.
-  GoogleAdsSyncTaskDefinition:
-    Type: AWS::ECS::TaskDefinition
-    Properties:
-      Family: !Sub 'sem-catalogue-google-ads-sync-${Environment}'
-      NetworkMode: awsvpc
-      RequiresCompatibilities:
-        - FARGATE
-      Cpu: 512
-      Memory: 1024
-      ExecutionRoleArn: !Ref TaskExecutionRoleArn
-      ContainerDefinitions:
-        - Name: google-ads-sync
-          Image: !Sub '${ImageRepository}:${ImageTag}'
-          Essential: true
-          Command:
-            - python
-            - -m
-            - scripts.sync_google_ads_backfill
-            - --days
-            - "3"
-          Environment:
-            - Name: ENVIRONMENT
-              Value: !Ref Environment
-          LogConfiguration:
-            LogDriver: awslogs
-            Options:
-              awslogs-group: !Ref GoogleAdsSyncLogGroup
-              awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: ecs
-
-  GoogleAdsSyncLogGroup:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub '/ecs/sem-catalogue/google-ads-sync/${Environment}'
-      RetentionInDays: 30
-
   # EventBridge Schedule for Airtable Sync (daily at 2:00 AM UTC)
   AirtableSyncSchedule:
     Type: AWS::Events::Rule

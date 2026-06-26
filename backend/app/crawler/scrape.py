@@ -7,62 +7,10 @@ from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_
 
 from app.core.config import settings
 from app.utils.canonical import url_has_check_b
-from app.utils.s3_utils import (
-    ARCHIVE_ERROR,
-    fetch_html_from_s3,
-    fetch_html_from_s3_ex,
-)
+from app.utils.s3_utils import fetch_html_from_s3
 
 
 SCRAPINGBEE_ENDPOINT = "https://app.scrapingbee.com/api/v1/"
-
-# Forbes whitelists this UA at their CDN — plain httpx requests with this UA
-# bypass Cloudflare bot protection and return real HTTP status codes (301, 404,
-# 200 etc.) with no ScrapingBee credits required.
-FORBES_INTERNAL_UA = "ForbesInternalMarketplaceBotUA"
-_FORBES_STATUS_HEADERS = {
-    "User-Agent": FORBES_INTERNAL_UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-}
-
-# Limits concurrent outbound GET requests for the redirect precheck. Firing
-# many simultaneously (e.g. bulk catalogue of 10+ URLs) triggers Forbes CDN
-# rate-limiting — requests return 0 (network failure) and fall through to
-# ScrapingBee unnecessarily. 3 in-flight at once is enough to stay fast while
-# keeping well under any per-IP burst threshold.
-_STATUS_CHECK_SEM = asyncio.Semaphore(3)
-
-
-async def forbes_status_check(url: str, timeout_s: int = 10) -> tuple[int, str | None]:
-    """Free status pre-check for Forbes URLs using the internal whitelisted UA.
-
-    Returns (status_code, redirect_location_or_None).
-    - 200 → page is live at this URL
-    - 301/302 → redirect; location is the destination
-    - 404 → page gone
-    - 0   → request failed (network error, timeout) — caller should fall through
-
-    Does NOT follow redirects so we get the real first-hop status code.
-    Costs zero ScrapingBee credits.
-    """
-    async with _STATUS_CHECK_SEM:
-        try:
-            async with httpx.AsyncClient(
-                follow_redirects=False,
-                timeout=httpx.Timeout(connect=5.0, read=timeout_s, write=5.0, pool=None),
-                headers=_FORBES_STATUS_HEADERS,
-            ) as client:
-                resp = await client.get(url)
-                location = resp.headers.get("location") or None
-                logger.info(
-                    "forbes_status_check url={} status={} location={}",
-                    url, resp.status_code, location or "—",
-                )
-                return resp.status_code, location
-        except Exception as e:
-            logger.warning("forbes_status_check failed url={} err={}", url, e)
-            return 0, None
 
 # Anything shorter than this is treated as a partial/broken S3 archive and we
 # fall back to ScrapingBee. Matches the legacy threshold.
@@ -99,9 +47,6 @@ async def _fetch_html_scrapingbee(
         "wait": SCRAPINGBEE_JS_WAIT_MS,
         "timeout": str(int(timeout_s * 1000)),
         "transparent_status_code": "true",
-        # Forward the Forbes internal whitelisted UA so the CDN treats us as
-        # a trusted internal bot rather than an unknown scraper.
-        "forward_headers": "true",
     }
     if country_code:
         params["country_code"] = country_code
@@ -109,10 +54,8 @@ async def _fetch_html_scrapingbee(
     timeout = httpx.Timeout(
         connect=SCRAPINGBEE_CONNECT_TIMEOUT_S, read=timeout_s, write=10.0, pool=None
     )
-    # Spb-User-Agent is forwarded to the origin when forward_headers=true.
-    sb_headers = {"Spb-User-Agent": FORBES_INTERNAL_UA}
 
-    async with httpx.AsyncClient(timeout=timeout, headers=sb_headers) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(SCRAPINGBEE_HTML_MAX_ATTEMPTS),
@@ -257,22 +200,11 @@ async def _fetch_html_scrapingbee(
 
 async def scrapingbee_peek_redirect(url: str, timeout_s: int = 20) -> tuple[int, str | None]:
     """
-    Cheap status pre-check via ScrapingBee (render_js=false, ~1 credit).
-    Returns (status_code, resolved_url_or_none).
-
-    Status 0 = inconclusive (ScrapingBee API error, not an origin response — caller
-    should fall through to the full fetch rather than treating the URL as unreachable).
-
-    NOTE: `follow_redirect=false` is NOT supported on our ScrapingBee plan and returns
-    a 400 "Unknown field" error. We use `Spb-Initial-Status-Code` instead — ScrapingBee
-    follows redirects and lands on the final page, but this header preserves the
-    first-hop status code (301/302/404/200/etc.) from the origin.
-
-    Returns the raw first-hop status from the origin:
-    - 200 → page is live at this URL
-    - 301/302/3xx → redirected (resolved_url is the final destination)
-    - 404 → page gone
-    - 403 → blocked at CDN/WAF level (page may exist — full premium fetch may get through)
+    Cheap pre-check via ScrapingBee with `follow_redirect=false`. Costs ~1 credit.
+    Returns (status_code, location_header). Status 0 = peek itself failed.
+    Used to detect 301s up-front before the main JS-rendered fetch — Forbes
+    sometimes blocks our subsequent attempts with 403 even when the origin's
+    first response was a 301.
     """
     if not settings.scrapingbee_api_key:
         return 0, None
@@ -282,21 +214,18 @@ async def scrapingbee_peek_redirect(url: str, timeout_s: int = 20) -> tuple[int,
         "url": url,
         "render_js": "false",
         "block_resources": "true",
+        "follow_redirect": "false",
         "transparent_status_code": "true",
         "timeout": str(int(timeout_s * 1000)),
-        "forward_headers": "true",
-        # NOTE: follow_redirect=false is NOT supported on our plan — do not add it.
     }
     timeout = httpx.Timeout(connect=SCRAPINGBEE_CONNECT_TIMEOUT_S, read=timeout_s, write=10.0, pool=None)
     try:
-        async with httpx.AsyncClient(timeout=timeout, headers={"Spb-User-Agent": FORBES_INTERNAL_UA}) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.get(SCRAPINGBEE_ENDPOINT, params=params)
-            # Spb-Initial-Status-Code = the first-hop HTTP status from the origin
-            # before ScrapingBee followed any redirects. This is the most reliable
-            # signal: 301/404 etc. even though ScrapingBee lands on the final page.
-            initial = resp.headers.get("Spb-Initial-Status-Code")
+            # When follow_redirect=false and the origin returns 3xx, ScrapingBee
+            # surfaces that status and the Location header.
             origin = resp.headers.get("X-Scrapingbee-Status") or resp.headers.get("X-Scrapingbee-Status-Code")
-            resolved_url = resp.headers.get("Spb-Resolved-Url")
+            initial = resp.headers.get("Spb-Initial-Status-Code")
             origin_code = None
             try:
                 if initial:
@@ -305,29 +234,10 @@ async def scrapingbee_peek_redirect(url: str, timeout_s: int = 20) -> tuple[int,
                     origin_code = int(origin)
             except Exception:
                 origin_code = None
-
-            if origin_code:
-                logger.info(
-                    "Peek url={} initial_status={} resolved={} sb_status={}",
-                    url, origin_code, resolved_url or "—", resp.status_code,
-                )
-                return origin_code, resolved_url
-
-            # No origin status surfaced. A 2xx from ScrapingBee means it reached
-            # the page cleanly — treat as 200.
-            if 200 <= resp.status_code < 300:
-                logger.info("Peek url={} status=200 (sb_clean) resolved={}", url, resolved_url or "—")
-                return resp.status_code, resolved_url
-
-            # Any other ScrapingBee-level error (4xx, 5xx from SB itself) is
-            # inconclusive — don't mark the URL as dead based on a proxy error.
-            body_preview = (resp.text[:200] or "").replace("\n", " ")
-            logger.warning(
-                "Peek INCONCLUSIVE — ScrapingBee returned {} with no origin status. "
-                "Falling back to full fetch. url={} body={}",
-                resp.status_code, url, body_preview,
-            )
-            return 0, None
+            status = origin_code if origin_code else resp.status_code
+            location = resp.headers.get("Spb-Resolved-Url") or resp.headers.get("Location")
+            logger.info("Peek url={} status={} location={}", url, status, location or "?")
+            return status, location
     except Exception as e:
         logger.warning("Peek failed url={} err={}", url, e)
         return 0, None
@@ -338,65 +248,25 @@ async def fetch_html(
     render_js: bool = True,
     country_code: Optional[str] = None,
     timeout_s: int = DEFAULT_HTML_READ_TIMEOUT_S,
-    force_live: bool = False,
-    meta: Optional[dict] = None,
 ) -> tuple[int, str, Optional[str]]:
     """HTML for cataloguing and tools.
 
     - URLs with `?check=b`: ScrapingBee only (S3 archive rarely matches CMS variants).
-    - force_live=True: skip S3 entirely and fetch live via ScrapingBee. Use when
-      the S3 archive is stale (e.g. page was updated after the last crawl).
     - Other URLs: read from the S3 archive first; fall back to ScrapingBee
       only if the archive is missing or smaller than MIN_S3_HTML_BYTES.
 
     The S3 path is what's protecting us from Forbes anti-bot blocks while ScrapingBee
     is being aggressively rate-limited.
-
-    `meta`: optional caller-supplied dict. When provided, it's populated with
-    `archive_status` ("hit"/"miss"/"error"/"skipped") and, on error,
-    `archive_error` (the S3 error code). This lets callers distinguish a genuine
-    archive MISS from an S3 ACCESS error (expired creds / AccessDenied) instead of
-    treating both as "no archive" — both still fall back to ScrapingBee, but the
-    error case can now be surfaced (task #22). Existing callers that don't pass
-    `meta` are unaffected.
     """
     if url_has_check_b(url):
         logger.info("fetch_html: check=b URL, ScrapingBee only | url={} render_js={}", url, render_js)
-        if meta is not None:
-            meta["archive_status"] = "skipped"
         return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
 
-    if force_live:
-        logger.info("fetch_html: force_live=True, skipping S3 | url={}", url)
-        if meta is not None:
-            meta["archive_status"] = "skipped"
-        return await _fetch_html_scrapingbee(url, render_js, country_code, timeout_s)
-
-    archive_status = ARCHIVE_ERROR
-    archive_detail: Optional[str] = None
     try:
-        html_s3, s3_last_modified, archive_status, archive_detail = await asyncio.to_thread(
-            fetch_html_from_s3_ex, url
-        )
+        html_s3, s3_last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
     except Exception as e:  # noqa: BLE001
         logger.warning("fetch_html: S3 read raised, falling back to ScrapingBee | url={} err={}", url, e)
-        html_s3, s3_last_modified, archive_status, archive_detail = None, None, ARCHIVE_ERROR, type(e).__name__
-
-    if meta is not None:
-        meta["archive_status"] = archive_status
-        if archive_detail:
-            meta["archive_error"] = archive_detail
-
-    # An S3 ACCESS error (not a miss) means our archive path is broken — log it
-    # loudly and distinctly so it doesn't hide behind the routine "S3 miss" line
-    # below. We still fall through to ScrapingBee so cataloguing isn't blocked,
-    # but a sustained run of these means credentials/KMS need attention.
-    if archive_status == ARCHIVE_ERROR:
-        logger.warning(
-            "fetch_html: S3 ACCESS ERROR (not a miss) | url={} detail={} — "
-            "falling back to ScrapingBee (archive path is degraded)",
-            url, archive_detail or "unknown",
-        )
+        html_s3, s3_last_modified = None, None
 
     if html_s3 and len(html_s3) >= MIN_S3_HTML_BYTES:
         logger.info(
@@ -466,19 +336,14 @@ async def fetch_screenshot(
     height: int = 2000,
     full_page: bool = True,
     timeout_s: int = DEFAULT_SCREENSHOT_READ_TIMEOUT_S,
-    force_live: bool = False,
 ) -> bytes:
     """Capture a full-page screenshot.
 
     - URLs with `?check=b`: ScrapingBee only (S3 archive rarely matches CMS variants).
-    - `force_live=True`: skip the S3 archive entirely and go straight to ScrapingBee
-      (use when the archive may be stale and you want the truly-live page).
     - Other URLs: try S3 archive + local Playwright render first; fall back to
       ScrapingBee if the archive is missing or the render fails.
     """
-    if force_live:
-        logger.info("fetch_screenshot: force_live, ScrapingBee only | url={}", url)
-    elif not url_has_check_b(url):
+    if not url_has_check_b(url):
         png = await _screenshot_from_s3(url, width, height, timeout_s)
         if png:
             return png

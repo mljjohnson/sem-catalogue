@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
 from sqlalchemy import JSON, Boolean, Column, Date, DateTime, Integer, String, Text
-from sqlalchemy.orm import declarative_base, deferred
+from sqlalchemy.orm import declarative_base
 
 
 Base = declarative_base()
@@ -57,7 +57,6 @@ class Product(Base):
     item_id = Column(String(64), nullable=False, unique=True, index=True)
     product_name = Column(String(255), nullable=False)
     brand_name = Column(String(255), nullable=True)
-    brand_id = Column(String(64), nullable=True, index=True)  # PCat brandIdentifier
     affiliate_url = Column(Text(), nullable=True)  # canonical
     created_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=True)
@@ -131,33 +130,6 @@ class ContentPage(Base):
     brand = Column(String(255), nullable=True)
     page_type = Column(String(128), nullable=True, index=True)  # DE: Page Type from Airtable
     page_status = Column(String(50), nullable=True)
-    # Manual pruning: a human marked this URL "don't care" so it's hidden from
-    # the workspace and never catalogued/healed. Reversible (see routes_inventory).
-    # Rule-based exclusions live in ContentExclusionRule and are applied on top of
-    # this flag at query/selection time, so a URL can be excluded by EITHER.
-    excluded = Column(Boolean, nullable=False, default=False, index=True)
-    excluded_reason = Column(String(255), nullable=True)
-    excluded_at = Column(DateTime, nullable=True)
-
-
-class ContentExclusionRule(Base):
-    """A reusable rule that excludes whole buckets of content pages.
-
-    e.g. field="page_type", value="Calculator" hides every calculator page (and
-    any future Airtable-synced calculator pages) without per-URL clicks. Applied
-    dynamically wherever pages are listed or selected for cataloguing/heal, so
-    new matching URLs are auto-excluded with no backfill step.
-    """
-
-    __tablename__ = "content_exclusion_rules"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    # Which ContentPage attribute the rule matches on.
-    field = Column(String(32), nullable=False)   # page_type | vertical | primary_category | status_code
-    value = Column(String(255), nullable=False)  # the matched value (string; status_code compared as text)
-    reason = Column(String(255), nullable=True)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    created_by = Column(String(255), nullable=True)
 
 
 class ContentPageExtract(Base):
@@ -246,92 +218,11 @@ class ContentBetaRun(Base):
     url = Column(Text, nullable=False)
     run_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
     model_name = Column(String(128), nullable=True)
-    # Which extraction pipeline produced this run: "llm" (extract_beta, one
-    # OpenAI call) or "deterministic" (extract_deterministic, no model call).
-    # Mirrors debug["engine"] but promoted to a real indexed column so the
-    # workspace can aggregate/section by engine in SQL. Rows predating this
-    # column default to "llm".
-    engine = Column(String(32), nullable=False, default="llm", server_default="llm", index=True)
     contexts_sent = Column(Integer, nullable=False, default=0)
     cards_returned = Column(Integer, nullable=False, default=0)
     cards = Column(JSON, nullable=False, default=list)
-    # The deterministic DOM-harvested components actually sent to the LLM
-    # (one per context_number). Stored so the UI / self-heal can see exactly
-    # what the model was looking at — the LLM never sees the page, only these.
-    # Deferred: the per-card DOM snippets are the heaviest column on the row and
-    # are ONLY read by the run-contexts detail endpoint. Loading them on every
-    # list / history / poll query was dragging megabytes across the VPN per
-    # request. Deferred => loaded lazily only when `.contexts` is actually
-    # accessed (get_run_contexts), never on list/summary queries.
-    contexts = deferred(Column(JSON, nullable=True))
     debug = Column(JSON, nullable=False, default=dict)
     validation = Column(JSON, nullable=True)  # Latest validation result (vision LLM check)
-    # Human-review verdict — recorded against the specific run a reviewer
-    # signed off on. Re-cataloguing produces a new row so prior approvals
-    # aren't silently invalidated. status: pass | needs_work | fail
-    human_review_status = Column(String(32), nullable=True)
-    human_reviewed_by = Column(String(255), nullable=True)
-    human_reviewed_at = Column(DateTime, nullable=True)
-    human_review_notes = Column(Text, nullable=True)
-
-
-class ContentBetaReviewPool(Base):
-    """Curated set of URLs to review for each (page_type, vertical).
-
-    The review hub UI groups URLs by path so the team can systematically
-    work through every prompt-routing combination. Membership is decoupled
-    from the actual runs — adding/removing a URL here is just managing the
-    test set; the work itself is in content_beta_runs.
-    """
-
-    __tablename__ = "content_beta_review_pool"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    # us / uk / ca / au — derived from URL path tokens
-    region = Column(String(8), nullable=False, default="us")
-    page_type = Column(String(128), nullable=False)
-    vertical = Column(String(255), nullable=False)
-    url = Column(Text, nullable=False)
-    # Hashed URL for the UNIQUE(page_type, vertical, url_hash) constraint —
-    # MySQL can't put a UNIQUE on a TEXT column directly.
-    url_hash = Column(String(64), nullable=False)
-    page_id = Column(String(64), nullable=True)
-    added_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    added_by = Column(String(255), nullable=True)
-    notes = Column(Text, nullable=True)
-
-
-class ContentReviewIssue(Base):
-    """An issue flagged while reviewing a catalogued run — the 'issue bucket'.
-
-    While reviewing a run report the user can flag a specific component (or the
-    page as a whole) with a short comment. These accumulate into a bucket the
-    user can later review, copy as context, or hand off as a fix campaign.
-    Decoupled from runs by value (we snapshot url/vertical/etc.) so a flag
-    survives re-cataloguing.
-    """
-
-    __tablename__ = "content_review_issues"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    # The run the reviewer was looking at when they flagged (nullable so a flag
-    # outlives a deleted/re-catalogued run).
-    run_id = Column(Integer, nullable=True, index=True)
-    url = Column(Text, nullable=False)
-    vertical = Column(String(255), nullable=True)
-    page_type = Column(String(128), nullable=True)
-    region = Column(String(8), nullable=True)
-    engine = Column(String(32), nullable=False, default="deterministic")
-    # The specific component flagged, if any. card_type + index pinpoint it;
-    # component_label is a human-readable snapshot for the bucket list.
-    card_type = Column(String(64), nullable=True)
-    card_index = Column(Integer, nullable=True)
-    component_label = Column(Text, nullable=True)
-    comment = Column(Text, nullable=False)
-    status = Column(String(16), nullable=False, default="open", index=True)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    created_by = Column(String(255), nullable=True)
-    resolved_at = Column(DateTime, nullable=True)
 
 
 class AdminUser(Base):

@@ -17,30 +17,6 @@ from pyairtable import Table
 from app.core.config import settings
 
 
-def _parse_status_code(raw: Any) -> Optional[int]:
-    """Coerce Airtable's crawl status field into a single HTTP status int.
-
-    The "Status Code (from Crawl)" column is a lookup, so depending on
-    cell_format it arrives as a list (``['200']``, ``['200', '200']``,
-    ``['301']``) or a string (``"200"``, ``"200, 200"``, ``"301"``). We take
-    the FINAL hop (last code) as the page's effective status — a chain that
-    ends in 301 is a redirect; one ending in 200 resolves OK.
-    """
-    if raw is None:
-        return None
-    parts: List[Any]
-    if isinstance(raw, list):
-        parts = raw
-    else:
-        parts = str(raw).replace(",", " ").split()
-    codes: List[int] = []
-    for p in parts:
-        p = str(p).strip()
-        if p.isdigit():
-            codes.append(int(p))
-    return codes[-1] if codes else None
-
-
 class ContentAirtableService:
     """Service for the Content Catalogue Airtable table."""
 
@@ -119,18 +95,6 @@ class ContentAirtableService:
             if isinstance(value, str):
                 value = value.strip()
             out[target] = value
-
-        # Crawl-derived HTTP status — lets review seeding skip pages that
-        # already redirect (3xx) or 404 without spending a ScrapingBee credit.
-        # Fall back to 301 when a page is marked RETIRED but has no code
-        # (retired pages are redirected/dead in practice).
-        sc = _parse_status_code(fields.get("Status Code (from Crawl)"))
-        if sc is None:
-            lifecycle = fields.get("Lifecycle")
-            if isinstance(lifecycle, str) and lifecycle.strip().upper() == "RETIRED":
-                sc = 301
-        if sc is not None:
-            out["status_code"] = sc
         return out
 
 

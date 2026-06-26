@@ -7,13 +7,6 @@ from app.core.config import settings
 from app.api.routes import router as api_router
 from app.api.routes_content import router as content_router
 from app.api.routes_content_beta import router as content_beta_router
-from app.api.routes_content_beta import start_catalogue_dispatcher
-from app.api.routes_regression import router as regression_router
-from app.api.routes_vision import router as vision_router
-from app.api.routes_websearch import router as websearch_router
-from app.api.routes_workspace import router as workspace_router
-from app.api.routes_improve import router as improve_router
-from app.api.routes_inventory import router as inventory_router
 from app.models.db import engine
 from app.models.tables import Base
 
@@ -36,7 +29,6 @@ def check_and_create_tables():
             ContentPageExtract,
             ContentListing,
             ContentBetaRun,
-            ContentExclusionRule,
         )
         from app.models.page_groups import PageGroupLink
         from app.models.task_logs import TaskLog
@@ -61,7 +53,6 @@ def check_and_create_tables():
             "content_page_extracts",
             "content_listings",
             "content_beta_runs",
-            "content_exclusion_rules",
             "daily_tasks_control",
         }
         
@@ -125,62 +116,6 @@ def check_and_create_tables():
         # This is important for production where tables might be managed externally
 
 
-def ensure_content_page_columns():
-    """Add columns introduced after content_pages first shipped.
-
-    create_all() only creates missing TABLES, never alters existing ones, so new
-    columns on a table that already exists must be added explicitly. Idempotent:
-    we inspect the live columns and ADD only what's missing. Works on both MySQL
-    and SQLite (both support ADD COLUMN with a default).
-    """
-    try:
-        inspector = inspect(engine)
-        if "content_pages" not in set(inspector.get_table_names()):
-            return  # fresh DB: create_all already built it with all columns
-        existing = {c["name"] for c in inspector.get_columns("content_pages")}
-        # column name -> DDL type/default fragment
-        wanted = {
-            "excluded": "BOOLEAN NOT NULL DEFAULT 0",
-            "excluded_reason": "VARCHAR(255) NULL",
-            "excluded_at": "DATETIME NULL",
-        }
-        to_add = {c: ddl for c, ddl in wanted.items() if c not in existing}
-        if not to_add:
-            return
-        with engine.begin() as conn:
-            for col, ddl in to_add.items():
-                conn.execute(text(f"ALTER TABLE content_pages ADD COLUMN {col} {ddl}"))
-                logger.info(f"Added content_pages.{col}")
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"❌ Failed to ensure content_pages columns: {e}", exc_info=True)
-
-
-def ensure_content_beta_columns():
-    """Add columns introduced after content_beta_runs first shipped.
-
-    Same idempotent ADD-COLUMN pattern as ensure_content_page_columns: inspect
-    live columns, add only what's missing. Works on MySQL and SQLite.
-    """
-    try:
-        inspector = inspect(engine)
-        if "content_beta_runs" not in set(inspector.get_table_names()):
-            return  # fresh DB: create_all already built it with all columns
-        existing = {c["name"] for c in inspector.get_columns("content_beta_runs")}
-        wanted = {
-            # Full DOM-harvested contexts sent to the LLM (one per context_number).
-            "contexts": "JSON NULL",
-        }
-        to_add = {c: ddl for c, ddl in wanted.items() if c not in existing}
-        if not to_add:
-            return
-        with engine.begin() as conn:
-            for col, ddl in to_add.items():
-                conn.execute(text(f"ALTER TABLE content_beta_runs ADD COLUMN {col} {ddl}"))
-                logger.info(f"Added content_beta_runs.{col}")
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"❌ Failed to ensure content_beta_runs columns: {e}", exc_info=True)
-
-
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ACE-SEM API",
@@ -201,36 +136,17 @@ def create_app() -> FastAPI:
     app.include_router(api_router, prefix="/sem-api")
     app.include_router(content_router)
     app.include_router(content_beta_router)
-    app.include_router(regression_router)
-    app.include_router(vision_router)
-    app.include_router(websearch_router)
-    app.include_router(workspace_router)
-    app.include_router(improve_router)
-    app.include_router(inventory_router)
     # TEMP COMPAT: expose content routes under /sem-api/content-api/* as well.
     # TODO: Remove this alias once staging/proxy supports direct /content-api/* routing.
     app.include_router(content_router, prefix="/sem-api")
     app.include_router(content_beta_router, prefix="/sem-api")
-    app.include_router(regression_router, prefix="/sem-api")
-    app.include_router(vision_router, prefix="/sem-api")
-    app.include_router(websearch_router, prefix="/sem-api")
-    app.include_router(workspace_router, prefix="/sem-api")
-    app.include_router(improve_router, prefix="/sem-api")
-    app.include_router(inventory_router, prefix="/sem-api")
-
+    
     # Check and create tables on startup
     @app.on_event("startup")
     async def startup_event():
         logger.info("🚀 Starting up application...")
         check_and_create_tables()
-        ensure_content_page_columns()
-        ensure_content_beta_columns()
-        # Launch the persistent catalogue queue dispatcher. It recovers any
-        # orphaned in-flight runs from a previous process, then drains pending
-        # queued rows at a bounded per-engine rate. Must run inside the event
-        # loop, hence here rather than at import time.
-        start_catalogue_dispatcher()
-
+    
     return app
 
 
