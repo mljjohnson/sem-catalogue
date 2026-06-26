@@ -18,6 +18,20 @@ Entry format:
 
 ---
 
+## 2026-06-26 — `/content` catalogue page: filter + table UI polish (frontend only)
+
+Five UI tweaks to `frontend/app/content/page.tsx` (the `/catalogue/content` list). No backend change — the facets endpoint already returned `vertical_categories`.
+
+- **Cascading Vertical→Category.** New `categoryOptions` memo: when a Vertical is selected, the Category dropdown only offers categories within it (`facets.vertical_categories[vert]`), falling back to the full list otherwise. Vertical `onChange` also clears `primary_category` if it's not in the newly-chosen vertical, so the two filters can't contradict.
+- **Country selector → flag/globe buttons** (replaced the region `Select`). New `REGION_BUTTONS` const (Worldwide=globe first, then US/UK/CA/AU flag emojis). **Default region changed `us`→`all` (Worldwide)** — updated everywhere: initial state, `clearFilters`, `activeFilterCount` (`!== "all"`), region chip + its onClose, `REGION_LABELS.all` now "Worldwide". Plain flex row (gap 4), NOT `Space.Compact` — compact border-merge breaks when children are wrapped in `Tooltip`.
+- **More filter-header spacing.** Card body padding `18px`→`24px`; `cx-accent` divider margin `14px 0 16px`→`22px 0 22px`.
+- **Blue table header bar.** Main `Table` wrapped in a scoped `ConfigProvider` with `components.Table.headerBg=#1d4ed8, headerColor=#fff`. Scoped so the preview-modal table is unaffected.
+- **Icons** (in `WIDGET_LABELS`): product_card `AppstoreOutlined`→`IdcardOutlined` (was too like Tables); carousel_card `ThunderboltOutlined`→`SwapOutlined`; fpo `BulbOutlined`→`StarOutlined`. Tables (`TableOutlined`) unchanged. Swapped imports accordingly + added `GlobalOutlined`.
+
+tsc clean (only the pre-existing repo-wide implicit-any `r`/`n` render-param noise remains). Not committed.
+
+---
+
 ## 2026-06-26 — Session handoff: pid-report polish, component browser, event-loop fix (review/tidy/deploy prep)
 
 Context dump for the next session. Goal going forward: **review existing code,

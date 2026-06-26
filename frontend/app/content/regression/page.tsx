@@ -10,7 +10,7 @@ import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
 import {
   ExperimentOutlined, ThunderboltOutlined, DeleteOutlined, ReloadOutlined,
-  SafetycertificateOutlined, WarningOutlined, ArrowUpOutlined, ArrowDownOutlined,
+  SafetyCertificateOutlined, WarningOutlined, ArrowUpOutlined, ArrowDownOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
 
@@ -263,7 +263,7 @@ function FixturesTab({ onChanged }: { onChanged: () => void }) {
           <Checkbox checked={allowUnapproved} onChange={(e) => setAllowUnapproved(e.target.checked)}>
             Allow unapproved
           </Checkbox>
-          <Button type="primary" className="gradient-btn" loading={capturing} onClick={capture} icon={<SafetycertificateOutlined />}>
+          <Button type="primary" className="gradient-btn" loading={capturing} onClick={capture} icon={<SafetyCertificateOutlined />}>
             Freeze as golden
           </Button>
         </Space>
@@ -637,7 +637,7 @@ function CompareTab() {
             <Alert
               type={result.safe_to_apply ? "success" : "error"}
               showIcon
-              icon={result.safe_to_apply ? <SafetycertificateOutlined /> : <WarningOutlined />}
+              icon={result.safe_to_apply ? <SafetyCertificateOutlined /> : <WarningOutlined />}
               message={result.safe_to_apply
                 ? "Safe to apply — no section regressed beyond tolerance."
                 : `Not safe — ${result.regressed.length} section(s) regressed: ${result.regressed.join(", ")}`}

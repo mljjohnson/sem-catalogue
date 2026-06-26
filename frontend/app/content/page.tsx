@@ -813,31 +813,28 @@ export default function ContentBetaPagesPage() {
                 options={(facets.page_types || []).map((p) => ({ label: p, value: p }))}
               />
             </div>
-            <div style={{ gridColumn: "span 3" }}>
-              <Space.Compact block>
-                {REGION_BUTTONS.map((rb) => {
-                  const selected = filters.region === rb.value;
-                  return (
-                    <Tooltip key={rb.value} title={rb.title}>
-                      <Button
-                        style={{
-                          flex: 1, padding: 0,
-                          borderColor: selected ? "#1d4ed8" : undefined,
-                          background: selected ? "#eff6ff" : undefined,
-                          color: selected ? "#1d4ed8" : undefined,
-                          fontWeight: selected ? 700 : undefined,
-                          zIndex: selected ? 1 : undefined,
-                        }}
-                        onClick={() => setFilter({ region: rb.value })}
-                      >
-                        {rb.value === "all"
-                          ? <GlobalOutlined style={{ fontSize: 15 }} />
-                          : <span style={{ fontSize: 15, lineHeight: 1 }}>{rb.flag}</span>}
-                      </Button>
-                    </Tooltip>
-                  );
-                })}
-              </Space.Compact>
+            <div style={{ gridColumn: "span 3", display: "flex", gap: 4 }}>
+              {REGION_BUTTONS.map((rb) => {
+                const selected = filters.region === rb.value;
+                return (
+                  <Tooltip key={rb.value} title={rb.title}>
+                    <Button
+                      style={{
+                        flex: 1, padding: 0, minWidth: 0,
+                        borderColor: selected ? "#1d4ed8" : undefined,
+                        background: selected ? "#eff6ff" : undefined,
+                        color: selected ? "#1d4ed8" : undefined,
+                        fontWeight: selected ? 700 : undefined,
+                      }}
+                      onClick={() => setFilter({ region: rb.value })}
+                    >
+                      {rb.value === "all"
+                        ? <GlobalOutlined style={{ fontSize: 15 }} />
+                        : <span style={{ fontSize: 15, lineHeight: 1 }}>{rb.flag}</span>}
+                    </Button>
+                  </Tooltip>
+                );
+              })}
             </div>
             <div style={{ gridColumn: "span 3" }}>
               <Input.Search
