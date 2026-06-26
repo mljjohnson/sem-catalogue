@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# bin/launch — universal dev-environment launcher for this project.
+#
+# The PROJECT-CONVENTION is: every project has a `bin/launch` at its root.
+# You always run the same command (`bin/launch`) regardless of which repo
+# you're in. The contents of this file change per project; the invocation
+# does not.
+#
+# Tweaks live in the CONFIG block below. The rest of the file is generic
+# plumbing you can copy verbatim into any project.
+# ─────────────────────────────────────────────────────────────────────────
+
+set -euo pipefail
+
+# ── CONFIG (edit this block per project) ─────────────────────────────────
+
+# Where this file lives — the repo root by convention.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Each service is a name + working dir + command. They run in parallel
+# and their stdout is prefixed with the service name so you can tell
+# what's what. Order doesn't matter — they all start together.
+SERVICES=(
+  "backend|$ROOT/backend|ENV=development $ROOT/.venv/bin/uvicorn app.main:app --reload --reload-exclude 'app/ai/extract_beta.py' --reload-exclude 'app/ai/extract_beta_prompts.py' --port 8000"
+  "frontend|$ROOT/frontend|npm run dev"
+)
+
+# Print this once at startup so the user knows where things are.
+banner_lines=(
+  "backend   → http://localhost:8000/sem-api/docs"
+  "frontend  → http://localhost:3000"
+  "DB        → mysql on :3307 (docker-compose up db if not running)"
+)
+
+# ── PLUMBING (generic — copy verbatim to other projects) ─────────────────
+
+# Raise the file-descriptor soft limit. Next.js + Turbopack opens a LOT of
+# fds (one per watched file × node_modules sprawl) — the default 1024 ulimit
+# kills the dev server with "Too many open files (os error 24)". Soft limit
+# can be raised up to the hard limit without sudo.
+_hard_nofile=$(ulimit -Hn 2>/dev/null || echo 1024)
+if [[ "${_hard_nofile}" != "unlimited" && "${_hard_nofile}" -gt 1024 ]]; then
+  ulimit -n "${_hard_nofile}" 2>/dev/null || true
+elif [[ "${_hard_nofile}" == "unlimited" ]]; then
+  ulimit -n 65535 2>/dev/null || true
+fi
+
+# inotify is the other half — Turbopack watches files via inotify and the
+# Linux defaults are absurdly low for modern frontends. We can't change
+# these from a non-root script, so warn loudly if they look too small.
+# One-time fix (needs sudo):
+#   sudo sysctl -w fs.inotify.max_user_watches=524288
+#   sudo sysctl -w fs.inotify.max_user_instances=512
+#   echo -e "fs.inotify.max_user_watches=524288\nfs.inotify.max_user_instances=512" | sudo tee -a /etc/sysctl.conf
+#   sudo sysctl -p
+if [[ -r /proc/sys/fs/inotify/max_user_watches ]]; then
+  _watches=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)
+  _instances=$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 0)
+  if [[ "${_watches}" -lt 100000 || "${_instances}" -lt 256 ]]; then
+    echo -e "\033[33m⚠  inotify limits look low — Turbopack may crash with 'Too many open files'.\033[0m"
+    echo -e "   max_user_watches=${_watches}  max_user_instances=${_instances}"
+    echo -e "   Fix once (needs sudo):"
+    echo -e "     \033[2msudo sysctl -w fs.inotify.max_user_watches=524288\033[0m"
+    echo -e "     \033[2msudo sysctl -w fs.inotify.max_user_instances=512\033[0m"
+    echo -e "   To persist across reboots, append both to /etc/sysctl.conf then \`sudo sysctl -p\`.\n"
+  fi
+fi
+
+# Colour helpers — only emit colours if stdout is a tty.
+if [[ -t 1 ]]; then
+  c_dim="\033[2m"; c_bold="\033[1m"; c_reset="\033[0m"
+  c_cyan="\033[36m"; c_yellow="\033[33m"; c_green="\033[32m"; c_magenta="\033[35m"
+else
+  c_dim=""; c_bold=""; c_reset=""
+  c_cyan=""; c_yellow=""; c_green=""; c_magenta=""
+fi
+
+# Vibestar mode: when the shell is running inside a Vibestar PTY (the
+# backend sets VIBESTAR_URL on every spawned terminal) AND the `vibestar`
+# CLI is on PATH, spawn each service in its own Vibestar terminal tab
+# instead of multiplexing into this one. Lets you scroll / inspect /
+# kill each service independently in the UI.
+#
+# Fall-through when either condition is missing: the script behaves
+# identically to before — same prefixed-output multiplexing — so it
+# still works from plain WSL, SSH, cron, etc.
+if [[ -n "${VIBESTAR_URL:-}" ]] && command -v vibestar >/dev/null 2>&1; then
+  echo -e "${c_bold}launching ${ROOT##*/}${c_reset}  ${c_dim}(Vibestar mode)${c_reset}"
+  for line in "${banner_lines[@]}"; do
+    echo -e "  ${c_dim}·${c_reset} $line"
+  done
+  echo ""
+  for entry in "${SERVICES[@]}"; do
+    IFS='|' read -r name dir cmd <<<"$entry"
+    # Vibestar's --cwd is "subdir of the project" so strip the absolute
+    # project-root prefix. If the dir IS the project root, pass "." so the
+    # CLI doesn't try to resolve an empty path.
+    rel_dir="${dir#$ROOT/}"
+    [[ "$rel_dir" == "$dir" ]] && rel_dir="."  # no prefix stripped → already relative or equal to ROOT
+    [[ -z "$rel_dir" ]] && rel_dir="."
+    echo -e "  ${c_dim}→${c_reset} spawning ${c_bold}${name}${c_reset} in Vibestar terminal (cwd=$rel_dir)"
+    # The CLI accepts the command as a single string; quote it carefully
+    # so env-var prefixes (e.g. `ENV=development uvicorn …`) survive.
+    vibestar terminal spawn \
+      --title "$name" \
+      --cwd "$rel_dir" \
+      --command "$cmd" \
+      >/dev/null \
+      || echo -e "  ${c_dim}!  failed to spawn ${name} — falling back to in-terminal mode${c_reset}"
+  done
+  echo -e "\n${c_dim}Services spawned in the Terminals panel. Close them there to stop.${c_reset}"
+  exit 0
+fi
+
+# Round-robin through a small palette so each service has a distinct prefix colour.
+_palette=("$c_cyan" "$c_magenta" "$c_yellow" "$c_green")
+
+# Track child PIDs so we can kill them all on Ctrl+C.
+_pids=()
+
+cleanup() {
+  echo -e "\n${c_dim}stopping…${c_reset}"
+  # Kill the whole process group of each child — covers nested processes
+  # (e.g. npm run dev → next dev → turbopack workers).
+  for pid in "${_pids[@]:-}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
+  # Give them a beat to clean up, then SIGKILL stragglers.
+  sleep 0.5
+  for pid in "${_pids[@]:-}"; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
+  exit 0
+}
+trap cleanup INT TERM
+
+# Banner
+echo -e "${c_bold}launching ${ROOT##*/}${c_reset}  ${c_dim}($(date +%H:%M:%S))${c_reset}"
+for line in "${banner_lines[@]}"; do
+  echo -e "  ${c_dim}·${c_reset} $line"
+done
+echo -e "${c_dim}Ctrl+C stops everything.${c_reset}\n"
+
+# Launch each service. setsid puts it in its own process group so cleanup
+# can SIGTERM the whole tree on Ctrl+C — necessary because npm/next spawn
+# children that survive a plain TERM to the parent.
+i=0
+for entry in "${SERVICES[@]}"; do
+  IFS='|' read -r name dir cmd <<<"$entry"
+  colour="${_palette[$((i % ${#_palette[@]}))]}"
+  prefix="${colour}[${name}]${c_reset}"
+  # The eval is intentional — services may include env-var prefixes
+  # (e.g. `ENV=development uvicorn ...`) that need shell parsing.
+  setsid bash -c "cd \"$dir\" && eval \"$cmd\" 2>&1 | while IFS= read -r line; do echo -e \"$prefix \$line\"; done" &
+  _pids+=("$!")
+  i=$((i + 1))
+done
+
+# Wait for all children. If any one of them dies, we tear down the rest —
+# usually means a service crashed and we'd rather not leave the others
+# pointing at a missing dependency.
+wait -n 2>/dev/null || true
+cleanup

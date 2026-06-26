@@ -1,0 +1,1528 @@
+{
+  "case_id": "reverse-mortgage-pros-cons-c53d5d93",
+  "section": "mortgages",
+  "vertical_slug": "finserv",
+  "url": "https://www.forbes.com/advisor/mortgages/reverse-mortgage-pros-cons/",
+  "page_type": "Guide",
+  "vertical": "Finserv",
+  "region": "us",
+  "expected_cards": [
+    {
+      "has_cta": true,
+      "item_id": "Find Competitive Mortgage Rates Near You",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 1,
+      "card_type": "cta_builder",
+      "name_link": {
+        "url": "",
+        "text": "",
+        "follow": false,
+        "nofollow": false,
+        "link_type": "none"
+      },
+      "brand_name": "MRC",
+      "image_link": {
+        "url": "",
+        "text": "",
+        "follow": false,
+        "nofollow": false,
+        "link_type": "none"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://offers.mortgageresearch.com/mortgages/forbes/purchase/?src=forbes&utm_term=&utm_source=&utm_medium=&utm_campaign=featured-cta&lp_s1=FAbmzApyBKGNHAlZx8nTcy_z1yx2RhFf5Wo",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Find Competitive Mortgage Rates Near You",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 14,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "954293",
+      "network": "",
+      "cta_text": "Learn More",
+      "position": 1,
+      "card_type": "fpo",
+      "name_link": {
+        "url": "",
+        "text": "",
+        "follow": false,
+        "nofollow": false,
+        "link_type": "none"
+      },
+      "brand_name": "Mutual of Omaha Mortgage",
+      "image_link": {
+        "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub3=FBS&sub2=FAbmzApyBKGNHAlZx8nTcy_547oKM5dnvdV&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub3=FBS&sub2=FAbmzApyBKGNHAlZx8nTcy_EJrrKbIlZ5WV&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub3=FBS&sub2=FAbmzApyBKGNHAlZx8nTcy_ORJz0YzNX84A&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Learn More",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Mutual of Omaha Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 1,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Fairway Independent Mortgage",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 1,
+      "card_type": "table_widget_desk",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_I6CvrcGK7cKl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Fairway Independent Mortgage",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_A7JwYXqL4w35&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "5.0",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_T8R9jzm4MeIF&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Fairway Independent Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 8,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Mutual of Omaha Mortgage",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 2,
+      "card_type": "table_widget_desk",
+      "name_link": {
+        "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_lgejrIiZFrzp&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Mutual of Omaha Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Mutual of Omaha Mortgage",
+      "image_link": {
+        "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_3LwXZoR1r2qI&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "4.9",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OojYyUn3aAgJ&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Mutual of Omaha Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 9,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Guild Mortgage",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 3,
+      "card_type": "table_widget_desk",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_R7oZqATUyAo7&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Guild Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Guild Mortgage",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_g5pBUAQQc2ki&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "4.8",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_jihWSoWpsNao&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Guild Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 10,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Finance of America Reverse",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 4,
+      "card_type": "table_widget_desk",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_HYCLPOJzPUGw&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Finance of America Reverse",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Finance of America Reverse",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_0MJ5dFec2N3U&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "4.4",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_aYqxMC7IHmlq&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Finance of America Reverse",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 11,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Longbridge Financial",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 5,
+      "card_type": "table_widget_desk",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_qLCI3xb02Gfs&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Longbridge Financial",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Longbridge Financial",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_IWyt1KaMw1iJ&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "4.1",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_6nvRZLxG4WCM&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Longbridge Financial",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 12,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "All Reverse Mortgage, Inc.",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 6,
+      "card_type": "table_widget_desk",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_5twf05M4yfzH&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "All Reverse Mortgage, Inc.",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "All Reverse Mortgage, Inc.",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_jENh050YZelZ&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [],
+      "phone_links": [],
+      "star_rating": "4.1",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_n8SpqTTM6b2w&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "All Reverse Mortgage, Inc.",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 13,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Fairway Independent Mortgage",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 1,
+      "card_type": "table_widget_mob",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_JKNfrNKdUr20&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Fairway Independent Mortgage",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_QZ34pAqdBn16&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "5.0",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Fairway Independent Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 2,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Mutual of Omaha Mortgage",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 2,
+      "card_type": "table_widget_mob",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_JKNfrNKdUr20&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Mutual of Omaha Mortgage",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_QZ34pAqdBn16&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "4.9",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Mutual of Omaha Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 3,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Guild Mortgage",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 3,
+      "card_type": "table_widget_mob",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_JKNfrNKdUr20&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Guild Mortgage",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_QZ34pAqdBn16&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "4.8",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Guild Mortgage",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 4,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Finance of America Reverse",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 4,
+      "card_type": "table_widget_mob",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_JKNfrNKdUr20&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Finance of America Reverse",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_QZ34pAqdBn16&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "4.4",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Finance of America Reverse",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 5,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "Longbridge Financial",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 5,
+      "card_type": "table_widget_mob",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_JKNfrNKdUr20&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "Longbridge Financial",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_QZ34pAqdBn16&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "4.1",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "Longbridge Financial",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 6,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    },
+    {
+      "has_cta": true,
+      "item_id": "All Reverse Mortgage, Inc.",
+      "network": "",
+      "cta_text": "Compare Rates",
+      "position": 6,
+      "card_type": "table_widget_mob",
+      "name_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_JKNfrNKdUr20&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "Fairway Independent Mortgage",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "brand_name": "All Reverse Mortgage, Inc.",
+      "image_link": {
+        "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_QZ34pAqdBn16&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+        "text": "",
+        "follow": false,
+        "nofollow": true,
+        "link_type": "external"
+      },
+      "other_links": [
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Ukl4lNSF5hkr&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_Co2iXoW8g6Am&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Mutual of Omaha Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_GKUaRuDwAuRB&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_10mpx51w6uCb&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Guild Mortgage",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_S0t9giv7XOmx&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_jzSZOoQ8O13L&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Finance of America Reverse",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_468t07pyVe2c&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_bVZQ4prZ2Tds&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Longbridge Financial",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_PDJdpWcLbS7B&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_Z491Nu3qgcUR&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "All Reverse Mortgage, Inc.",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "phone_links": [],
+      "star_rating": "4.1",
+      "superlative": "",
+      "button_links": [
+        {
+          "url": "https://www.consumersadvocate.org/pr/x1427bd6bfb6?s1=FAbmzApyBKGNHAlZx8nTcy_YVsOFPmt6Pni&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.m2hf9trk.com/3LPDKC/J8P3N/?sub2=FAbmzApyBKGNHAlZx8nTcy_OcnXzwajS9LK&sub1=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/sc2f499e296a?s1=FAbmzApyBKGNHAlZx8nTcy_paEHxRNXFkGy&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/e9786861fe6a?s1=FAbmzApyBKGNHAlZx8nTcy_9doPt0LJlKWl&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/va2da3af2bc1?s1=FAbmzApyBKGNHAlZx8nTcy_XZVShUG5Al3e&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        },
+        {
+          "url": "https://www.consumersadvocate.org/pr/vd311caf6334?s1=FAbmzApyBKGNHAlZx8nTcy_qRousrCwJxlN&s2=%2Fadvisor%2Fmortgages%2Freverse-mortgage-pros-cons%2F",
+          "text": "Compare Rates",
+          "follow": false,
+          "nofollow": true,
+          "link_type": "external"
+        }
+      ],
+      "is_monetised": true,
+      "is_text_only": false,
+      "product_name": "All Reverse Mortgage, Inc.",
+      "has_promotion": false,
+      "is_image_only": false,
+      "context_number": 7,
+      "promotion_text": "",
+      "is_most_popular": false,
+      "listing_section": "main",
+      "carousel_rail_index": 0
+    }
+  ],
+  "source_run_id": 1442,
+  "approved_by": "workspace",
+  "captured_at": "2026-06-14T11:29:56.762609",
+  "notes": null,
+  "html_file": "reverse-mortgage-pros-cons-c53d5d93.html.gz"
+}

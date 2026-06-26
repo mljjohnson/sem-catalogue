@@ -18,6 +18,729 @@ Entry format:
 
 ---
 
+## 2026-06-26 — Session handoff: pid-report polish, component browser, event-loop fix (review/tidy/deploy prep)
+
+Context dump for the next session. Goal going forward: **review existing code,
+tidy up, prep for deploy**. Three feature areas touched + one critical perf fix.
+All changes compile (`py_compile` backend, `tsc` clean on the new/edited TS files
+— note the repo has pre-existing repo-wide `axios` implicit-any noise that is NOT
+from this work). **Nothing has been committed.**
+
+### 1. `/content/pid-report` — colour/design cleanup (frontend only)
+- File: `frontend/app/content/pid-report/page.tsx`.
+- User feedback was "excess of colour". Reduced to a SINGLE accent colour
+  (`ACCENT = "#6366f1"` indigo) used ONLY as thin lines:
+  - Removed the rainbow per-sub-vertical left "tab" (deleted `SUB_ACCENTS` /
+    `accentFor`); `SubCard` now has a single 2px indigo **top** line, plain border.
+  - Removed all purple (`#7c3aed`) from product counts → navy `#1e1b4b` /
+    slate `#475569`; "Products" stat tile no longer purple.
+  - Vertical header: gradient volume bar → single solid indigo line; count pill →
+    neutral grey.
+- Earlier same-session work (already in place): overview is a collapsible
+  vertical→sub-vertical card grid w/ 4 StatTiles, search, expand/collapse, region
+  select. Detail unchanged (page-first/product-first toggle, CSV export).
+
+### 2. CTA-builder products excluded from the PID report (backend + backfill)
+- New rule: a product PID sourced from a `cta_builder` card is NOT a product
+  placement — filter it everywhere.
+- `routes_content_beta.py`: `_grouped_pid_rows()` blanks `pid` when
+  `component == "cta_builder"`; `_card_product_pids()` skips cta_builder. So the
+  denormalised `debug.product_pids` summary AND the list/CSV/pages/products
+  endpoints all agree.
+- `backend/scripts/backfill_run_networks.py`: `_pids_from_values` → `_pids_from_pairs(card_types, item_ids)`
+  — zips the parallel `$[*].card_type` + `$[*].item_id` JSON_EXTRACT arrays
+  (both keys are `required` in the schema so they align) and drops cta_builder /
+  non-numeric. **User re-ran `--engine deterministic --force`** to apply the new
+  rule to old runs' overview counts.
+
+### 3. `workspace-det` — Components browser (the "understand our components" ask)
+- Every catalogued card carries `widget_signal` — the exact DOM class token that
+  decided its `card_type` (e.g. `table:mkpl-market-table`, `fpo:featured-card`).
+  This IS the "class name from the code" the user wants as the sub-type. Empty
+  `widget_signal` = we couldn't fingerprint that layout (review target).
+- **Backend** `GET /content-api/component-signals` (rewritten):
+  - Overview (no args): aggregates by `(card_type, widget_signal)` INCLUDING the
+    empty-signal bucket per family (each row has `has_signal`). Returns
+    `{engine, total_pages, signals:[{signal,card_type,has_signal,cards,pages}]}`.
+  - Drill (`signal=` / `no_signal=true`, optional `card_type=`, `match=exact|contains`,
+    `include_cards=true`): returns pages carrying that layout, each with
+    run_id/url/vertical/page_type/n_matched and (if include_cards) per-card
+    instance summaries (`_card_instance_summary`). Cards capped at 50/page.
+  - **PERF**: the scan now uses `_component_signal_scan()` which on MySQL asks the
+    DB for just `JSON_EXTRACT($[*].card_type)` + `$[*].widget_signal` (a few KB/row)
+    instead of loading the full `cards` blob (tens of MB/row). Full cards are
+    loaded ONLY for the ≤50 rows displayed when include_cards is set. sqlite (dev)
+    falls back to loading cards (no `$[*]` wildcard support). This is what fixed
+    the "components page takes forever" complaint.
+- **Frontend** (two pages under `frontend/app/content/workspace-det/components/`):
+  - `page.tsx` (index, rewritten): rolls raw card_types up into the FOUR parent
+    categories the user thinks in — **FPO / Product card / Table / CTA** (+ "Other"
+    catch-all) via `PARENT_OF`. Each parent is a collapsible section; inside, each
+    `widget_signal` sub-name is a row (with its raw card_type tag, page/card
+    counts) linking to the detail page. A highlighted "(no sub-name) — review
+    extraction" row per card_type surfaces un-fingerprinted layouts. Single indigo
+    accent line, matches pid-report restraint. Nav link already exists in
+    `workspace-det/layout.tsx`.
+  - `signal/page.tsx` (NEW detail/instances view): calls component-signals with
+    `include_cards=true`; lists every page the layout appears on, each row
+    expandable to per-card instances (position/item_id/product/brand/cta/signal),
+    with **Open run** (`/content/workspace-det/run?id=&v=&pt=&region=us`) and
+    **Open page** (live URL, new tab) links. Suspense-wrapped (`useSearchParams`).
+    Query params: `engine, card_type, signal, mode=signal|none, match`.
+
+### 4. CRITICAL fix — cataloguing froze the entire app (event-loop blocking)
+- Symptom: with a catalogue running, `/content/catalogue` (and everything else)
+  wouldn't load. Root cause: the backend is async, so ONE blocking call stalls ALL
+  requests. In `_run_extraction_background` (runs on the loop via the dispatcher's
+  `asyncio.create_task`) the synchronous DB writes — `_patch()` (incl. the big
+  multi-MB cards/contexts persist) and `_persist_page_http_status()` — were called
+  **inline on the event loop**. Over the VPN to the shared staging RDS each is
+  hundreds of ms→seconds; ×6 deterministic workers = loop saturated = foreground
+  starved.
+- Fix (in `routes_content_beta.py`, `_run_extraction_background`): `_patch` is now
+  an async wrapper that runs the commit via `asyncio.to_thread(_patch_sync, ...)`;
+  all 6 `_persist_page_http_status(...)` calls wrapped in `asyncio.to_thread`. Loop
+  stays free during a catalogue. bg pool math still fits (≤6 concurrent writes vs
+  3+5 bg connections).
+- Why this project is uniquely bad for this class of bug (recurring theme — see
+  CLAUDE.md gotchas): **shared staging RDS over VPN (~350ms/round-trip)** + **fat
+  JSON rows (cards/contexts tens of MB)** + **async fanout**. Any inline DB/IO on
+  the loop that's invisible locally becomes a system-wide freeze here. The fetch,
+  parse (`extract_deterministic` uses its own `_DET_PARSE_POOL`), claim, and
+  progress query were already offloaded; the per-run status writes had been missed.
+- **REQUIRES a backend restart to take effect** (the running catalogue is old
+  code; in-flight rows auto-recover via `_recover_orphaned_queue_runs`).
+
+### Known follow-ups / deploy-prep candidates (NOT yet done)
+- **Same event-loop bug still lurks in the validation path**:
+  `_run_validation_background` and `_run_dual_validation_background` do
+  `with get_session(): ... commit()` (and load the big `r.cards`) inline on the
+  loop. Will freeze the app the moment a validation/section-validate runs. Apply
+  the same `asyncio.to_thread` treatment. (User was asked, hadn't answered.)
+- Audit for other inline-DB-on-the-loop spots in async handlers across
+  `routes_content_beta.py` (general tidy-for-deploy sweep).
+- Decide what to commit; nothing is staged. Confirm pid-report Networks tags
+  (still `color="purple"` in the Detail tables) — left as-is since the colour
+  complaint was about the overview, but flag for consistency.
+
+## 2026-06-24 — Surface S3 access errors distinctly (task #22, done)
+- What: S3 archive fetch used to return `(None, None)` for BOTH a genuine 404
+  miss and an access/credential error (AccessDenied / ExpiredToken / KMS), so
+  `fetch_html` silently fell back to ScrapingBee and the run looked like an
+  ordinary "no archive" — masking credential outages + the credit burn.
+- Changes:
+  - `s3_utils.py`: new `fetch_html_from_s3_ex(url) -> (html, last_modified, status, detail)`
+    where status is `ARCHIVE_HIT|MISS|ERROR`. 404s on all candidate keys → MISS
+    (S3 reachable); access/cred/KMS errors → ERROR with the error code as detail.
+    `fetch_html_from_s3` is now a back-compat 2-tuple shim over it (many scripts
+    still call it; don't change that signature).
+  - `crawler/scrape.py` `fetch_html(...)`: added optional `meta: dict` out-param.
+    When passed, it gets `archive_status` ("hit"/"miss"/"error"/"skipped") and,
+    on error, `archive_error`. Logs a distinct WARNING on access error instead of
+    the routine "S3 miss" line. Existing callers that omit `meta` are unaffected.
+  - `routes_content_beta.py` `_run_extraction_background`: passes `meta=fetch_meta`;
+    on archive error stamps `debug.archive_status="error"` + `archive_error` on the
+    run (even on success-via-fallback) and enriches the failed-fetch `error` string.
+  - `runs/page.tsx` (admin): amber "ARCHIVE ERR" tag on any run whose
+    `debug.archive_status === "error"`, tooltip names the error code.
+- Why surface in ADMIN runs view, not the consumer report: an S3 ops error is an
+  ops/diagnostics concern; the consumer `/content-beta/pages/[page_id]` view is
+  deliberately read-only with no admin tooling. `get_beta_page`/`_run_to_dict`
+  return full `debug` so the data is available either way.
+- Gotcha: ARCHIVE_* constants live below the new fn in s3_utils.py — fine because
+  they're referenced at call-time, not def-time. Tested miss-vs-error distinction
+  and meta propagation with mocked S3/ScrapingBee (no live VPN needed).
+
+---
+
+## 2026-06-24 — Consumer /pages: deterministic-only, server sort, + big perf fix
+
+- **What** (backend, `routes_content_beta.py`):
+  - `/pages`, `/pages/export.csv`, `/pages/{page_id}` now scope to the latest
+    **deterministic** run per URL (`_latest_beta_run_by_url_subq("deterministic")`
+    + `engine=='deterministic'` on the detail query). Consumer surface no longer
+    leaks LLM/beta runs.
+  - `/pages` gained a `sort` param (recent | cards_desc | cards_asc | url),
+    applied server-side over the full filtered set (filtering+pagination already
+    happen in Python). Frontend sends it via a sort Select; removed the now-
+    redundant antd client-side column sorters.
+  - **Perf**: `/pages` used to SELECT the full `cards` JSON for **every** page
+    (~40MB across 4913 pages) on every request just to compute the Widgets
+    column + paginate to 50 — 60s+ over the VPN, which saturated the worker
+    threadpool (even /healthz hung). Fix: added `_card_type_counts(cards)`,
+    stored as `debug["card_type_counts"]` at catalogue time; the list now selects
+    the small `debug` JSON and reads counts from it. `cards` is only loaded when
+    a brand_name/product_id filter is active (those need a card-level scan).
+  - Backfilled `debug.card_type_counts` for all 4959 existing deterministic runs
+    (one-off batched UPDATE script; cataloguing was idle so safe to write).
+- **Why**: deterministic is the primary engine; consumer table must show only it,
+  be sortable like /sem, and actually load fast.
+- **Gotcha**: requires a backend **restart** to take effect — the running
+  uvicorn worker had wedged (threadpool saturated by the old heavy query) and
+  never hot-reloaded. Validate via direct function invocation if the server is
+  down. Older rows without `card_type_counts` show no widget chips until
+  re-catalogued/backfilled (cards_returned still correct).
+
+## 2026-06-24 — Consumer /content-beta table: decouple from admin + /sem filter parity
+
+- **What**: Reworked the consumer-facing catalogued-content surface so it stands
+  alone from the admin tooling, and brought its table closer to /sem.
+  - `frontend/app/content-beta/page.tsx`: removed the admin `<NavBar>`; "Last
+    extraction" col → "Last catalogued" (no admin run link, date sorter);
+    relabelled header. Added **Clear filters** button + count, **removable
+    active-filter chips** (one per active filter, remove clears just that one),
+    **domain logos** in the URL cell (DOMAIN_LOGOS/getLogoForUrl mirrored from
+    /sem), and Pagination `pageSizeOptions=[25,50,100,200]` + showTotal.
+  - `frontend/app/content-beta/pages/[page_id]/page.tsx`: **CREATED** — the
+    consumer per-page report. The table linked here but the route didn't exist
+    (dead 404). Read-only: metadata + `<GroupedCards>` (no onFlag), back link,
+    "Open page" external link. No admin tooling.
+  - `frontend/src/components/HeaderNav.tsx`: pruned to consumer "Catalogued
+    content" (always) + admin-gated "Cataloguing workspace"/Daily tasks/Page
+    views/Admin. Removed legacy/experiment links (improve, vision, websearch,
+    /content tools).
+- **Why**: user wants deterministic to be the primary method; consumer UI
+  (people who want the data) must not link into the admin (run/review) UI.
+  Per user decision: **decouple only, don't rename yet** (still mid-catalogue).
+- **Gotcha**: backend `/pages` still returns latest run per URL regardless of
+  engine (not deterministic-only). Making it deterministic-only + server-side
+  sort + brand/product facets = Phase 3 backend work (needs restart; deferred
+  while cataloguing is active). `NavBar` export at bottom of page.tsx kept —
+  admin pages still import it. TS7016/TS7006 in typecheck are pre-existing
+  repo-wide config noise, not from these edits.
+
+## 2026-06-23 — Product cards now get a specific widget_signal
+
+- **What**: plain product cards used to fall through `_classify_parent_widget`
+  (extract_beta.py) with an empty `widget_signal`, so the UI showed no subtype
+  tag (the user's complaint: CTA builder shows "hook:cta-builder" but product
+  cards show nothing — and that's the common case, ~291 of recent cards).
+- **Fix**: added `_product_card_signal(el)` helper + module-level
+  `_PRODUCT_CARD_SIGNAL_NOISE`. The final `return "product_card", ""` now
+  returns `"product_card", _product_card_signal(el)`. The helper walks el + up
+  to 7 ancestors and surfaces the nearest meaningful Forbes wrapper class as
+  `card:{token}` — pass 1 prefers a class containing "widget", pass 2 falls
+  back to one containing "card". Noise set excludes hide-widget, fadv-widgets*,
+  card-layout-wrapper.
+- **Validated** against 6 archived pages (S3): every previously-empty product
+  card now carries a stable, distinguishing signal —
+  `card:credit-card-widget` (SEM cc landing), `card:cc-widget-card-container`
+  (PDP compare), `card:generic-widget-wrapper` (TOC single-product),
+  `card:product-card-widget` (best-listing). Zero empties remained.
+- **Why it's safe**: only fires in the final product_card fallback (after all
+  carousel/cta/fpo/table checks), so no other widget_type is affected. The
+  `synth:table` fallbacks live on table paths that never reach this return.
+  Shared by both engines (deterministic reuses gather_product_contexts →
+  _classify_by_ancestor → _classify_parent_widget), so one fix covers both.
+- **Gotcha**: signal only applies to NEW runs. To refresh existing rows the
+  affected pages must be re-catalogued. Backend restart required to pick up
+  the change.
+
+## 2026-06-23 — Sampling variety, re-catalogue-all, section-grouped det dashboard
+
+Three deterministic-workspace UX asks:
+
+- **Auto-sample variety**: the section-detail "Auto-sample" was
+  `untriedPages.slice(0, N)` — first N in URL order, so repeated samples kept
+  drawing the same corner of the site (NOT random). Replaced with
+  `stratifiedSample` (frontend, workspace-det/section/page.tsx): strips the
+  common leading URL path-prefix, buckets candidates by the next 1 or 2 varying
+  subfolders, shuffles within each bucket, round-robins across buckets. New
+  Segmented control ("by subfolder" / "subfolder/subfolder") drives depth.
+  (User clarified the per-section /todo stratify-by category/vertical/page_type
+  options are useless inside one section — subfolder is what varies.)
+- **Re-catalogue all**: new `mode` field on `catalogue_remaining`
+  (routes_workspace.py). `mode="all"` enqueues EVERY page in scope via
+  `_all_urls` (skips only in-flight; `_enqueue_catalogue_runs` still drops
+  excluded + already-queued), vs default `mode="remaining"` (untried + failed).
+  Frontend: "Re-catalogue all" buttons added globally, per sub-section tile, per
+  section header, and on the section-detail page.
+- **Section views**: det dashboard (workspace-det/page.tsx) now has a
+  "By section / Flat" toggle. "By section" groups the (vertical+page_type)
+  sub-section tiles under collapsible vertical = "section" headers, each with
+  aggregate stats + "Catalogue section" (remaining) and "Re-catalogue section"
+  (all) buttons scoped to the whole vertical (page_type omitted → backend treats
+  as all page types). The old flat grid is still available.
+
+Gotchas:
+- Terminology: a dashboard tile = a "sub-section" = (vertical, page_type); a
+  "section" = the vertical. Section-level enqueue passes vertical only.
+- The "—" (null vertical) group can't be vertical-scoped (empty vertical →
+  backend None → whole region), so its section-level buttons are hidden; its
+  tiles still work individually.
+- Bare `tsc --noEmit` in frontend/ floods TS7016 "no declaration for axios"
+  across every file — that's config mismatch, not real errors. Filter them out;
+  Next's build resolves axios fine.
+
+## 2026-06-23 — Cut foreground round-trips to mitigate VPN→London-RDS latency
+
+- What: each DB round-trip to the staging RDS costs ~350ms over the VPN (TCP
+  connect ~1363ms), so the fix for lag is fewer round-trips per request, not
+  more pool tuning. Two hot paths trimmed in routes_content_beta.py:
+  1. Approve (`record_human_review`): was get(SELECT) → set → commit(UPDATE+
+     COMMIT) → refresh(SELECT) = 4 round-trips. Now a single targeted `update()`
+     + commit, then one `session.get` for the response = 2 (+commit). The
+     post-commit read doubles as the 404 check — can't use UPDATE rowcount
+     because MySQL reports 0 affected rows when new == old values (e.g. clearing
+     an already-clear run → false 404).
+  2. Queue extractions: `_run_extraction_background` used to always
+     `_patch({"status":"running",...})` (get+commit = a full round-trip), but
+     `_claim_pending_sync` already flips the row to running in the SAME UPDATE
+     that wins it. Added `pre_claimed: bool` param; `_process_queued_run` passes
+     `pre_claimed=True` so the duplicate write is skipped. Legacy direct fan-out
+     (`_run_batch_extraction`) and single-run callers keep the stamp.
+- Why: user reported persistent lag/freezes/drops + "Too many connections" while
+  cataloguing. Root cause is network latency, not pool size; every saved
+  round-trip is ~350ms back per affected request, and fewer connection-holds =
+  less contention on the shared RDS.
+- Gotcha: `debug.started_at` is write-only (no reader; frontend `started_at`
+  refs are validation/regression rows), so dropping it on the queue path is
+  safe — `claimed_at` already marks the same moment.
+
+## 2026-06-23 — Deterministic: rank numbers bled into brand/product names
+
+- What: ranked listicles ("ranked-widget" cards, e.g. best-online-hbcu-nursing
+  -programs, run 5873) produced brand/product names like "1 Florida Agricultural
+  ... University". Cause: `title_text_hint` is built from the visible heading,
+  which on ranked widgets includes the rank number; `_derive_common` prefers
+  title_hint over the (clean) data-layer `item_name`, and brand_name inherits
+  from product_name.
+- Fix: `_strip_rank_prefix` + `_RANK_PREFIX_RE` in extract_deterministic.py;
+  applied in `_derive_common` BEFORE product_name is chosen. Gated two ways so a
+  legit leading number is never eaten: strip only if (a) the stripped title
+  equals item_name, or (b) the snippet markup is a `ranked-widget`.
+- Gotcha: regex requires whitespace AFTER the number so "7-Eleven"/"23andMe"/
+  "1-800-Flowers" are untouched. Fixes NEW runs only — re-catalogue old pages to
+  refresh. brand inherits product, so fixing product_name fixed both.
+
+## 2026-06-23 — DB foreground pool exhausted by SSE progress polling
+
+- What: `QueuePool limit of size 5 overflow 5 reached` on
+  `/active-progress/stream`. The SSE progress stream ticks every 2s and each tick
+  ran `_compute_active_progress` = a full scan over JSON-extracted columns (no
+  index, slow over the VPN), holding a FOREGROUND connection per tick. N open
+  tabs x every-2s exhausted the pool — unrelated to cataloguing.
+- Fix: in-process TTL cache (`_PROGRESS_TTL=2s`, lock + double-check) wrapping
+  `_compute_active_progress`; the DB-hitting body moved to
+  `_compute_active_progress_uncached`. All concurrent streams/polls within the
+  TTL now share ONE query result (verified: 50 calls -> 1 query). Also bumped
+  foreground pool burst headroom (max_overflow 5->15; idle pool_size stays 5)
+  and bg overflow 3->5.
+- Gotcha: the snapshot is GLOBAL per engine, so per-tab recomputation was pure
+  waste — caching is the right tool. If a future per-something progress view is
+  added, key the cache by that param too.
+
+## 2026-06-23 — DB fragility: split fg/bg connection pools + cut footprint
+
+- What: cataloguing made everything else (Approve, run-page loads) slow or fail,
+  with recurring `1040 Too many connections`. Root cause = one 30-connection
+  pool (`pool_size=10 + max_overflow=20`) SHARED between background cataloguing
+  and user requests, on a SHARED staging RDS over the VPN (~350ms/round-trip).
+  A queue drain at det=20 concurrency grabbed the whole pool and starved clicks;
+  our 30-conn burst on top of every other tool tipped the server over its cap.
+- Fix (3 parts):
+  1. Two engines/pools in `app/models/db.py`: `engine`+`get_session()`
+     (foreground, 5+5) and `bg_engine`+`get_bg_session()` (background, 3+3).
+     Total ceiling 16, down from 30; foreground capacity is RESERVED.
+  2. All catalogue-dispatcher / extraction DB writes use `get_bg_session()`:
+     `_claim_pending_sync`, `_run_extraction_background._patch`,
+     `_persist_page_http_status`, `_process_queued_run` + `_run_batch_extraction`
+     error blocks, `_recover_orphaned_queue_runs`. Everything user-facing stays
+     on `get_session()`.
+  3. Lowered default concurrency: det 20->6, llm 8->4 (settings
+     `catalogue_det_concurrency`/`catalogue_llm_concurrency`); legacy
+     `_DET_BATCH_SEMAPHORE`/`_BATCH_SEMAPHORE` now derive from those settings.
+- Why low caps are correct: throughput is bound by the 350ms DB round-trip +
+  ScrapingBee, NOT local cores — a high cap just hogs connections without going
+  faster. Bump via env on a dedicated prod RDS.
+- Gotcha: requires a backend restart. SQLite dev reuses one engine for both
+  (no pooling there). If `1040` persists after this, it's OTHER tools on the
+  shared RDS — possible follow-up: connect-retry-on-1040 for foreground.
+  `pool_recycle` dropped 3600->1800.
+
+## 2026-06-23 — Enqueue "Queue them" spun for 2min+ (per-row INSERT round-trips)
+
+- What: `_enqueue_catalogue_runs` built ORM objects, `add_all` + `commit`,
+  then `session.refresh(r)` per row. Replaced with a single batched core
+  `sa.insert(ContentBetaRun)` (executemany -> pymysql collapses to one
+  multi-row INSERT) tagged with a per-batch `debug.batch_token`, then ONE
+  re-select of (id, url) by that token. 151 rows: ~91s -> ~4.3s.
+- Why: staging RDS is over the VPN at ~350ms/round-trip. MySQL has no
+  RETURNING, so the ORM round-trips once PER ROW to read each autoincrement
+  id (the insert flush = ~37s), and `refresh` (or any post-commit attribute
+  access, since expire_on_commit re-expires) added another ~54s. A few-hundred
+  URL global "Catalogue everything remaining" pushed past 2 minutes.
+- Gotcha: on MySQL you cannot batch-insert AND get PKs back in one statement.
+  If a caller needs the ids (e.g. `/todo/catalogue` -> progress page), tag the
+  batch and re-select. Don't reintroduce add_all+refresh for bulk inserts.
+  Also: avoid touching ORM attributes after commit in hot paths — each access
+  is a hidden SELECT at ~350ms.
+
+## 2026-06-23 — Killed stale MySQL connection holding old FOR UPDATE locks
+
+- What: after the `_claim_pending_sync` rewrite, Approve was still slow because
+  a server-side connection (idle 12min, owned by `sem_catalogue@%`) still held
+  locks from the OLD code. Restarting the backend does NOT drop server-side
+  connections. Killed it via `SHOW PROCESSLIST` + `KILL <id>` (works for our
+  own user without the PROCESS privilege we lack). Write round-trip on the
+  victim row dropped to 0.6s.
+- Gotcha: `information_schema.innodb_trx` is denied (no PROCESS priv); use
+  `SHOW PROCESSLIST` which shows your own user's threads. A restart-proof lock
+  = a stale server connection, not the app process.
+
+## 2026-06-22 — Queue claim caused "Lock wait timeout exceeded"
+
+- What: the first version of `_claim_pending_sync` (queue dispatcher) used
+  `SELECT ... FOR UPDATE SKIP LOCKED` with the pending/source filters on
+  JSON-extracted columns (`debug->>'$.status'`). No index can satisfy a JSON
+  predicate, so MySQL table-scans and `FOR UPDATE` locks EVERY row it examines —
+  including completed runs. During a big drain those locks were held until the
+  claim committed, blocking unrelated writes; approving a finished run (#2972)
+  timed out after 50s (innodb_lock_wait_timeout). If the event loop also stalled
+  mid-claim (GIL/lag on big batches), the transaction stayed open and locked the
+  whole table, blocking even INSERTs.
+- Fix: rewrote `_claim_pending_sync` to NOT use FOR UPDATE. (1) plain
+  non-locking read picks candidate ids; (2) PK-targeted conditional UPDATE
+  (`WHERE id IN :ids AND status='pending'`) claims them, locking only those rows,
+  stamping a unique per-claim `debug.claim_token`; (3) re-select by token to
+  return exactly the rows this call won. Multi-instance safe without holding
+  read locks. Added `import uuid`.
+- Gotcha: the candidate read still scans (no index on JSON status) but is
+  non-locking, so it's just IO, not contention. A real indexed `status` column
+  would remove the scan — future optimization, not needed for correctness.
+- Recovery when it happens live: a stuck holder blocks all writes; restart the
+  backend to drop that connection and release the locks. The RDS app user lacks
+  PROCESS privilege, so `information_schema.innodb_trx` can't be inspected.
+
+## 2026-06-22 — Deterministic: duplicate cta_builder cards (Health pages)
+
+- What: `_recover_header_cta` in `extract_deterministic.py` was emitting a SECOND
+  card for a CTA banner gather had already kept. Seen on run 2969,
+  forbes.com/health/.../non-drowsy-allergy-medicine — two cta_builder cards, one
+  with item_id = the heading sentence ("Struggling with Allergies? Find Relief
+  Fast !"), one recovered with the real id "349095".
+- Root cause: the CTA `data-ecom-product` node carries BOTH `itemId` (349095) and
+  `itemName` (the heading). gather keys the kept context off the itemName; the
+  recovery pass keys off the numeric itemId. The recovery dedup compared a single
+  field (`item_id or item_name`), so the two derivations of the SAME node didn't
+  match → duplicate.
+- Fix: dedup recovery candidates against existing CTA contexts on BOTH itemId and
+  itemName (set intersection). On a match, if the candidate has the real
+  structured `itemId` and the kept context only has a title-derived id, upgrade
+  the kept context's `item_id` in place, then drop the duplicate. Also track each
+  recovered banner so a second render (mobile+desktop) dedups too. Verified live:
+  now ONE cta_builder card with item_id "349095".
+- Gotcha: did NOT use cta_text/title as dedup keys — cta_text is generic
+  ("Get Started") and would over-dedup distinct CTAs. Existing runs won't fix
+  retroactively; the page must be re-catalogued.
+
+## 2026-06-22 — Persistent catalogue queue + "Catalogue remaining" buttons
+
+- What: replaced the in-memory background-task batch path with a persistent,
+  DB-backed queue + a single startup-launched dispatcher. Enqueue now ONLY writes
+  `pending` rows tagged `debug.source="queue"`; the dispatcher claims and runs
+  them at a bounded per-engine cap. Added a "Catalogue remaining" button per
+  section tile AND a global "Catalogue everything remaining" button on the
+  deterministic overview.
+- Why: large batches (~"catalogue all") dogpiled the box — orphaned tasks on
+  restart + GIL-bound deterministic traversal saturating the event loop froze the
+  workspace. The queue makes enqueue cheap/safe at any size, drains steadily, and
+  survives restarts.
+- How:
+  - `extract_deterministic.py` — dedicated `ThreadPoolExecutor` (`_DET_PARSE_POOL`,
+    cores-1, env `CATALOGUE_DET_PARSE_WORKERS`) so CPU-bound parses don't starve
+    the shared default executor; `extract_deterministic` now runs in it via
+    `run_in_executor`.
+  - `config.py` — `CATALOGUE_DET_CONCURRENCY` (0=auto=cores-1) and
+    `CATALOGUE_LLM_CONCURRENCY` (default 8) caps.
+  - `routes_content_beta.py` — dispatcher block: `_claim_pending_sync` (MySQL
+    `FOR UPDATE SKIP LOCKED`, sqlite select-then-update), `_dispatcher_loop`
+    (per-engine top-up to cap, poll 0.25s busy / 1.5s idle), `_process_queued_run`,
+    `_recover_orphaned_queue_runs` (requeues 'running'+queue rows older than 2min
+    back to 'pending'), `start_catalogue_dispatcher`. `/todo/catalogue` is now
+    enqueue-only (no 200 cap, no `add_task`), via shared `_enqueue_catalogue_runs`
+    which drops excluded URLs and dedups already-in-flight queue runs.
+    `_run_batch_extraction` is now dead code (left in place).
+  - `main.py` — `startup_event` calls `start_catalogue_dispatcher()` after the
+    table/column ensures (must be inside the event loop).
+  - `routes_workspace.py` — `POST /workspace-api/sections/catalogue-remaining`
+    {region, engine, optional vertical+page_type, confirm, max_unconfirmed=150}.
+    "Remaining" = untried + failed-not-in-progress (skips no_products / catalogued
+    / approved / in-flight). Omit vertical+page_type = whole region (global button).
+    Returns `needs_confirm:true` (no enqueue) when >150 and confirm=false.
+  - `workspace-det/page.tsx` — per-tile button (stopPropagation, count from
+    `groupCounts(...).todo`) + global header button (sum across region); both
+    handle the `needs_confirm` reply with a Modal.confirm then re-call confirmed.
+- Gotchas:
+  - `/runs/extract` single runs stay DIRECT (untagged, no source="queue") so the
+    dispatcher never double-processes them — it only ever touches `source="queue"`.
+  - The button count is an estimate from the fast rollup (pending/running collapse
+    into "failed" there); the server dedups and returns the real `queued` count.
+  - Needs a backend restart for the dispatcher + enqueue-only path to take effect.
+
+## 2026-06-22 — Deterministic: recover jump-link-only comparison-table rows
+
+- What: first issue-bucket fix for the deterministic engine. Issue (id 2,
+  best/us-bank) — the comparison table catalogued only the 2 paying-partner rows
+  and dropped the other 7 product rows (e.g. U.S. Bank Cash+ id 254686).
+- Root cause: those rows carry only a same-page `#jump` name-link (no external
+  CTA). The SHARED `gather_product_contexts` runs every node through
+  `_is_anchor_only_node`, which treats jump-link-only nodes as TOC noise and
+  skips them. So a Forbes summary table keeps only rows with a paid Button Link.
+- Fix (deterministic-only, `extract_deterministic.py`): new
+  `_recover_dropped_table_rows(html, existing)` added to the raw-context pipeline
+  in `_extract_deterministic_sync` (one line after `gather_product_contexts`).
+  Re-derives ONLY the rows gather dropped, gated 100% on markup:
+  `_classify_parent_widget(el) in (table_widget, table_widget_desk)` AND
+  `_is_product_specific_ecom_node` AND not footnote/inline AND
+  `_is_anchor_only_node(el) is True`. On any table whose rows have real CTAs the
+  last gate is False → returns [] → output byte-identical. Recovered rows are
+  relabelled `table_widget` (canonical family) and marked `_synthetic` so
+  `_collapse_table_rows` won't fold them into an adjacent image cell; they re-enter
+  the normal collapse → drop-mob → dedupe so dups are removed.
+- Why NOT fix in a per-component handler: this is a GATHERING miss (the context
+  never exists), so no handler can repair it. And NOT in `_is_anchor_only_node`
+  itself — that's shared with the LLM engine, which we must not touch. So the
+  recovery lives entirely in the deterministic module.
+- GOTCHA: exclude the mobile render (`table_widget_mob`). Its row boundary wraps a
+  shared CTA column, so widening link_signals there mis-attributes an "Apply Now"
+  to non-monetised rows. The desktop/`table_widget` render carries
+  data-ecom-product on the row div itself → accurate signals (no false CTA/monetised).
+- Verify: no approved deterministic runs exist yet (all 413 are status=None), so
+  "Re-check approved" returns checked:0 — no baseline. Did a before/after instead:
+  ran extractor recovery-ON vs recovery-OFF over 60 distinct deterministic pages →
+  only 2 changed, both pure additions of non-monetised table rows (best/visa,
+  best/travel-insurance-benefits), 0 removals, 0 field changes, 58/60 identical.
+- Helper imports pulled from extract_beta are READ-ONLY (classifiers / link-signal
+  / title / superlative extractors + `_DIV_TABLE_VARIANTS`, `_SPURIOUS_ITEM_ID_RE`,
+  `MAX_PRODUCT_HTML_CHARS`); using them doesn't change LLM behaviour.
+
+## 2026-06-22 — Deterministic: speed, progress banner, large-batch confirm, human approval
+
+- What: four changes after a 300+ deterministic batch ran slow with no visibility.
+- Speed (Plan A): the real perf bug was `extract_deterministic` being `async def`
+  but running the whole BeautifulSoup parse inline — a big batch pinned the single
+  event loop and starved all HTTP. Fixed earlier by wrapping the sync body in
+  `asyncio.to_thread` (`_extract_deterministic_sync`). This session added an
+  engine-aware process cap: `_DET_BATCH_SEMAPHORE = Semaphore(20)` selected via
+  `_batch_semaphore_for(engine)` in `_run_batch_extraction`; LLM keeps `Semaphore(10)`.
+  Frontend deterministic `concurrency` bumped 10 → 20 in section/page.tsx.
+- Progress banner (Plan B): `_compute_active_progress(engine)` in routes_content_beta.py.
+  Defines the in-flight "batch" dynamically = every run whose debug.queued_at >= the
+  earliest still pending/running run's queued_at; counts by debug.status via MySQL JSON.
+  Returns {active,total,done,complete,no_data,running,pending,failed}. Exposed two ways:
+  `GET /content-beta-api/active-progress` (one-shot JSON fallback) and
+  `GET /content-beta-api/active-progress/stream` (SSE — pushes on change + 15s heartbeat).
+  New `workspace-det/progressBanner.tsx` subscribes via EventSource (auto-reconnects),
+  auto-hides when `active:false`, has a "Clear stuck" (reap-stale older_than_minutes:0).
+  Mounted in workspace-det/layout.tsx inside the sticky header so it follows every page.
+- GOTCHA (fixed): first cut put the endpoint at `/runs/active-progress`, which the
+  earlier `/runs/{run_id}` (int) route shadowed → every poll returned 422. Any new
+  `/runs/...` literal path MUST be registered before `/runs/{run_id}` or live off the
+  /runs/ prefix entirely (we chose `/active-progress`).
+- SSE over polling: started with a 3s axios poll, switched the banner to SSE per
+  request — server pushes only on change, so it's quieter than polling.
+- Large-batch confirm (Plan C): `catalogueUrls` in section/page.tsx now returns the
+  queued count and shows a `modal.confirm` when n > 150; callers bail if it returns 0.
+- Human approval: reviewer eyeballs a catalogued page and clicks Approve. Reuses the
+  engine-agnostic `POST /content-beta-api/review/runs/{id}/human-review` (status="pass";
+  "clear" un-approves) — no new endpoint. run/page.tsx got Approve/Unapprove buttons +
+  an Approved tag. `_compute_status` already mapped pass→"approved"; made the fast
+  dashboard rollup match: `_section_counts_fast` now joins ContentBetaRun on
+  ok_sq.max_id (alias SR) and `_sections_fast_response` counts approved as done.
+- Gotcha: the to_thread fix + new endpoints need a backend restart to take effect.
+  Editing routes_*.py triggers uvicorn --reload, which orphans any in-flight batch —
+  reap it with the now-fast "Clear stuck" button. extract_deterministic.py may be in
+  the --reload exclude list (the self-heal editable set), so confirm it actually
+  reloaded or restart manually.
+
+---
+
+## 2026-06-22 — Deterministic workspace: Open-button link, stale-run reaper, issue bucket
+
+- What: three user-driven follow-ups on the deterministic workspace.
+- Open button middle-clickable (#45): the section table's "Open" + URL cells were
+  router.push onClick handlers — no real `<a>`, so middle/cmd-click did nothing.
+  Replaced with Next `<Link href={runPath(run_id)}>` (renders a real anchor;
+  basePath /catalogue auto-prepended). `runPath()` builds
+  `/content-beta/workspace-det/run?id=&v=&pt=&region=`. Plain `<span>` fallback
+  when a row has no run_id.
+- Stale-run reaper (#46): runs interrupted by a server stop stayed "running"
+  forever. New `POST /content-beta-api/runs/reap-stale` ({older_than_minutes,
+  engine}) flips in-progress runs older than the cutoff to debug.status="failed"
+  + aborted=true. Status predicate is dialect-branched (MySQL
+  JSON_UNQUOTE(JSON_EXTRACT(debug,'$.status')) vs sqlite json_extract). Section
+  page auto-reaps on mount (silent, 15min) and has a "Clear stuck (N)" Popconfirm
+  (older_than_minutes:0). Ran it once to clear the user's 16 actual stuck runs.
+- Issue bucket (#47): flag a component (or whole page) with a comment while
+  reviewing, accumulate, then copy context / resolve.
+  - DB: `content_review_issues` table (model `ContentReviewIssue`), migration
+    `0028_content_review_issues` (down_revision 0027). Stored BY VALUE
+    (url/vertical/page_type/region snapshotted) so a flag survives re-cataloguing.
+  - API (routes_workspace.py): `POST /workspace-api/issues`, `GET /issues`
+    (status=open|resolved|all, engine; returns flat list + page-grouped),
+    `PATCH /issues/{id}` (status/comment; sets resolved_at), `DELETE /issues/{id}`.
+  - Frontend: run page got a "Flag page" header button + per-component "Flag
+    issue" buttons (added an OPTIONAL `onFlag` prop to shared `GroupedCards` in
+    cardsTable.tsx so LLM surfaces are untouched) → a Modal (component Select +
+    comment). New `/content-beta/workspace-det/issues` bucket page groups by URL,
+    with "Copy context" (markdown) per page + "Copy all context", resolve/reopen,
+    delete. "Issue bucket" link added to the layout header (red) and the run page.
+  - Verified: TestClient CRUD roundtrip 200s; frontend tsc clean (only the
+    unavoidable axios TS7016 baseline).
+
+---
+
+## 2026-06-22 — Deterministic workspace: perf, capability map, full run page
+
+- What: three follow-ups on the deterministic workspace — (1) fixed the ~1min
+  dashboard load, (2) added a capability/coverage map page, (3) added a real
+  per-run report page (not just the side-panel drawer).
+- Perf (`/workspace-api/sections?engine=deterministic`):
+  - Root cause: the full `_collect_pages` materialized one Python dict per page
+    (~14k) and joined ContentPage↔run subqueries on **un-indexed TEXT url**.
+  - Fix A: `_section_counts_fast` + `_sections_fast_response` compute the
+    dashboard with a single SQL `GROUP BY (vertical, page_type, status)`. Only
+    valid for deterministic (status is purely existence-based: catalogued if a
+    run with cards exists, failed if a run exists but none with cards, else
+    untried). `list_sections` short-circuits to it when engine=="deterministic".
+    LLM keeps the full path (needs validation JSON + goldens). ~14s → ~1.3s warm.
+  - Fix B: migration `0027_url_join_indexes` adds prefix indexes on the TEXT url
+    columns — `content_pages.url(190)`, `content_beta_runs.url(190)`, composite
+    `(engine, url(190))`. Benefits the LLM path too (13.8s → 9.9s). MySQL needs
+    `mysql_length={...}` for TEXT prefix indexes; SQLite branch uses plain index.
+- Capability map: `GET /workspace-api/capabilities?engine=all|deterministic&region=`.
+  Static `CAPABILITY_COMPONENTS` (table_widget_desk, product_card, carousel_card,
+  fpo, credit_card_fpo, cta_builder — grouped by category) paired with real
+  coverage from runs: card_type counts + per-vertical breakdown. Defaults to
+  engine=all because the DOM gathering is SHARED between engines, so an
+  LLM-observed component is deterministically catalogue-able. Frontend:
+  `/content-beta/workspace-det/capabilities` (linked in the layout header).
+  - GOTCHA: pulling the full `cards` JSON column for the rollup was ~24s (the
+    blobs are huge). We only need card_type, so on MySQL we
+    `func.json_extract(cards, "$[*].card_type")` server-side (tiny payload) →
+    ~1s; SQLite falls back to loading full cards. The `$[*]` wildcard path works
+    on MySQL 5.7+ and returns a JSON array string to parse with json.loads.
+  - Extras: card_types seen in data but not in the curated list (e.g.
+    table_widget_mob, legacy table_widget) surface under category "Other" so the
+    map never hides a produced component. table_widget_mob is intentionally NOT
+    in the curated list — deterministic drops mobile renders into the desktop row.
+- Full run page: `/content-beta/workspace-det/run?id=&v=&pt=&region=` mirrors the
+  LLM `workspace/run` page (GroupedCards report, header stats, page history scoped
+  to engine=deterministic, View-HTML S3 drawer, debug payload) but strips all
+  LLM-only actions (validate/approve/freeze/fix). Re-catalogue stays, hardwired
+  to engine="deterministic". The section page now navigates here (URL click +
+  "Open" button) instead of opening the old read-only drawer — drawer removed.
+
+---
+
+## 2026-06-22 — Deterministic section workspace (parallel to LLM workspace)
+
+- What: a separate cataloguing workspace surface hardwired to the deterministic
+  engine, so the heuristic output can be driven + reviewed section-by-section
+  like the LLM workspace. User asked for "section approach, auto sample, etc."
+  and chose a SEPARATE parallel UI (not an engine toggle on the existing one),
+  with auto-sample as the only review mechanism (no dual-validate / side-by-side
+  / golden-freeze).
+- Backend:
+  - `content_beta_runs.engine` is now a REAL indexed column (was only in debug
+    JSON). Migration `0026_content_beta_run_engine` adds it (server_default
+    "llm") + best-effort backfill from debug.engine (dialect-branched
+    json_extract; wrapped in try/except). Dev DB is **MySQL**, not SQLite —
+    `db.py` create_all only covers sqlite, so column adds MUST go through alembic.
+    All three `ContentBetaRun(...)` creation sites in routes_content_beta.py now
+    set `engine=`.
+  - `_latest_beta_run_by_url_subq(engine=None)` filters by the column when given.
+  - `routes_workspace._collect_pages(..., engine="llm")` scopes BOTH run joins
+    (latest-any + latest-success) to one engine, and skips golden framing for
+    non-llm (deterministic never shows "perfect"). `/workspace-api/sections` and
+    `/sections/detail` gained an `engine` query param (default "llm") + echo it
+    in the response; sections totals gained `catalogued`.
+- Frontend: `/content-beta/workspace-det/` (layout + dashboard + section detail).
+  Dashboard reframes progress as catalogued COVERAGE (no goldens). Section detail
+  has the headline **Auto-sample N** action (grab first N untried → POST
+  /todo/catalogue with engine="deterministic"), plus manual batch-select,
+  bulk-catalogue, block/prune, and a read-only run drawer for card review. Drops
+  validate/approve/freeze/heal (out of scope). Reuses `workspace/shared.tsx`.
+  Discoverable via a "Section workspace" button on `/content-beta/deterministic`.
+- Gotchas:
+  - Internal nav uses next/link or router.push with plain `/content-beta/...`
+    (Next prepends basePath `/catalogue`). RAW `<a href>` must include
+    `/catalogue/...` manually (see the workspace-det button + LLM-run links).
+  - A freshly-queued deterministic run has cards_returned=0 so it's not in the
+    success join → `_compute_status` returns "failed", but `_failure_info` reads
+    debug.status="pending" → kind "in_progress" → StatusChip shows "Running".
+    The section page polls (3s) while any row has `failure.kind==="in_progress"`.
+  - Verified isolation at DB level: inserting a deterministic catalogued run for
+    a URL shows "catalogued" in the det workspace but the URL stays "untried" in
+    the LLM workspace.
+
+---
+
+## 2026-06-21 — Deterministic (no-LLM) extraction experiment
+
+- What: built a parallel extraction pipeline that produces cards WITHOUT any
+  OpenAI call, purely from the context signals `gather_product_contexts` already
+  derives from the DOM. Goal: see how far heuristics alone get us vs the LLM.
+- Pieces:
+  - `backend/app/ai/extract_deterministic.py` — `extract_deterministic(url, html,
+    ...)`, same return shape as `extract_beta`. Reuses extract_beta's context
+    pipeline (gather → promote → synthesize → collapse → dedupe) and replicates
+    its post-processing verbatim (link injection, is_monetised, DOM-first
+    cta_text, FPO superlative, position renumber). The only "intelligence" is
+    `_derive_card`: brand inference, CTA-from-snippet, promo-text scraping, all
+    regex/lookup based. Debug carries `engine="deterministic"`, `model=
+    "deterministic-v1"`.
+  - `routes_content_beta.py` — `engine` param ("llm" default | "deterministic")
+    threaded through `ExtractRequest`, `TodoCatalogueRequest`,
+    `_run_batch_extraction`, `_run_extraction_background`. Stored in `debug.engine`.
+    `list_runs`/`get_run_by_url` gained an `engine` filter (over-fetch + filter on
+    debug.engine; runs predating the field count as "llm"). No DB migration.
+  - `frontend/app/content-beta/deterministic/page.tsx` — parallel UI to /runs.
+    Posts to `/todo/catalogue` with `engine:"deterministic"`, polls
+    `/runs/by-ids`, hydrates each run + the latest LLM run per URL
+    (`/runs/by-url?engine=llm`), renders with shared `GroupedCards` and a
+    `CompareCounts` Det-vs-LLM grid. Nav entry added in `page.tsx` NavBar.
+- Why: cheap/fast alternative to eyeball where the model is actually adding value
+  vs just transcribing DOM signals. Module runs in <400ms/page.
+- Findings: brand_name is the one genuinely hard bit. Leading-token split
+  ("Fairway") diverges from LLM's full service name ("Fairway Independent
+  Mortgage"); switched the no-item_brand fallback to use the full product_name.
+  Service brands dominate Forbes Advisor so full-name is higher accuracy, but
+  this can't distinguish a retail product w/ model suffix from a service brand.
+- Gotchas:
+  - `extract_deterministic.py` is NOT in --reload exclusions (unlike
+    extract_beta.py) → edits hot-reload.
+  - Don't compare against the regression fixtures' expected_cards for parity —
+    they predate FPO badge injection + mobile-row dropping. Compare against a
+    fresh extract_beta run (which the UI's CompareCounts does).
+  - Frontend tsc baseline: repo-wide axios TS7016 + implicit-any errors exist on
+    every page; the new page only carries the same axios error.
+
+---
+
+## 2026-06-17 — Carousel false-flag fix (presence-only validation)
+
+- What: carousels are now validated PRESENCE-ONLY. The blind vision read kept
+  reporting carousel section HEADINGS ("Top Picks for X", "Editors' Picks",
+  "Best X Sites") as phantom carousel_card products, which surfaced as critical
+  "missing carousel_card" flags.
+- Two changes:
+  1. `WIDGET_CATALOGUE` in `validate_beta.py` — rewrote the `carousel_card`
+     bullet: it's ONE branded product card inside a side-scrolling rail (like a
+     product_card, just in a scroller), and explicitly listed section/list
+     titles as NOT carousel cards.
+  2. `reconcile()` in `validate_reconcile.py` — split the carousel family out of
+     the name-matching / missing / extra / cta machinery entirely. Now only one
+     check: if vision sees a carousel rail and the catalogue has none, emit
+     exactly ONE missing widget. Never per-product, never extra, never cta diffs
+     for carousels. The reverse (catalogue has carousel, vision missed it) is NOT
+     flagged — far more likely a vision under-read than a defect.
+- Counts (`component_counts`) and the summary still use the FULL item lists
+  (carousels included) so the UI tally stays accurate.
+- Gotcha: `validate_reconcile.py` and `validate_beta.py` ARE --reload-watched, so
+  no manual backend restart needed (unlike extract_beta.py).
+
 ## 2026-06-16 — Hidden-product flag at source + removed staleness filter
 
 - What (cataloguer fix at source): new `extract_hidden_item_ids(html)` in
@@ -1705,3 +2428,297 @@ session; expect follow-up entries as issues surface.
 - **Cleanup**: deleted exploratory pet canary extract rows 18242/18243 (synthetic
   page_id from the investigation). Kept genuine recoveries 18244 (sleep) /
   18245 (weight-loss).
+
+## 2026-06-22 — Deterministic fix groundwork: per-component handlers + re-check approved
+
+- **extract_deterministic.py**: split `_derive_card` into a dispatcher that
+  routes by `widget_type_hint` to per-component handlers (`_derive_product_card`,
+  `_derive_fpo`, `_derive_table`, `_derive_cta_builder`, `_derive_carousel`), all
+  of which currently call the shared `_derive_common` (the old `_derive_card`
+  body). No behaviour change yet — this is just the home for future fixes.
+  - **Why**: future deterministic fixes must be gated on the page's actual HTML
+    structure, never on vertical (so fixing FinServ can't break Health). Each
+    handler is where you add `if <DOM signal>:` branches. Component-type alone
+    does NOT guarantee homogeneity (tables especially vary) — branch on real
+    markup, and if two cases share no distinguishing DOM signal that's a hard
+    stop for deterministic.
+- **routes_content_beta.py**: new `POST /content-beta-api/recheck-approved`.
+  Re-runs every approved deterministic page (human_review_status="pass") through
+  the current extractor, diffs fresh cards vs the approved snapshot with
+  `score_cards`, returns only pages that changed or errored. Approved runs are
+  the lightweight known-good basket — a spot-check button, not a golden-snapshot
+  system.
+- **Frontend**: new `workspace-det/recheck/page.tsx` (run button + Checked/
+  Changed/Unchanged/Errors stats + per-page diff collapse); nav link added in
+  `workspace-det/layout.tsx`.
+- Reminder: backend needs a uvicorn reload for the new routes to register.
+
+## 2026-06-22 — Deterministic fix #1: recover jump-link-only comparison-table rows
+
+- **Issue** (bucket #2): Finserv · Best · US, `/advisor/credit-cards/best/us-bank/`,
+  run #1920 — comparison table only captured the 2 rows that had CTAs; the 7
+  non-CTA product rows (e.g. U.S. Bank Cash+, itemId 254686) were dropped.
+- **Root cause**: all 9 `summary-table_desk` rows classify as `table_widget_desk`,
+  but the shared `gather_product_contexts` (extract_beta.py) calls
+  `_is_anchor_only_node(el)` which returns True for rows whose only `<a href>` are
+  same-page `#jump` links (no external CTA) and `continue`s past them. The 2 rows
+  with real CTAs survive.
+- **Fix** (extract_deterministic.py only): new `_recover_dropped_table_rows(html,
+  existing)` runs right after `gather_product_contexts` in
+  `_extract_deterministic_sync`. 100% structural gate: iterate
+  `[data-ecom-product]`, keep only `widget_type in (table_widget, table_widget_desk)`,
+  `_is_product_specific_ecom_node`, not footnote/inline, AND `_is_anchor_only_node`
+  True. Builds a `table_widget` context with `_synthetic`/`_recovered_table_row`,
+  link_signals from the row, deduped against existing table-family item_ids.
+- **Why not fix gather/`_is_anchor_only_node`**: those are shared with the LLM
+  engine (extract_beta.py) — editing them changes both engines. The recovery pass
+  lives only in the deterministic path.
+- **No-op safety**: on tables whose rows have real CTAs `_is_anchor_only_node` is
+  False → recovers nothing → byte-identical output. Verified no-op on non-pattern
+  pages; recovers extra rows on visa / travel-insurance comparison tables too.
+- **Verification**: offline + live run 2124 both give 9 `table_widget` rows,
+  cards_returned 14 → 21. Issue #2 marked resolved. NB "Re-check approved" had 0
+  approved deterministic pages, so it can't surface regressions yet — verified by
+  direct re-run instead.
+
+## 2026-06-22 — Deterministic fix #2: per-row link scoping for wrapper-nested tables
+
+- **Issue** (bucket): Finserv · Best · US,
+  `/advisor/credit-cards/best/travel-insurance-benefits/`, run #2123 — "Links not
+  extracted correctly. All links appear applied to all rows; one product's links
+  appear in other rows." All 6 monetised table rows came back carrying the SAME 4
+  button_links (linksynergy / americanexpress / forbes-learn-more / linksynergy).
+- **Root cause** (pre-existing, in shared gather, NOT caused by fix #1 — confirmed
+  by disabling recovery and still seeing nbtn=4 each): for div-based tables,
+  `gather_product_contexts` widens a node's `_link_signals_root` to "the direct
+  child of the `_DIV_TABLE_VARIANTS` table container". This page nests all six
+  product rows inside ONE intermediate wrapper: `div.updated-summary-table-mobile__
+  inner-wrap` > `div.cc-list-wrapper` > 6x `div.cc-list-card-wrapper`. The
+  container's direct child is the shared `cc-list-wrapper`, so every row's link
+  scope spanned all six products → `_extract_link_signals` collected every CTA for
+  every row.
+- **Fix** (extract_deterministic.py only): new `_per_product_row(el)` — walk up
+  from el while each ancestor's subtree holds only ONE distinct product-specific
+  `data-ecom-product` identity; stop before the ancestor that pulls in a sibling
+  product. That last single-identity ancestor is the real row. New
+  `_rescope_table_link_signals(html, contexts)` runs right after
+  `gather_product_contexts`: for each already-gathered table context (matched to
+  its DOM node via `_dom_idx`), recompute the per-product row and, **only when that
+  row contains exactly one product-specific node** (whole-row layout), replace its
+  link_signals with the row-scoped extraction. Also repointed
+  `_table_container_row_div` (recovered-row widening) at `_per_product_row`.
+- **The single-node guard is the cell-split safety**: us-bank-style tables split a
+  product into image/name/button CELLS (multiple data-ecom-product nodes sharing
+  one item_id per row). There the per-product row has >1 node → we skip rescope and
+  leave gather's per-cell signals for `_collapse_table_rows` to merge. Verified:
+  us-bank button_links byte-identical before/after (only `other_links` shifts, and
+  that field is excluded from is_monetised/has_cta/cta_text).
+- **Why not fix gather/`_link_signals_root` in extract_beta.py**: shared with the
+  LLM engine — editing it changes both. Rescope lives only in the deterministic
+  path.
+- **Gating is 100% structural**: distinct-identity count up the ancestor chain. No
+  vertical/brand/keyword/CTA-verb logic.
+- **Verification** (direct `extract_deterministic` re-run — same entrypoint the
+  server calls; no live server up and 0 approved det pages so "Re-check approved"
+  has no baseline): travel — each of 6 rows now has its OWN single button
+  (linksynergy/americanexpress/forbes), 746090 correctly mon=False (forbes internal
+  Learn More); 4 recovered jump-link rows stay clean (nbtn=0). us-bank — unchanged
+  (2 monetised + 7 recovered rows; button_links identical).
+
+## 2026-06-22 — Component fingerprint (widget_signal) for find-affected-pages
+
+- **Problem**: `card_type` is a coarse bucket — two different table layouts are both
+  `table_widget`. So you could find "pages with a table" but not "pages with *this
+  broken table variant*". The distinguishing DOM token was computed in
+  `_classify_parent_widget` then thrown away.
+- **Fix**: `_classify_parent_widget` (in extract_beta.py, SHARED by both engines)
+  now returns `(widget_type, widget_signal)` — the signal is the actual matched
+  class/id token, e.g. `table:mkpl-market-table`, `hook:analyze-button-wrap`,
+  `class:carousel`, `fpo-container`, or `""` for plain product cards.
+  - `_classify_by_ancestor` now returns 4-tuple `(type, signal, img_only, text_only)`.
+  - Updated all callers in extract_beta.py (main context build + synth table rows +
+    external-partner FPO + promoted siblings) and extract_deterministic.py (3 direct
+    `_classify_parent_widget` calls now index `[0]`; recovered table-row + header-cta
+    contexts set widget_signal).
+  - `widget_signal` is attached to every context and written onto every card:
+    deterministic in `_derive_common`, LLM in the post-call link-injection loop
+    (server-side; LLM never sets it).
+- **Search**: new `GET /content-beta-api/component-signals?engine=&signal=`.
+  - No `signal` → overview: every distinct signal with card-count + page-count.
+  - `signal` given → list of pages whose latest run has a card matching it (substring),
+    each with run_id/vertical/page_type for re-cataloguing. vertical/page_type come
+    from `_lookup_path_for_url` (ContentBetaRun has no such columns).
+- **Frontend**: new `workspace-det/components/page.tsx` (signal table + "Find pages"
+  drill-down) + "Components" nav link in `workspace-det/layout.tsx`.
+- **Caveat**: only runs catalogued AFTER this change carry widget_signal. Old runs show
+  blank until re-catalogued. Needs uvicorn reload for the new route.
+
+## 2026-06-22 — Fix intermittent "QueuePool limit reached" crashes
+
+- **Symptom**: `sqlalchemy.exc.TimeoutError: QueuePool limit of size 5 overflow 10
+  reached, connection timed out, timeout 30.00`, intermittently, even without heavy use.
+- **Cause**: stock pool was only 5 + 10 = 15 connections. No single session leak found
+  (get_session always closes; batch/SSE hold no session across awaits). It's burst
+  pressure: the SSE progress banner (mounted in workspace-det layout, queries every 2s
+  per open tab) + approval-aware dashboard aggregation + a det batch (concurrency 20) +
+  normal browsing can briefly need >15 connections; the next waiter times out at 30s.
+- **Fix**: `app/models/db.py` now sets pool_size/max_overflow/pool_timeout from new
+  config fields (`DB_POOL_SIZE`=10, `DB_MAX_OVERFLOW`=20, `DB_POOL_TIMEOUT`=30 → 30
+  usable connections). Guarded so SQLite (dev) skips pool sizing (its StaticPool rejects
+  pool_size). Tunable via env for shared RDS ceilings.
+- Needs a backend restart to take effect. If it still recurs under genuinely heavy
+  concurrent batches, the next lever is offloading the sync `with get_session()` calls
+  in async endpoints to threads and/or trimming the SSE query cost.
+
+## 2026-06-22 — "No Data" → "No Products", removed from the to-do bucket
+
+- **Ask**: a page that fetched fine but had no products/CTAs was being shown as a
+  failure and counted as "To do". User wanted it relabelled "No Products" and treated
+  as a legitimate outcome — NOT a to-do, and distinct from real errors (unreachable /
+  redirect / soft-404 / timeout / system error).
+- **Key fact**: `debug.status=="no_data"` is set ONLY when the HTML fetched cleanly,
+  wasn't a soft-404/unreachable/failed, and the extractor returned zero cards
+  (`routes_content_beta.py` line ~1684: `"complete" if cards else "no_data"`). Real
+  errors set status to unreachable/failed/redirected instead — so a simple
+  `status=="no_data"` test cleanly separates the two with no precedence conflict.
+- **Backend** (`routes_workspace.py`): new status `no_products` in `STATUS_ORDER`
+  (between catalogued and failed). `_compute_status` now takes `latest_any_debug` and
+  returns `no_products` when the latest run's status is `no_data`, else `failed`.
+  `_collect_pages` passes `latest_any_debug`. The fast SQL path `_section_counts_fast`
+  now also joins the latest-any run (AR) and reads `json_extract(debug,'$.status')` to
+  emit `no_products` in the case expression (had to add `max_id` to `any_sq`).
+  `_failure_info` no_data label → "No Products". Section sort uses a new `_resolved`
+  (= done + no_products) so a section full of no-product pages doesn't float to the top
+  as work; catalogued_total stays done-only.
+- **Frontend** (`workspace/shared.tsx`): added `no_products` to PageStatus, STATUS_META
+  (gold-ish neutral chip), STATUS_ORDER, a dedicated `no_products` STATUS_GROUP (its OWN
+  group, NOT under "To do"), groupCounts init, BAR_ORDER. Dashboard `coverageOf`
+  (`workspace-det/page.tsx`) counts no_products as resolved in the ring %. Progress
+  banner + `deterministic/page.tsx` + `progress/page.tsx` labels say "No products".
+  Single-run view (`workspace-det/run/page.tsx`) renders no_data as a neutral info
+  banner, not the warning/error banner.
+- **Caveat**: applies to BOTH engines (status model is shared). Needs a backend restart.
+
+## 2026-06-24 — Rename: content-beta → content, content → content-v1 (URLs/API only)
+
+- **Ask**: the live consumer/admin pages were still served under `/content-beta`,
+  which reads as "beta" despite being the primary surface. User chose scope
+  "Frontend + backend API" — rename URLs/routes/API-path-prefixes, NOT DB/modules.
+- **Frontend dirs** (git mv): `app/content-beta/` → `app/content/`; old
+  `app/content/` → `app/content-v1/`. Internal route strings updated:
+  `/content-beta`→`/content`, old `/content`→`/content-v1`.
+- **Frontend API base**: `src/lib/api_content.ts` `content-api`→`content-v1-api`
+  (legacy); beta callers `content-beta-api`→`content-api`.
+- **Backend API prefixes**: `routes_content_beta.py` `/content-beta-api`→`/content-api`;
+  `routes_content.py` `/content-api`→`/content-v1-api`. NOTE: this is a sub-prefix
+  under `/sem-api`, internal to FastAPI — ALB routes on `/sem-api` so NO ALB rule
+  change needed.
+- **Redirects** (`next.config.ts`): added `/content-beta`→`/content` and
+  `/content-beta/:path*`→`/content/:path*` (permanent). basePath `/catalogue` is
+  auto-applied to source/dest.
+- **Also updated**: HeaderNav.tsx links, StagingBanner.tsx hide-rule (now exact
+  `/content` or `/content/` prefix to avoid over-matching content-vision/
+  content-websearch), backend docstrings (comments only), README route map.
+- **INTENTIONALLY NOT renamed** (would require migrations / churn, out of scope):
+  DB tables (`content_beta_runs`, `content_beta_review_pool`), Python modules
+  (`routes_content_beta.py`, `extract_beta.py`), class/func names (`ContentBetaRun`,
+  `extract_beta()`). Only URLs/routes/API-path-prefixes changed.
+- **Verified**: backend builds, no route collision (35 content-api, 13
+  content-v1-api, mirrored under /sem-api, 0 leftover content-beta-api); frontend
+  typecheck shows only pre-existing errors (no missing-module errors — relative
+  import depth unchanged).
+
+---
+
+## 2026-06-25 — Per sub-vertical PID report (Ryan/PCS + Dean/MFE)
+
+- **What**: New report mapping every catalogued SEO page → products/PIDs on it →
+  the component each PID renders in. Two consumers: Ryan's team (which products
+  to create in PCS) and Dean's team (scoping native WordPress widget → MFE
+  replacement).
+- **Backend** (`app/api/routes_content_beta.py`):
+  - `GET /content-api/pid-report` (paginated JSON) + `/pid-report/export.csv`.
+  - Granularity: ONE row per `(post_id, PID, component_type)`. Mobile/desktop and
+    repeat renders of the same product collapse via new `_grouped_pid_rows()`:
+    aggregates `instances`, `positions`, OR-s the booleans
+    (is_monetised/has_cta/has_promotion/is_lto), keeps first non-empty for
+    strings. `_primary_affiliate_link()` picks the best monetised link
+    (external first; name→button→image priority).
+  - **Scope is required**: must pass at least one of `vertical` /
+    `primary_category` / `search`, else 400. Reason: the report loads the full
+    cards JSON per matched page (slow path, ~40MB across all pages over the VPN),
+    so we force per-sub-vertical scoping. "Sub-vertical" = `primary_category`
+    (the finer URL-path grouping like `/credit-cards/`); `vertical` (Finserv/
+    Home/...) is the coarse fallback. Both surfaced as filters.
+  - Other filters: `page_type`, `region`, `component`, `network`,
+    `monetised_only`, `include_non_pid` (default False = PID-bearing cards only;
+    set True for Dean's component-only scoping).
+  - CSV columns include the candidate PCS-automation fields (PID, product, brand,
+    component, network, listing_section, star_rating, superlative, is_monetised,
+    has_cta/cta_text, affiliate URL+type, promotion, is_lto). Exact PCS field set
+    still TBC with Ryan's team — these are the supportable superset.
+- **Frontend**: new page `frontend/app/content/pid-report/page.tsx` (scope
+  selector, filter grid, summary stats = posts / distinct PIDs / rows, table,
+  CSV export). Linked from `/content` header ("PID report" button) and back.
+- **Note for future Claude**: brands/products are deliberately NOT denormalised
+  onto run debug (high cardinality), so this report cannot use the fast path —
+  scoping is the mitigation, not a child table (deferred option).
+
+## 2026-06-25 (cont.) — PID report v2: numeric PIDs, two views, card nav
+
+- **Numeric-PID filter**: `_is_numeric_pid()` (item_id.isdigit()). Non-numeric
+  item_ids (e.g. "Compare Rates and Save on Your Auto Loan") are NOT products —
+  `_grouped_pid_rows` now blanks them (so they only survive as no-PID component
+  rows when include_non_pid=True). Junk PIDs no longer pollute the report.
+- **New denormalised field `debug.product_pids`** (distinct numeric PIDs per
+  page) written at catalogue time alongside networks/card_type_counts. Powers the
+  fast overview counts (pages + distinct products) without loading cards.
+  `backfill_run_networks.py` extended to populate it too (now also extracts
+  `$[*].item_id`); resumable filter broadened to
+  `networks IS NULL OR product_pids IS NULL` so rows already done for networks
+  get revisited. **Re-run the backfill** to fill product_pids on old runs.
+- **New endpoints** (routes_content_beta.py):
+  - `/pid-report/overview` — verticals → sub-verticals w/ page+product counts
+    (fast, debug.product_pids). Drives the card nav.
+  - `/pid-report/pages` — page-first: one row per page + products[] + components.
+  - `/pid-report/products` — product-first: one row per PID + pages[] + components.
+  - existing `/pid-report` (flat) + `/pid-report/export.csv` retained; CSV is the
+    full-detail deliverable and now also numeric-PID filtered.
+- **Frontend redesign** (`/content/pid-report`): landing is now a CARD grid —
+  sub-vertical cards grouped under vertical headers, each showing page + product
+  counts; click a card to drill in. Detail has a Page-first / Product-first
+  Segmented toggle, component/network/region filters, links to full page reports
+  (`/content/pages/{post_id}`), CSV export. Trimmed per request: removed post#,
+  position, monetised, affiliate columns.
+- **Edge case**: null vertical/primary_category surface as "Unclassified" /
+  "Uncategorised" placeholders on cards; drilling into the placeholder scopes by
+  vertical only (or shows nothing if both placeholder). Acceptable for v1.
+
+## 2026-06-26 — Deploy prep: repo hygiene + key-UI review, checkpoint mj-fixes
+
+- **Goal**: tidy the working tree and make `mj-fixes` deploy-ready (clean tree;
+  no push/PR). User-facing surfaces in scope: `/content`, `/content/pages/[id]`,
+  `/content/pid-report`.
+- **Hygiene**: `.gitignore` now excludes scratch/investigation artifacts so they
+  can't be committed/deployed — `backend/_*.py`, `backend/diag_*.py`,
+  `backend/*transposed*.py`, `backend/*.tsv`, `backend/nohup.out`,
+  `backend/s3_html_downloads/`, `backend/accounts_map.json`, plus root
+  `package-lock.json` stub, `design.md`, `fix-inotify.sh`, `troublesome_*.csv`,
+  `residue_recent_recrawled.csv`, and `.vibestar/`.
+- **Secret scan**: clean. Only hit is the pre-existing localhost dev password
+  `ace_pw` in `backend/scripts/database/export_mysql_dump.py` (local docker
+  MySQL :3307, not a prod secret). Note: `scripts/database/export_db.py` carries
+  a leading UTF-8 BOM — Python tolerates it at runtime; pre-existing, unchanged.
+- **Build gate**: `frontend npm run build` passes (exit 0). Backend syntax clean,
+  all new routers wired in `main.py`, `boto3` declared in requirements — the only
+  local import failure was the missing venv dep, not code.
+- **Key-UI review** (subagent + spot-verify): no blockers. One real fix applied —
+  `content/pages/[page_id]/page.tsx` treated ANY fetch error as 404; now only a
+  genuine 404 shows "Page not found", other errors show a retryable error Result
+  (added `error`/`reloadKey` state). The two flagged pagination "bugs" (page-size
+  change → out-of-range offset in `/content` + pid-report) are NON-issues: AntD
+  anchors `current` before firing `onChange`.
+- **Leftover for later** (out of scope): `src/lib/api_content.ts` still points at
+  `/content-v1-api` with a live TODO, but none of the three key pages import it —
+  they build `/content-api` URLs inline. Several silent `.catch(() => {})` on
+  facets/networks fetches (project pattern, no user feedback).

@@ -1061,6 +1061,9 @@ _LOGO_JUNK_TOKENS = {
     "final", "copy", "small", "large", "transparent", "official", "vector",
     "header", "icon", "img", "image", "web", "rgb",
 }
+# A "product name" that is really a rating cell read as a last-resort fallback
+# when the row's .mkpl-product-name is empty, e.g. "4.3 Rating" / "5 Rating".
+_RATING_NAME_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*rating\s*$", re.IGNORECASE)
 # Logo srcs that are NOT the product's brand mark (Forbes chrome + star sprites).
 _NON_BRAND_LOGO_RE = re.compile(
     r"forbes-advisor|filled-star|half-star|outline-star|empty-star|tooltip",
@@ -1237,6 +1240,97 @@ def _normalize_mkpl_empty_name_tables(
     return kept
 
 
+def _repair_mkpl_partial_empty_name_tables(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Strip rating-text "product" rows from mkpl tables with logo-only rows.
+
+    THE BUG THIS FIXES: best-cat-insurance (run #16133) renders a
+    ``table#mkpl-market-table.mkpl-simple_tables`` whose rows mostly carry a real
+    ``.mkpl-product-name`` (Spot, Pets Best, ...) but TWO rows are logo-only — the
+    ``.mkpl-product-name`` cell is EMPTY (Lemonade, MetLife). With no name text,
+    the pipeline falls back to the next visible cell in the row, which is the
+    rating, so each logo-only row emits a card NAMED after its rating
+    ("4.3 Rating") AND a second blank-named card — two junk rows per product.
+
+    ``_normalize_mkpl_empty_name_tables`` only fires when EVERY name cell is empty,
+    so partially-empty tables fall through. This surgical pass leaves the healthy
+    rows untouched and, within the affected table's DOM span, drops only the junk:
+    contexts whose identity is neither a real product name nor blank (i.e. the
+    "X.X Rating" fallbacks). It keeps ONE blank-named row per logo-only product so
+    the table count stays right; the brand genuinely isn't in the markup (only the
+    logo image), so we deliberately do not invent one from the filename.
+
+    Structural gate (cannot fire on a healthy table): a ``<table>`` whose
+    ``.mkpl-product-name`` cells are PARTLY empty, i.e. ``0 < empty < total``. A
+    healthy table has zero empties; the all-empty case is left to the sibling.
+    """
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:  # noqa: BLE001
+        return contexts
+
+    all_ecom = soup.select("[data-ecom-product]")
+    if not all_ecom:
+        return contexts
+    ecom_order = {id(e): i for i, e in enumerate(all_ecom)}
+
+    drop_spans: list[tuple[float, float]] = []
+    real_names: set[str] = set()
+
+    for table in soup.find_all("table"):
+        name_cells = table.select(".mkpl-product-name")
+        if len(name_cells) < 2:
+            continue
+        empties = [nd for nd in name_cells if not nd.get_text(" ", strip=True)]
+        # Partial fingerprint: at least one empty AND at least one populated.
+        if not empties or len(empties) == len(name_cells):
+            continue
+        tbl_ecom = [
+            ecom_order[id(e)]
+            for e in table.select("[data-ecom-product]")
+            if id(e) in ecom_order
+        ]
+        if not tbl_ecom:
+            continue
+        drop_spans.append((min(tbl_ecom) - 0.5, max(tbl_ecom) + 0.5))
+        for nd in name_cells:
+            t = nd.get_text(" ", strip=True)
+            if t:
+                real_names.add(t.casefold())
+
+    if not drop_spans:
+        return contexts
+
+    def _in_drop_span(idx: float) -> bool:
+        return any(lo <= idx <= hi for lo, hi in drop_spans)
+
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for c in contexts:
+        if (c.get("widget_type_hint") or "").startswith("table_widget"):
+            ident = (c.get("item_id") or c.get("item_name") or "").strip().casefold()
+            # Drop the rating-text fallback rows. Two complementary gates, because
+            # the shared synthesizer sometimes slots these just BELOW the table's
+            # ecom span: (a) a literal "<n> Rating" name is unambiguous junk once
+            # the page shows the partial-empty fingerprint; (b) any other non-empty
+            # name that is not a real product, but only INSIDE the table span. Real
+            # products and the one blank-named row per logo-only product are kept.
+            if ident and ident not in real_names and (
+                _RATING_NAME_RE.match(ident)
+                or _in_drop_span(float(c.get("_dom_idx", float("inf"))))
+            ):
+                dropped += 1
+                continue
+        kept.append(c)
+    if dropped:
+        logger.info(
+            f"[deterministic] stripped {dropped} rating-text row(s) from "
+            f"partial-empty mkpl table(s)"
+        )
+    return kept
+
+
 def _normalize_mkpl_superlative_tables(
     html: str, contexts: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -1375,6 +1469,102 @@ def _normalize_mkpl_superlative_tables(
         f"rebuilt {len(rebuilt)} row(s), dropped "
         f"{len(contexts) - (len(kept) - len(rebuilt))} collapsed row(s)"
     )
+    return kept
+
+
+def _drop_transposed_mkpl_simple_tables(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop rows from mkpl "Simple Tables" rendered TRANSPOSED (attributes as rows).
+
+    THE BUG THIS FIXES: some Forbes marketplace pages (e.g. best-lastpass-
+    alternatives, run #17664) render the comparison grid a SECOND time as a
+    transposed ``table#mkpl-market-table.mkpl-simple_tables`` — the products are
+    the COLUMN headers (``<th>``: LastPass, NordPass, Norton...) and the page
+    *attributes* are the rows ("Free Option", "G2 Rating", "Read More"...). The
+    shared ``_synthesize_missing_table_rows`` reads each row's first
+    ``td.wysiwyg-editor > .cell-content`` cell as a product name and emits one
+    bogus card per attribute. The real products are already captured by the
+    standard products-as-rows render (the sibling
+    ``mkpl-desktop-table-container`` / ``.mkpl-product-name`` table), so the
+    transposed render's rows are pure noise.
+
+    Structural gate (cannot fire on a healthy mkpl table, nor on an ordinary
+    HTML-only comparison table whose header columns are ATTRIBUTES):
+      * a ``<table>`` classed ``mkpl-simple_tables`` (or ``#mkpl-market-table``)
+        with ZERO ``.mkpl-product-name`` cells anywhere, AND
+      * its header row's ``<th>`` columns ARE THE PRODUCTS — i.e. >= 2 of the
+        non-empty ``<th>`` texts match a product the page renders elsewhere
+        (a ``.mkpl-product-name`` cell). This is the load-bearing test: it tells
+        a transposed grid (headers = "NordPass", "Norton"...) apart from a normal
+        products-as-rows table whose headers are attribute names ("CD", "APY",
+        "TEST", "BIOMARKERS"...). The product-match also guarantees the rows we
+        drop are safely captured by that other render — never the only copy.
+
+    When matched, every table-family context whose identity is one of the
+    table's first-column attribute labels is dropped. Matched on the label set
+    (not ``_dom_idx``) so it can't touch the legitimate products-as-rows render.
+    """
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:  # noqa: BLE001
+        return contexts
+
+    # The page's real products: every non-empty .mkpl-product-name cell (the
+    # standard products-as-rows / desktop renders). A transposed grid's column
+    # headers are drawn from exactly this set.
+    product_names = {
+        t.casefold()
+        for el in soup.select(".mkpl-product-name")
+        if (t := el.get_text(" ", strip=True))
+    }
+    if len(product_names) < 2:
+        return contexts
+
+    bogus_labels: set[str] = set()
+    for table in soup.find_all("table"):
+        cls = " ".join(table.get("class") or [])
+        if "mkpl-simple_tables" not in cls and table.get("id") != "mkpl-market-table":
+            continue
+        # Healthy mkpl tables (products as rows) always have product-name cells.
+        if table.select(".mkpl-product-name"):
+            continue
+        header = table.find("tr")
+        if header is None:
+            continue
+        header_cells = [t for th in header.find_all("th") if (t := th.get_text(" ", strip=True))]
+        # Transposed iff the COLUMN HEADERS are the page's products, not
+        # attribute names. >= 2 header cells must be known products.
+        if sum(1 for h in header_cells if h.casefold() in product_names) < 2:
+            continue
+        # Collect every data row's first-column attribute label.
+        for tr in table.find_all("tr"):
+            if tr is header:
+                continue
+            first = tr.find(["td", "th"])
+            if first is None:
+                continue
+            label = first.get_text(" ", strip=True)
+            if label:
+                bogus_labels.add(label.casefold())
+
+    if not bogus_labels:
+        return contexts
+
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for c in contexts:
+        ident = (c.get("item_id") or c.get("item_name") or "").strip().casefold()
+        if (c.get("widget_type_hint") or "").startswith("table_widget") and ident in bogus_labels:
+            dropped += 1
+            continue
+        kept.append(c)
+
+    if dropped:
+        logger.info(
+            f"[deterministic] dropped {dropped} transposed mkpl simple-table "
+            f"attribute-row(s) (products were the column headers)"
+        )
     return kept
 
 
@@ -1586,11 +1776,23 @@ def _extract_deterministic_sync(
     # garbage rows named after ratings / CTA tracking slugs. Runs on the final
     # collapsed+deduped list so it replaces, not augments.
     contexts = _normalize_mkpl_empty_name_tables(html, contexts)
+    # Deterministic-only: strip rating-text rows from mkpl tables where only SOME
+    # product-name cells are empty (best-cat-insurance #16133: Lemonade/MetLife
+    # render logo-only with an empty name cell, so the pipeline names the card
+    # after the row's rating -> "4.3 Rating" + a blank dup). The all-empty
+    # normalizer above skips these; this keeps the healthy rows and one blank-named
+    # row per logo-only product, and drops the "X.X Rating" junk.
+    contexts = _repair_mkpl_partial_empty_name_tables(html, contexts)
     # Deterministic-only: rebuild mkpl desktop tables keyed on a "BEST FOR" column
     # (same bank repeats per CD term). The normal pipeline drops hidden rows
     # (display:none beyond data-initial-visible-rows) and dedupes the repeated
     # banks, so distinct term-offerings vanish; rebuild every <tr> from the DOM.
     contexts = _normalize_mkpl_superlative_tables(html, contexts)
+    # Deterministic-only: drop rows from mkpl "Simple Tables" rendered TRANSPOSED
+    # (products are the column <th> headers, page attributes are the rows). The
+    # shared synthesizer turns each attribute row into a bogus product card; the
+    # real products are captured by the products-as-rows render.
+    contexts = _drop_transposed_mkpl_simple_tables(html, contexts)
     # Deterministic-only: re-tag Forbes credit-card "Featured Partner Offer"
     # widgets (.cc-wrapper.featured-card) that the shared FPO detector misses.
     _reclassify_featured_card_fpos(html, contexts)
