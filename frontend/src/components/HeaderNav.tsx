@@ -82,6 +82,11 @@ export default function HeaderNav() {
           label: <Link href="/admin">Admin</Link>,
           icon: <SettingOutlined />,
         },
+        {
+          key: "scripts",
+          label: <Link href="/admin/scripts">Script runner</Link>,
+          icon: <ExperimentOutlined />,
+        },
       ]
     : [];
 
