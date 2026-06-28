@@ -211,6 +211,30 @@ def _card_product_pids(cards: list[dict[str, Any]]) -> list[str]:
     return sorted(seen)
 
 
+def _card_product_pids_by_component(cards: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Distinct numeric product PIDs per component family on a page.
+
+    Denormalised onto the run's debug at catalogue time (alongside product_pids)
+    so the per-sub-vertical report overview can show the "products split by
+    component type" breakdown WITHOUT loading the full cards JSON over the VPN.
+
+    Same PID rules as _card_product_pids: numeric item_ids only, CTA-builder PIDs
+    excluded. A single PID rendered in two component families (e.g. an FPO AND a
+    table widget) counts once under each — so the per-component totals can sum to
+    more than the page's distinct product count, by design.
+    """
+    by_component: dict[str, set[str]] = {}
+    for c in cards or []:
+        pid = (c.get("item_id") or "").strip()
+        if not _is_numeric_pid(pid):
+            continue
+        component = _norm_component(c.get("card_type"))
+        if component == "cta_builder" or not component:
+            continue
+        by_component.setdefault(component, set()).add(pid)
+    return {comp: sorted(pids) for comp, pids in by_component.items()}
+
+
 def _grouped_pid_rows(
     cards: list[dict[str, Any]],
     include_non_pid: bool = False,
@@ -2060,6 +2084,10 @@ async def _run_extraction_background(
         # Precompute distinct numeric product PIDs so the per-sub-vertical PID
         # report overview can count pages + products without the cards blob.
         debug["product_pids"] = _card_product_pids(cards)
+        # Precompute distinct product PIDs per component family so the PID report
+        # overview can show the "products by component type" breakdown at every
+        # level without the cards blob.
+        debug["product_pids_by_component"] = _card_product_pids_by_component(cards)
         # Record an S3 archive access error even on success: extraction worked via
         # the ScrapingBee fallback, but the archive path was degraded — surface it
         # so a credential outage isn't invisible just because cards came back.
@@ -3691,15 +3719,11 @@ def pid_report_export(
 ):
     """CSV of the PID report — one row per (post_id, PID, component_type).
 
-    Same filters + scope rules as GET /pid-report. This is the primary
-    deliverable handed to Ryan's (PCS) and Dean's (MFE) teams.
+    Same filters as GET /pid-report. This is the primary deliverable handed to
+    Ryan's (PCS) and Dean's (MFE) teams. Unlike the paginated JSON endpoint,
+    export is allowed unscoped (whole region, all verticals): it's a deliberate
+    one-off download, so the heavy full-region cards load is acceptable here.
     """
-    if not (vertical or primary_category or search):
-        raise HTTPException(
-            status_code=400,
-            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
-        )
-
     component_q = (component or "").strip() or None
     network_q = (network or "").strip() or None
 
@@ -3793,7 +3817,8 @@ def pid_report_export(
     csv_text = output.getvalue()
     csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
     scope = (primary_category or vertical or search or "all").strip().replace("/", "_").strip("_")
-    filename = f"pid_report_{scope}_{date.today().isoformat()}.csv"
+    region_tag = (region or "all").strip().lower()
+    filename = f"pid_report_{scope}_{region_tag}_{date.today().isoformat()}.csv"
     return StreamingResponse(
         iter([csv_bytes]),
         media_type="text/csv; charset=utf-8",
@@ -3823,7 +3848,7 @@ def pid_report_overview(region: str = Query("us")):
         base = _apply_region_filter_pages(base, region)
         rows = session.execute(base).all()
 
-    # (vertical, sub_vertical) -> {pages, pids:set}
+    # (vertical, sub_vertical) -> {pages, pids:set, comp: {component: set(pids)}}
     agg: dict[tuple[str, str], dict[str, Any]] = {}
     for r in rows:
         vert = r.vertical or "Unclassified"
@@ -3831,21 +3856,43 @@ def pid_report_overview(region: str = Query("us")):
         key = (vert, sub)
         bucket = agg.get(key)
         if bucket is None:
-            bucket = {"pages": 0, "pids": set()}
+            bucket = {"pages": 0, "pids": set(), "comp": {}}
             agg[key] = bucket
         bucket["pages"] += 1
         dbg = r.debug if isinstance(r.debug, dict) else {}
         for pid in (dbg.get("product_pids") or []):
             if pid:
                 bucket["pids"].add(pid)
+        # Distinct PIDs per component family, denormalised at catalogue time.
+        by_comp = dbg.get("product_pids_by_component")
+        if isinstance(by_comp, dict):
+            for comp, pid_list in by_comp.items():
+                if not comp:
+                    continue
+                dest = bucket["comp"].setdefault(comp, set())
+                for pid in (pid_list or []):
+                    if pid:
+                        dest.add(pid)
+
+    def _merge_components(items: list[dict[str, Any]]) -> dict[str, int]:
+        """Roll up per-sub component_products by summing. Matches the existing
+        product_count rollup (sum-of-subs); a PID spanning two sub-verticals
+        counts in each, by design."""
+        merged: dict[str, int] = {}
+        for it in items:
+            for comp, n in (it.get("component_products") or {}).items():
+                merged[comp] = merged.get(comp, 0) + n
+        return dict(sorted(merged.items(), key=lambda kv: (-kv[1], kv[0])))
 
     # Group sub-verticals under their vertical.
     verticals: dict[str, list[dict[str, Any]]] = {}
     for (vert, sub), bucket in agg.items():
+        comp_counts = {comp: len(pids) for comp, pids in bucket["comp"].items()}
         verticals.setdefault(vert, []).append({
             "sub_vertical": sub,
             "page_count": bucket["pages"],
             "product_count": len(bucket["pids"]),
+            "component_products": dict(sorted(comp_counts.items(), key=lambda kv: (-kv[1], kv[0]))),
         })
 
     out = []
@@ -3855,10 +3902,16 @@ def pid_report_overview(region: str = Query("us")):
             "vertical": vert,
             "page_count": sum(s["page_count"] for s in subs),
             "product_count": sum(s["product_count"] for s in subs),
+            "component_products": _merge_components(subs),
             "sub_verticals": subs,
         })
     out.sort(key=lambda v: (-v["page_count"], v["vertical"]))
-    return {"verticals": out}
+    totals = {
+        "page_count": sum(v["page_count"] for v in out),
+        "product_count": sum(v["product_count"] for v in out),
+        "component_products": _merge_components(out),
+    }
+    return {"verticals": out, "totals": totals}
 
 
 @router.get("/pid-report/pages")
@@ -3892,6 +3945,10 @@ def pid_report_pages(
 
     items: list[dict[str, Any]] = []
     distinct_pids: set[str] = set()
+    # Distinct PIDs per component family across the scope (reflects the active
+    # component/network filters) — powers the detail-header "products by
+    # component" breakdown.
+    comp_pids: dict[str, set[str]] = {}
     for r in rows:
         grouped = _grouped_pid_rows(r.cards or [], include_non_pid=False)
         if component_q:
@@ -3908,6 +3965,8 @@ def pid_report_pages(
             components.add(g["component_type"])
             if g["network"]:
                 networks.add(g["network"])
+            if g["pid"]:
+                comp_pids.setdefault(g["component_type"], set()).add(g["pid"])
             if g["pid"] and g["pid"] not in seen_pid:
                 seen_pid.add(g["pid"])
                 distinct_pids.add(g["pid"])
@@ -3938,7 +3997,14 @@ def pid_report_pages(
         "total": total,
         "limit": limit,
         "offset": offset,
-        "summary": {"posts": total, "distinct_pids": len(distinct_pids)},
+        "summary": {
+            "posts": total,
+            "distinct_pids": len(distinct_pids),
+            "component_products": dict(sorted(
+                ((c, len(p)) for c, p in comp_pids.items()),
+                key=lambda kv: (-kv[1], kv[0]),
+            )),
+        },
     }
 
 
@@ -4020,12 +4086,23 @@ def pid_report_products(
     items.sort(key=lambda x: (-x["page_count"], (x["product_name"] or x["brand_name"] or x["pid"]).lower()))
     total = len(items)
     page = items[offset:offset + limit]
+    # Distinct PIDs per component family (each product is one PID; a product in
+    # two families counts under each) — powers the detail-header breakdown.
+    comp_products: dict[str, int] = {}
+    for p in prods.values():
+        for comp in p["component_types"]:
+            comp_products[comp] = comp_products.get(comp, 0) + 1
     return {
         "items": page,
         "total": total,
         "limit": limit,
         "offset": offset,
-        "summary": {"distinct_pids": total},
+        "summary": {
+            "distinct_pids": total,
+            "component_products": dict(sorted(
+                comp_products.items(), key=lambda kv: (-kv[1], kv[0]),
+            )),
+        },
     }
 
 

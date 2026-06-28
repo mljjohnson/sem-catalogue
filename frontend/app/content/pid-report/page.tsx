@@ -22,8 +22,10 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-a
 
 type Region = "us" | "uk" | "ca" | "au" | "all";
 
-type OverviewSub = { sub_vertical: string; page_count: number; product_count: number };
-type OverviewVertical = { vertical: string; page_count: number; product_count: number; sub_verticals: OverviewSub[] };
+type ComponentProducts = Record<string, number>;
+type OverviewSub = { sub_vertical: string; page_count: number; product_count: number; component_products?: ComponentProducts };
+type OverviewVertical = { vertical: string; page_count: number; product_count: number; component_products?: ComponentProducts; sub_verticals: OverviewSub[] };
+type OverviewTotals = { page_count: number; product_count: number; component_products?: ComponentProducts };
 
 type ProductRef = { pid: string; product_name: string; brand_name: string };
 type PageRow = {
@@ -88,10 +90,49 @@ function scopeParams(scope: Scope): Record<string, string> | null {
   return null;
 }
 
+// Build a /pid-report/export.csv URL from a flat param map. The export endpoint
+// allows any scope level — whole region (just `region`), one vertical, or one
+// sub-vertical (primary_category).
+function buildExportUrl(params: Record<string, string>): string {
+  const usp = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => { if (v) usp.set(k, v); });
+  return `${API_BASE}/content-api/pid-report/export.csv?${usp.toString()}`;
+}
+
 // ─── overview (card navigation) ─────────────────────────────────────────────────
 
 function fmt(n: number): string {
   return n.toLocaleString();
+}
+
+// Compact "products by component type" breakdown: one chip per component family
+// showing the distinct-PID count. Rendered at every report level.
+function ComponentBreakdown({ data, muted }: { data?: ComponentProducts; muted?: boolean }) {
+  const entries = Object.entries(data || {}).filter(([, n]) => n > 0);
+  if (entries.length === 0) return null;
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+      {entries.map(([k, n]) => (
+        <span
+          key={k}
+          style={{
+            display: "inline-flex",
+            alignItems: "baseline",
+            gap: 4,
+            fontSize: 11,
+            color: muted ? "#64748b" : "#334155",
+            background: "#f1f5f9",
+            border: "1px solid #e2e8f0",
+            borderRadius: 999,
+            padding: "1px 9px",
+          }}
+        >
+          <span style={{ fontWeight: 700, color: muted ? "#475569" : "#0f172a" }}>{fmt(n)}</span>
+          {componentLabel(k)}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function StatTile({ label, value, accent }: { label: string; value: number; accent?: string }) {
@@ -153,6 +194,9 @@ function SubCard({ sub, onPick }: { sub: OverviewSub; onPick: () => void }) {
           <span style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: 0.4, color: "#94a3b8", fontWeight: 600 }}>Products</span>
         </div>
       </div>
+      {sub.component_products && Object.keys(sub.component_products).length > 0 && (
+        <ComponentBreakdown data={sub.component_products} muted />
+      )}
     </div>
   );
 }
@@ -165,6 +209,7 @@ function Overview({
   onPick: (s: Scope) => void;
 }) {
   const [data, setData] = React.useState<OverviewVertical[]>([]);
+  const [serverTotals, setServerTotals] = React.useState<OverviewTotals | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [q, setQ] = React.useState("");
 
@@ -173,8 +218,12 @@ function Overview({
     setLoading(true);
     axios
       .get(`${API_BASE}/content-api/pid-report/overview?region=${region}`)
-      .then((res) => { if (!cancelled) setData(res.data.verticals || []); })
-      .catch(() => { if (!cancelled) setData([]); })
+      .then((res) => {
+        if (cancelled) return;
+        setData(res.data.verticals || []);
+        setServerTotals(res.data.totals || null);
+      })
+      .catch(() => { if (!cancelled) { setData([]); setServerTotals(null); } })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [region]);
@@ -215,13 +264,39 @@ function Overview({
           display: "grid",
           gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
           gap: 12,
-          marginBottom: 16,
+          marginBottom: 12,
         }}
       >
         <StatTile label="Verticals" value={totals.verticals} />
         <StatTile label="Sub-verticals" value={totals.subs} />
         <StatTile label="Pages" value={totals.pages} />
         <StatTile label="Products" value={totals.products} accent={totals.products ? undefined : "#cbd5e1"} />
+      </div>
+
+      {/* Grand-total products-by-component breakdown + whole-region export. */}
+      <div
+        style={{
+          display: "flex",
+          gap: 12,
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          marginBottom: 16,
+        }}
+      >
+        <Space size={8} align="center" wrap>
+          <Text style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5, color: "#94a3b8", fontWeight: 600 }}>
+            Products by component
+          </Text>
+          {serverTotals?.component_products && Object.keys(serverTotals.component_products).length > 0
+            ? <ComponentBreakdown data={serverTotals.component_products} />
+            : <Text type="secondary" style={{ fontSize: 12 }}>—</Text>}
+        </Space>
+        <a href={buildExportUrl({ region })} download>
+          <Button className="cx-btn-gradient" icon={<DownloadOutlined />}>
+            Export all ({region.toUpperCase()})
+          </Button>
+        </a>
       </div>
 
       <div
@@ -328,23 +403,39 @@ function Overview({
                   <span style={{ fontSize: 13, color: v.product_count ? "#475569" : "#cbd5e1", minWidth: 92, textAlign: "right" }}>
                     {fmt(v.product_count)} <span style={{ color: "#94a3b8", fontWeight: 400 }}>products</span>
                   </span>
+                  <Tooltip title={`Export ${v.vertical} (${region.toUpperCase()})`}>
+                    <a
+                      href={buildExportUrl({ region, vertical: v.vertical })}
+                      download
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Button size="small" icon={<DownloadOutlined />} />
+                    </a>
+                  </Tooltip>
                 </div>
                 {open && (
-                  <div
-                    style={{
-                      padding: "4px 18px 18px",
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
-                      gap: 12,
-                    }}
-                  >
-                    {v.sub_verticals.map((s) => (
-                      <SubCard
-                        key={s.sub_vertical}
-                        sub={s}
-                        onPick={() => onPick({ vertical: v.vertical, sub_vertical: s.sub_vertical })}
-                      />
-                    ))}
+                  <div style={{ padding: "0 18px 18px" }}>
+                    {/* Vertical-level products-by-component breakdown. */}
+                    {v.component_products && Object.keys(v.component_products).length > 0 && (
+                      <div style={{ padding: "2px 0 12px" }}>
+                        <ComponentBreakdown data={v.component_products} muted />
+                      </div>
+                    )}
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
+                        gap: 12,
+                      }}
+                    >
+                      {v.sub_verticals.map((s) => (
+                        <SubCard
+                          key={s.sub_vertical}
+                          sub={s}
+                          onPick={() => onPick({ vertical: v.vertical, sub_vertical: s.sub_vertical })}
+                        />
+                      ))}
+                    </div>
                   </div>
                 )}
               </section>
@@ -388,7 +479,7 @@ function Detail({
   const [pageRows, setPageRows] = React.useState<PageRow[]>([]);
   const [productRows, setProductRows] = React.useState<ProductRow[]>([]);
   const [total, setTotal] = React.useState(0);
-  const [summary, setSummary] = React.useState<{ posts?: number; distinct_pids?: number }>({});
+  const [summary, setSummary] = React.useState<{ posts?: number; distinct_pids?: number; component_products?: ComponentProducts }>({});
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(100);
   const [loading, setLoading] = React.useState(false);
@@ -566,19 +657,29 @@ function Detail({
   return (
     <>
       <Card size="small" className="cx-card" style={{ marginBottom: 12 }}>
-        <Space style={{ width: "100%", justifyContent: "space-between" }} wrap>
-          <Space size={12} wrap>
-            <Button icon={<ArrowLeftOutlined />} onClick={onBack}>All sub-verticals</Button>
-            <Space direction="vertical" size={0}>
-              <Text strong style={{ fontSize: 15 }}>{scope.sub_vertical}</Text>
-              <Text type="secondary" style={{ fontSize: 12 }}>{scope.vertical}</Text>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Space style={{ width: "100%", justifyContent: "space-between" }} wrap>
+            <Space size={12} wrap>
+              <Button icon={<ArrowLeftOutlined />} onClick={onBack}>All sub-verticals</Button>
+              <Space direction="vertical" size={0}>
+                <Text strong style={{ fontSize: 15 }}>{scope.sub_vertical}</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>{scope.vertical}</Text>
+              </Space>
+              {summary.posts != null && <Statistic title="Pages" value={summary.posts} valueStyle={{ fontSize: 18 }} />}
+              {summary.distinct_pids != null && <Statistic title="Products" value={summary.distinct_pids} valueStyle={{ fontSize: 18 }} />}
             </Space>
-            {summary.posts != null && <Statistic title="Pages" value={summary.posts} valueStyle={{ fontSize: 18 }} />}
-            {summary.distinct_pids != null && <Statistic title="Products" value={summary.distinct_pids} valueStyle={{ fontSize: 18 }} />}
+            <a href={exportUrl} download>
+              <Button className="cx-btn-gradient" icon={<DownloadOutlined />}>Export CSV (full detail)</Button>
+            </a>
           </Space>
-          <a href={exportUrl} download>
-            <Button className="cx-btn-gradient" icon={<DownloadOutlined />}>Export CSV (full detail)</Button>
-          </a>
+          {summary.component_products && Object.keys(summary.component_products).length > 0 && (
+            <Space size={8} align="center" wrap>
+              <Text style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5, color: "#94a3b8", fontWeight: 600 }}>
+                Products by component
+              </Text>
+              <ComponentBreakdown data={summary.component_products} muted />
+            </Space>
+          )}
         </Space>
       </Card>
 

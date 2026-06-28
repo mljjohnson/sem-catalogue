@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Backfill debug['networks'], debug['product_pids'] (and debug['card_type_counts']
-if missing) onto existing ContentBetaRun rows.
+"""Backfill debug['networks'], debug['product_pids'],
+debug['product_pids_by_component'] (and debug['card_type_counts'] if missing)
+onto existing ContentBetaRun rows.
 
 New catalogue runs compute these at extraction time, but older runs predate the
 network + product-PID denormalisation, so the consumer /pages network filter +
@@ -81,6 +82,26 @@ def _pids_from_pairs(card_types: list, item_ids: list) -> list[str]:
     return sorted(seen)
 
 
+def _pids_by_component_from_pairs(card_types: list, item_ids: list) -> dict[str, list[str]]:
+    """Distinct numeric product PIDs per component family.
+
+    Mirrors _card_product_pids_by_component in routes_content_beta.py: numeric
+    item_ids only, CTA-builder PIDs excluded, table_widget_* collapsed to
+    table_widget. A PID rendered in two families counts once under each."""
+    by_component: dict[str, set[str]] = {}
+    for ct, iid in zip(card_types or [], item_ids or []):
+        pid = iid.strip() if isinstance(iid, str) else ""
+        if not pid.isdigit():
+            continue
+        c = ct.strip() if isinstance(ct, str) else ""
+        if c.startswith("table_widget"):
+            c = "table_widget"
+        if not c or c == "cta_builder":
+            continue
+        by_component.setdefault(c, set()).add(pid)
+    return {comp: sorted(pids) for comp, pids in by_component.items()}
+
+
 def _loads_json_array(raw) -> list:
     if raw is None:
         return []
@@ -111,7 +132,8 @@ def main() -> int:
         # gain the product_pids summary too.
         where.append(
             "(JSON_EXTRACT(debug, '$.networks') IS NULL "
-            "OR JSON_EXTRACT(debug, '$.product_pids') IS NULL)"
+            "OR JSON_EXTRACT(debug, '$.product_pids') IS NULL "
+            "OR JSON_EXTRACT(debug, '$.product_pids_by_component') IS NULL)"
         )
     where_sql = " AND ".join(where)
 
@@ -119,7 +141,7 @@ def main() -> int:
     scanned = 0
     last_id = 0
     print(
-        "Backfilling networks/product_pids/card_type_counts"
+        "Backfilling networks/product_pids/product_pids_by_component/card_type_counts"
         + (f" (engine={args.engine})" if args.engine else "")
         + (" [force]" if args.force else "")
         + f" — batch={args.batch}",
@@ -170,6 +192,11 @@ def main() -> int:
                 changed = True
             if args.force or "product_pids" not in debug:
                 debug["product_pids"] = _pids_from_pairs(
+                    _loads_json_array(r.card_types), _loads_json_array(r.item_ids)
+                )
+                changed = True
+            if args.force or "product_pids_by_component" not in debug:
+                debug["product_pids_by_component"] = _pids_by_component_from_pairs(
                     _loads_json_array(r.card_types), _loads_json_array(r.item_ids)
                 )
                 changed = True
