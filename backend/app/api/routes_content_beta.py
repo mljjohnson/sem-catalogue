@@ -3576,14 +3576,22 @@ def get_beta_page(page_id: str):
 # matching the rest of the consumer surface.
 
 
-def _sub_vertical_from_url(url: str) -> Optional[str]:
-    """The PID report's "sub-vertical" = the first URL subfolder after /advisor/.
+_REGION_LOCALES = {"uk", "ca", "au"}
 
-    Forbes structures content as /advisor/<section>/<subsection>/... (US) and
-    /<locale>/advisor/<section>/... (uk|ca|au). We group by the first segment
-    after `advisor` (e.g. /advisor/banking/cds/best-cd-rates/ -> "banking"),
-    NOT the finer Airtable primary_category (which is title-like, e.g. "CDs").
-    Returns None when there's no advisor section (page buckets as Uncategorised).
+
+def _sub_vertical_from_url(url: str) -> Optional[str]:
+    """The PID report's "sub-vertical" = the first content URL subfolder.
+
+    Forbes structures content under either an /advisor/ tree or a top-level
+    section, optionally behind a /<locale>/ prefix (uk|ca|au):
+      * /advisor/banking/cds/best-cd-rates/      -> "banking"
+      * /uk/advisor/banking/cds/...              -> "banking"
+      * /home-improvement/best-mattresses/       -> "home-improvement"
+      * /health/best-hearing-aids/               -> "health"
+    Rule: strip leading locale segment(s), then the first segment — skipping a
+    leading "advisor" wrapper. This groups coarser than the Airtable
+    primary_category (title-like, e.g. "CDs"). Returns None when the path has no
+    content segment (page buckets as Uncategorised).
     """
     from urllib.parse import urlparse  # noqa: PLC0415
     try:
@@ -3591,11 +3599,13 @@ def _sub_vertical_from_url(url: str) -> Optional[str]:
     except Exception:
         return None
     segs = [s for s in path.split("/") if s]
-    if "advisor" in segs:
-        i = segs.index("advisor")
-        if i + 1 < len(segs):
-            return (segs[i + 1] or "").lower() or None
-    return None
+    while segs and segs[0] in _REGION_LOCALES:
+        segs = segs[1:]
+    if segs and segs[0] == "advisor":
+        segs = segs[1:]
+    if not segs:
+        return None
+    return (segs[0] or "").lower() or None
 
 
 def _sanitise_url_segment(seg: str) -> Optional[str]:
@@ -3606,6 +3616,26 @@ def _sanitise_url_segment(seg: str) -> Optional[str]:
     LIKE wildcards. Returns None if nothing usable remains."""
     cleaned = "".join(ch for ch in (seg or "").strip().lower() if ch.isalnum() or ch == "-")
     return cleaned or None
+
+
+def _sub_vertical_url_clause(seg: str, region: str):
+    """LIKE clause matching pages whose first content subfolder == ``seg``.
+
+    Mirrors _sub_vertical_from_url in SQL: ``seg`` sits right after the host
+    (optionally behind a locale prefix) or right after .../advisor. Anchored on
+    forbes.com/ so it can't match the segment deeper in the path."""
+    r = (region or "us").strip().lower()
+    if r == "all":
+        prefixes = ["", "uk/", "ca/", "au/"]
+    elif r in _REGION_LOCALES:
+        prefixes = [f"{r}/"]
+    else:  # us (or anything unrecognised)
+        prefixes = [""]
+    pats: list[str] = []
+    for p in prefixes:
+        pats.append(f"%forbes.com/{p}{seg}/%")
+        pats.append(f"%forbes.com/{p}advisor/{seg}/%")
+    return or_(*[ContentPage.url.ilike(x) for x in pats])
 
 
 def _pid_report_query(session, *, vertical, primary_category, page_type, search, region, sub_vertical=None):
@@ -3647,7 +3677,7 @@ def _pid_report_query(session, *, vertical, primary_category, page_type, search,
     if sub_vertical:
         seg = _sanitise_url_segment(sub_vertical)
         if seg:
-            base = base.where(ContentPage.url.ilike(f"%/advisor/{seg}/%"))
+            base = base.where(_sub_vertical_url_clause(seg, region))
     if page_type:
         base = base.where(ContentPage.page_type == page_type)
     return base
