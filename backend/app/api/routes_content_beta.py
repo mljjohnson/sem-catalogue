@@ -3576,9 +3576,45 @@ def get_beta_page(page_id: str):
 # matching the rest of the consumer surface.
 
 
-def _pid_report_query(session, *, vertical, primary_category, page_type, search, region):
+def _sub_vertical_from_url(url: str) -> Optional[str]:
+    """The PID report's "sub-vertical" = the first URL subfolder after /advisor/.
+
+    Forbes structures content as /advisor/<section>/<subsection>/... (US) and
+    /<locale>/advisor/<section>/... (uk|ca|au). We group by the first segment
+    after `advisor` (e.g. /advisor/banking/cds/best-cd-rates/ -> "banking"),
+    NOT the finer Airtable primary_category (which is title-like, e.g. "CDs").
+    Returns None when there's no advisor section (page buckets as Uncategorised).
+    """
+    from urllib.parse import urlparse  # noqa: PLC0415
+    try:
+        path = urlparse(url or "").path
+    except Exception:
+        return None
+    segs = [s for s in path.split("/") if s]
+    if "advisor" in segs:
+        i = segs.index("advisor")
+        if i + 1 < len(segs):
+            return (segs[i + 1] or "").lower() or None
+    return None
+
+
+def _sanitise_url_segment(seg: str) -> Optional[str]:
+    """Whitelist a URL path segment for safe use in a LIKE pattern.
+
+    Sub-vertical scope values come from our own overview, but treat them as
+    untrusted: keep only path-safe chars (alnum + hyphen), which also strips any
+    LIKE wildcards. Returns None if nothing usable remains."""
+    cleaned = "".join(ch for ch in (seg or "").strip().lower() if ch.isalnum() or ch == "-")
+    return cleaned or None
+
+
+def _pid_report_query(session, *, vertical, primary_category, page_type, search, region, sub_vertical=None):
     """Shared SELECT for the PID report (list + CSV). Loads the cards blob, so
-    callers should scope by sub-vertical to keep the payload bounded."""
+    callers should scope by sub-vertical to keep the payload bounded.
+
+    ``sub_vertical`` scopes by the first /advisor/<segment>/ URL subfolder (the
+    report's grouping; see _sub_vertical_from_url), distinct from the Airtable
+    ``primary_category`` filter."""
     latest_sq = _latest_beta_run_by_url_subq("deterministic")
     base = (
         select(
@@ -3608,6 +3644,10 @@ def _pid_report_query(session, *, vertical, primary_category, page_type, search,
         base = base.where(ContentPage.vertical == vertical)
     if primary_category:
         base = base.where(ContentPage.primary_category == primary_category)
+    if sub_vertical:
+        seg = _sanitise_url_segment(sub_vertical)
+        if seg:
+            base = base.where(ContentPage.url.ilike(f"%/advisor/{seg}/%"))
     if page_type:
         base = base.where(ContentPage.page_type == page_type)
     return base
@@ -3617,6 +3657,7 @@ def _pid_report_query(session, *, vertical, primary_category, page_type, search,
 def pid_report(
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
+    sub_vertical: Optional[str] = Query(None, description="First /advisor/<segment>/ URL subfolder."),
     page_type: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     region: str = Query("us"),
@@ -3629,14 +3670,14 @@ def pid_report(
 ):
     """Per-sub-vertical crawl: one row per (post_id, PID, component_type).
 
-    Scope by ``vertical`` and/or ``primary_category`` (the sub-vertical). This
-    loads the cards JSON for every matched page, so an unscoped call is heavy —
-    require at least one of vertical / primary_category / search.
+    Scope by ``vertical`` and/or ``sub_vertical`` (first /advisor/ URL subfolder)
+    and/or ``primary_category``. This loads the cards JSON for every matched
+    page, so an unscoped call is heavy — require at least one scope.
     """
-    if not (vertical or primary_category or search):
+    if not (vertical or primary_category or sub_vertical or search):
         raise HTTPException(
             status_code=400,
-            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+            detail="Scope the report: pass at least one of vertical, sub_vertical, primary_category, or search.",
         )
 
     component_q = (component or "").strip() or None
@@ -3647,6 +3688,7 @@ def pid_report(
             session,
             vertical=vertical,
             primary_category=primary_category,
+            sub_vertical=sub_vertical,
             page_type=page_type,
             search=search,
             region=region,
@@ -3709,6 +3751,7 @@ def pid_report(
 def pid_report_export(
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
+    sub_vertical: Optional[str] = Query(None, description="First /advisor/<segment>/ URL subfolder."),
     page_type: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     region: str = Query("us"),
@@ -3732,6 +3775,7 @@ def pid_report_export(
             session,
             vertical=vertical,
             primary_category=primary_category,
+            sub_vertical=sub_vertical,
             page_type=page_type,
             search=search,
             region=region,
@@ -3816,7 +3860,7 @@ def pid_report_export(
 
     csv_text = output.getvalue()
     csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
-    scope = (primary_category or vertical or search or "all").strip().replace("/", "_").strip("_")
+    scope = (sub_vertical or primary_category or vertical or search or "all").strip().replace("/", "_").strip("_")
     region_tag = (region or "all").strip().lower()
     filename = f"pid_report_{scope}_{region_tag}_{date.today().isoformat()}.csv"
     return StreamingResponse(
@@ -3837,7 +3881,7 @@ def pid_report_overview(region: str = Query("us")):
         base = (
             select(
                 ContentPage.vertical,
-                ContentPage.primary_category,
+                ContentPage.url,
                 ContentBetaRun.debug.label("debug"),
             )
             .select_from(ContentPage)
@@ -3852,7 +3896,7 @@ def pid_report_overview(region: str = Query("us")):
     agg: dict[tuple[str, str], dict[str, Any]] = {}
     for r in rows:
         vert = r.vertical or "Unclassified"
-        sub = r.primary_category or "Uncategorised"
+        sub = _sub_vertical_from_url(r.url) or "Uncategorised"
         key = (vert, sub)
         bucket = agg.get(key)
         if bucket is None:
@@ -3918,6 +3962,7 @@ def pid_report_overview(region: str = Query("us")):
 def pid_report_pages(
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
+    sub_vertical: Optional[str] = Query(None, description="First /advisor/<segment>/ URL subfolder."),
     page_type: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     region: str = Query("us"),
@@ -3928,10 +3973,10 @@ def pid_report_pages(
 ):
     """Page-first view: one row per page with the products/PIDs on it and the
     component types present. Scope by sub-vertical (loads cards per page)."""
-    if not (vertical or primary_category or search):
+    if not (vertical or primary_category or sub_vertical or search):
         raise HTTPException(
             status_code=400,
-            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+            detail="Scope the report: pass at least one of vertical, sub_vertical, primary_category, or search.",
         )
     component_q = (component or "").strip() or None
     network_q = (network or "").strip() or None
@@ -3939,7 +3984,7 @@ def pid_report_pages(
     with get_session() as session:
         base = _pid_report_query(
             session, vertical=vertical, primary_category=primary_category,
-            page_type=page_type, search=search, region=region,
+            sub_vertical=sub_vertical, page_type=page_type, search=search, region=region,
         )
         rows = session.execute(base).all()
 
@@ -4012,6 +4057,7 @@ def pid_report_pages(
 def pid_report_products(
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
+    sub_vertical: Optional[str] = Query(None, description="First /advisor/<segment>/ URL subfolder."),
     page_type: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     region: str = Query("us"),
@@ -4022,10 +4068,10 @@ def pid_report_products(
 ):
     """Product-first view: one row per product (PID) with the pages it appears on
     and the component types it renders in. Scope by sub-vertical."""
-    if not (vertical or primary_category or search):
+    if not (vertical or primary_category or sub_vertical or search):
         raise HTTPException(
             status_code=400,
-            detail="Scope the report: pass at least one of vertical, primary_category, or search.",
+            detail="Scope the report: pass at least one of vertical, sub_vertical, primary_category, or search.",
         )
     component_q = (component or "").strip() or None
     network_q = (network or "").strip() or None
@@ -4033,7 +4079,7 @@ def pid_report_products(
     with get_session() as session:
         base = _pid_report_query(
             session, vertical=vertical, primary_category=primary_category,
-            page_type=page_type, search=search, region=region,
+            sub_vertical=sub_vertical, page_type=page_type, search=search, region=region,
         )
         rows = session.execute(base).all()
 

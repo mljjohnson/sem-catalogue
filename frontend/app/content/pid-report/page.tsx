@@ -81,8 +81,10 @@ function urlLabel(u: string): string {
 }
 
 function scopeParams(scope: Scope): Record<string, string> | null {
+  // sub_vertical is the first /advisor/<segment>/ URL subfolder (matches the
+  // overview grouping), scoped server-side by URL path — not primary_category.
   if (scope.sub_vertical && scope.sub_vertical !== PLACEHOLDER_SUB) {
-    return { primary_category: scope.sub_vertical };
+    return { sub_vertical: scope.sub_vertical };
   }
   if (scope.vertical && scope.vertical !== PLACEHOLDER_VERT) {
     return { vertical: scope.vertical };
@@ -92,7 +94,7 @@ function scopeParams(scope: Scope): Record<string, string> | null {
 
 // Build a /pid-report/export.csv URL from a flat param map. The export endpoint
 // allows any scope level — whole region (just `region`), one vertical, or one
-// sub-vertical (primary_category).
+// sub-vertical (the first /advisor/<segment>/ URL subfolder).
 function buildExportUrl(params: Record<string, string>): string {
   const usp = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => { if (v) usp.set(k, v); });
