@@ -3520,15 +3520,43 @@ def export_beta_pages(
 
 
 @router.get("/pages/{page_id}")
-def get_beta_page(page_id: str):
+def get_beta_page(page_id: str, url: Optional[str] = Query(None)):
     """Detail for a single page — page metadata + latest deterministic run.
 
     Consumer-facing: deterministic-only, matching the /pages list.
+
+    page_id is NOT unique in content_pages. It is sha256(normalize_url(X)) where
+    X is the URL the crawler treated as the row's identity at FIRST crawl — and
+    for a URL that 301-redirected at that time, X is the redirect TARGET, not the
+    requested URL. The id is pinned on insert and never recomputed, so a URL that
+    once redirected keeps the target's id even after it returns 200. The result:
+    distinct URLs (e.g. a /reviews/ page that briefly redirected to its parent
+    /best/ listicle) share one page_id (~80 such rows today). The /pages list is
+    URL-keyed so it shows each URL correctly, but a page_id-only lookup here would
+    resolve an ARBITRARY colliding row — blank report or the wrong page's data.
+    So when the caller knows the exact URL (the table row / preview modal always
+    do) we disambiguate on it, falling back to page_id-only for older links that
+    pre-date the url param. NOTE: this is a band-aid; the real fix is making
+    page_id a 1:1 function of the requested URL (see memory.md).
     """
+    norm_url = normalize_url(url) if url else None
     with get_session() as session:
-        page = session.execute(
-            select(ContentPage).where(ContentPage.page_id == page_id).limit(1)
-        ).scalars().first()
+        page = None
+        if norm_url:
+            page = session.execute(
+                select(ContentPage)
+                .where(ContentPage.page_id == page_id)
+                .where(ContentPage.url == norm_url)
+                .order_by(ContentPage.id.desc())
+                .limit(1)
+            ).scalars().first()
+        if page is None:
+            page = session.execute(
+                select(ContentPage)
+                .where(ContentPage.page_id == page_id)
+                .order_by(ContentPage.id.desc())
+                .limit(1)
+            ).scalars().first()
         if page is None:
             raise HTTPException(status_code=404, detail="Page not found")
         latest = session.execute(

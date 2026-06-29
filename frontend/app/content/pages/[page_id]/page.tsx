@@ -12,6 +12,7 @@ import "@ant-design/v5-patch-for-react-19";
 import React from "react";
 import { use } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Card, Typography, Tag, Space, Spin, Button, ConfigProvider, Empty, Result,
 } from "antd";
@@ -65,7 +66,25 @@ export default function ContentPageReport({
 }: {
   params: Promise<{ page_id: string }>;
 }) {
+  // useSearchParams (inside the inner component) requires a Suspense boundary
+  // or the production build de-opts to client-side rendering / errors out.
+  return (
+    <React.Suspense fallback={null}>
+      <ContentPageReportInner params={params} />
+    </React.Suspense>
+  );
+}
+
+function ContentPageReportInner({
+  params,
+}: {
+  params: Promise<{ page_id: string }>;
+}) {
   const { page_id } = use(params);
+  // page_id is not unique (redirect-pinned ids collide across URLs); the table
+  // passes the exact URL so the backend can resolve the right content_pages row.
+  const searchParams = useSearchParams();
+  const urlParam = searchParams.get("url");
   const [data, setData] = React.useState<PageReport | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [notFound, setNotFound] = React.useState(false);
@@ -79,7 +98,8 @@ export default function ContentPageReport({
       setNotFound(false);
       setError(false);
       try {
-        const res = await axios.get<PageReport>(`${BETA}/pages/${encodeURIComponent(page_id)}`);
+        const qs = urlParam ? `?url=${encodeURIComponent(urlParam)}` : "";
+        const res = await axios.get<PageReport>(`${BETA}/pages/${encodeURIComponent(page_id)}${qs}`);
         if (!cancelled) setData(res.data);
       } catch (err) {
         if (cancelled) return;
@@ -97,7 +117,7 @@ export default function ContentPageReport({
     return () => {
       cancelled = true;
     };
-  }, [page_id, reloadKey]);
+  }, [page_id, urlParam, reloadKey]);
 
   const cards = data?.run?.cards || [];
 
