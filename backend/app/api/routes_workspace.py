@@ -469,7 +469,12 @@ def _sections_fast_response(region: str, target: int, engine: str) -> Dict[str, 
         s["label"],
     ))
 
-    catalogued_total = sum(_done(s) for s in sections)
+    # "Catalogued" = every page we've successfully processed, which INCLUDES
+    # "no products" pages: they were catalogued fine, the cataloguer just found
+    # nothing to record. Only untried/failed pages are genuinely outstanding, so
+    # folding no_products in here is what makes the headline match reality (the
+    # gap to "pages" was almost entirely these). Uses _resolved, not _done.
+    catalogued_total = sum(_resolved(s) for s in sections)
     return {
         "target": target,
         "region": region,
@@ -550,6 +555,8 @@ def list_sections(
             "sections": len(sections),
             "pages": sum(s["total_pages"] for s in sections),
             "goldens": sum(s["goldens"] for s in sections),
+            # "no_products" pages were catalogued successfully (just nothing to
+            # record), so they count as catalogued — same rule as the fast path.
             "catalogued": sum(
                 s["status_counts"].get("catalogued", 0)
                 + s["status_counts"].get("validating", 0)
@@ -557,6 +564,7 @@ def list_sections(
                 + s["status_counts"].get("needs_fix", 0)
                 + s["status_counts"].get("approved", 0)
                 + s["status_counts"].get("perfect", 0)
+                + s["status_counts"].get("no_products", 0)
                 for s in sections
             ),
         },
