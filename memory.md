@@ -18,6 +18,43 @@ Entry format:
 
 ---
 
+## 2026-06-29 — deterministic: drop transposed-only mkpl comparison grids (no product render)
+- What: Extended `_drop_transposed_mkpl_simple_tables` in `extract_deterministic.py`
+  to detect a TRANSPOSED comparison grid even when it is the page's ONLY table.
+  Added `_cta_brand_from_text` helper + `_READ_REVIEW_BRAND_RE`.
+- Why: brand-vs-brand and single-review SMB pages (runs #13914 shopify-vs-wordpress,
+  #17442 square-vs-clover, #17240 rocketlawyer-vs-legalzoom, #22742 bitwarden-vs-
+  1password, #17325 alphastaff-review) render a `table#mkpl-market-table.mkpl-
+  simple_tables` TRANSPOSED: products are the column `<th>` headers, the rows are
+  attributes ("Star Rating", "Storage", "Read Reviews"...). `_synthesize_missing_
+  table_rows` emitted one bogus `table_widget` card per attribute row. The
+  existing dropper only fired when a SIBLING products-as-rows render existed
+  (>= 2 `.mkpl-product-name` cells) to source the product set — these pages have
+  ZERO `.mkpl-product-name` cells (the compared products are catalogued separately
+  as FPO / product_card widgets), so it bailed at the early `product_names < 2`.
+- Fix: source the "is this header column a product?" reference set TWO ways —
+  (a) `.mkpl-product-name` cells elsewhere (unchanged), OR (b) the brand named by
+  THIS table's own CTA cells: "On Clover's Website" / "Read Clover Review" ->
+  "Clover" (every monetised comparison column carries one). Header-vs-brand match
+  is loose (substring either way) so a full header name ("Insperity Workforce
+  Optimization") still matches a CTA brand ("Insperity"). Removed the global
+  early-return; the per-table gate (id/class + ZERO `.mkpl-product-name` in the
+  table + >= 2 header columns are products) is what protects normal tables.
+- Drop set: now EVERY data cell's text (skip the product-header row), not just the
+  first-column label — the synthesizer can name a row after a value cell (e.g.
+  "Yes, seven days" for a "Free Trial" row whose first cell is a bold attribute
+  title), so first-column labels alone leaked one card per such row. Plus the CTA
+  ecom node names. Drop is restricted to `table_widget` contexts, so it can never
+  touch an FPO / product_card capturing the real products.
+- Why this can't over-fire on a normal products-as-rows table: that table names
+  its products in the FIRST COLUMN with header = attributes, so >= 2 header columns
+  never match the brand set; and it has `.mkpl-product-name` cells, so it's skipped
+  outright. Validation: 5 reported runs all lose their bogus table cards (e.g.
+  #13914 11->4, #22742 25->8); approved sweep 1/277 fires (#17665 best-lastpass-
+  alternatives, all attribute labels — the original sibling-render case, correct);
+  recent-400 sample 1/400 fires (#22742, correct). Zero legit cards dropped.
+- Gotcha: deterministic-only; extract_beta path unchanged.
+
 ## 2026-06-29 — deterministic: catalogue mkpl "Simple Table" Featured-Partner FPOs
 - What: New `_synthesize_mkpl_fpo_tables(html, contexts)` + `_is_bare_slug_ecom(node)`
   helper in `extract_deterministic.py`. Wired into `_extract_deterministic_sync`
