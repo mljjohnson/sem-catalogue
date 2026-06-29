@@ -188,8 +188,8 @@ function uniqNonEmpty(values: (string | null | undefined)[]): string[] {
 type ProductRow = DetailCard & { _type: string; _key: string };
 
 function PreviewModal({
-  pageId, open, onClose,
-}: { pageId: string | null; open: boolean; onClose: () => void }) {
+  pageId, url, open, onClose,
+}: { pageId: string | null; url: string | null; open: boolean; onClose: () => void }) {
   const [loading, setLoading] = React.useState(false);
   const [detail, setDetail] = React.useState<PageDetail | null>(null);
 
@@ -198,12 +198,15 @@ function PreviewModal({
     let cancelled = false;
     setLoading(true);
     setDetail(null);
-    axios.get(`${API_BASE}/content-api/pages/${pageId}`)
+    // page_id is not unique (redirect-pinned ids collide across URLs), so
+    // disambiguate on the exact URL we already know from the table row.
+    const qs = url ? `?url=${encodeURIComponent(url)}` : "";
+    axios.get(`${API_BASE}/content-api/pages/${pageId}${qs}`)
       .then((r) => { if (!cancelled) setDetail(r.data); })
       .catch(() => { if (!cancelled) setDetail(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, pageId]);
+  }, [open, pageId, url]);
 
   const cards = detail?.run?.cards || [];
 
@@ -342,7 +345,7 @@ function PreviewModal({
                   Catalogued {new Date(detail.run.run_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}
                 </div>
               )}
-              <Link href={`/content/pages/${detail.page_id}`} style={{ fontSize: 12, color: "#1d4ed8", fontWeight: 600 }}>
+              <Link href={`/content/pages/${detail.page_id}?url=${encodeURIComponent(detail.url)}`} style={{ fontSize: 12, color: "#1d4ed8", fontWeight: 600 }}>
                 Open full report →
               </Link>
             </div>
@@ -501,7 +504,7 @@ export default function ContentBetaPagesPage() {
   // text actually clears along with the filter state.
   const [resetKey, setResetKey] = React.useState(0);
   // Per-page preview modal (fetches /pages/{id} on open).
-  const [previewId, setPreviewId] = React.useState<string | null>(null);
+  const [preview, setPreview] = React.useState<{ pageId: string; url: string } | null>(null);
 
   const setFilter = React.useCallback((patch: Partial<Filters>) => {
     setFilters((f) => ({ ...f, ...patch, offset: patch.offset !== undefined ? patch.offset : 0 }));
@@ -604,7 +607,7 @@ export default function ContentBetaPagesPage() {
                 <Image src={logoSrc} alt="" width={18} height={18} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
               </span>
             )}
-            <Link href={`/content/pages/${r.page_id}`} style={{ fontSize: 13, color: "#1d4ed8", fontWeight: 500 }}>
+            <Link href={`/content/pages/${r.page_id}?url=${encodeURIComponent(r.url)}`} style={{ fontSize: 13, color: "#1d4ed8", fontWeight: 500 }}>
               {urlLabel(u)}
             </Link>
           </Space>
@@ -730,7 +733,7 @@ export default function ContentBetaPagesPage() {
             size="small"
             type="text"
             icon={<EyeOutlined />}
-            onClick={() => setPreviewId(r.page_id)}
+            onClick={() => setPreview({ pageId: r.page_id, url: r.url })}
           />
         </Tooltip>
       ),
@@ -946,9 +949,10 @@ export default function ContentBetaPagesPage() {
         </Card>
 
         <PreviewModal
-          pageId={previewId}
-          open={previewId != null}
-          onClose={() => setPreviewId(null)}
+          pageId={preview?.pageId ?? null}
+          url={preview?.url ?? null}
+          open={preview != null}
+          onClose={() => setPreview(null)}
         />
       </div>
     </ConfigProvider>
