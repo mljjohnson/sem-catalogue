@@ -32,6 +32,7 @@ from loguru import logger
 from app.core.config import settings
 from app.models.db import get_session, get_bg_session
 from app.models.tables import ContentBetaRun, ContentBetaReviewPool, ContentPage
+from app.services.exclusions import apply_not_excluded, load_rules
 from app.utils.canonical import normalize_url
 
 router = APIRouter(prefix="/content-api")
@@ -3249,24 +3250,42 @@ def list_beta_pages(
 @router.get("/pages/facets")
 def list_beta_pages_facets():
     with get_session() as session:
+        # Only surface facet values from pages we'd actually catalogue. Excluded
+        # pages (redirects/dead per AUTO_EXCLUDED_STATUS_CODES, rule matches, or
+        # manual flags) carry stale/junk vertical+category values — e.g. the old
+        # `forbes.com/uk/advisor/...` shapes that all 301 now — and those values
+        # were polluting the dropdowns with low-count junk. Load the rule set
+        # once and reuse it across every facet query.
+        rules = load_rules(session)
         verts = session.execute(
-            select(ContentPage.vertical).where(ContentPage.vertical.isnot(None)).distinct()
+            apply_not_excluded(
+                select(ContentPage.vertical).where(ContentPage.vertical.isnot(None)),
+                session, rules,
+            ).distinct()
         ).scalars().all()
         cats = session.execute(
-            select(ContentPage.primary_category).where(ContentPage.primary_category.isnot(None)).distinct()
+            apply_not_excluded(
+                select(ContentPage.primary_category).where(ContentPage.primary_category.isnot(None)),
+                session, rules,
+            ).distinct()
         ).scalars().all()
         ptypes = session.execute(
-            select(ContentPage.page_type).where(ContentPage.page_type.isnot(None)).distinct()
+            apply_not_excluded(
+                select(ContentPage.page_type).where(ContentPage.page_type.isnot(None)),
+                session, rules,
+            ).distinct()
         ).scalars().all()
 
         # (vertical -> sorted primary_categories) so the UI can cascade the
         # Category dropdown off the selected Vertical. Built from distinct
-        # (vertical, primary_category) pairs.
+        # (vertical, primary_category) pairs — also exclusion-filtered.
         vc_pairs = session.execute(
-            select(ContentPage.vertical, ContentPage.primary_category)
-            .where(ContentPage.vertical.isnot(None))
-            .where(ContentPage.primary_category.isnot(None))
-            .distinct()
+            apply_not_excluded(
+                select(ContentPage.vertical, ContentPage.primary_category)
+                .where(ContentPage.vertical.isnot(None))
+                .where(ContentPage.primary_category.isnot(None)),
+                session, rules,
+            ).distinct()
         ).all()
         vertical_categories: dict[str, set[str]] = {}
         for vert, cat in vc_pairs:

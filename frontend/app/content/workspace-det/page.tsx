@@ -157,7 +157,10 @@ function ChipFilter({
 export default function DeterministicWorkspaceDashboard() {
   const router = useRouter();
   const { message, modal } = App.useApp();
-  const [region, setRegion] = React.useState<Region>("us");
+  // Default to "all" so UK/CA/AU pages are visible out of the box. They live in
+  // the inventory with full metadata but (unlike US) haven't been catalogued
+  // yet; defaulting to US silently hid them behind the region toggle.
+  const [region, setRegion] = React.useState<Region>("all");
   const [data, setData] = React.useState<SectionsResponse | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [q, setQ] = React.useState("");

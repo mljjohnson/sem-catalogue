@@ -1472,38 +1472,68 @@ def _normalize_mkpl_superlative_tables(
     return kept
 
 
+# "Read <Brand> Review" CTA cell — the other product-naming shape (besides
+# "On <Brand>'s Website") that a transposed comparison grid carries per column.
+_READ_REVIEW_BRAND_RE = re.compile(r"^\s*read\s+(.+?)\s+review\s*$", re.IGNORECASE)
+
+
+def _cta_brand_from_text(txt: str) -> str:
+    """Brand named by a Forbes CTA cell: "On Clover's Website" / "Read Clover
+    Review" -> "Clover". Empty when the text is not a CTA shape."""
+    if not txt:
+        return ""
+    m = _MKPL_SUBTEXT_BRAND_RE.match(txt)
+    if m and m.group(1).strip().casefold() != "forbes advisor":
+        return m.group(1).strip()
+    m = _READ_REVIEW_BRAND_RE.match(txt)
+    if m:
+        return m.group(1).strip()
+    return ""
+
+
 def _drop_transposed_mkpl_simple_tables(
     html: str, contexts: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Drop rows from mkpl "Simple Tables" rendered TRANSPOSED (attributes as rows).
 
-    THE BUG THIS FIXES: some Forbes marketplace pages (e.g. best-lastpass-
-    alternatives, run #17664) render the comparison grid a SECOND time as a
-    transposed ``table#mkpl-market-table.mkpl-simple_tables`` — the products are
-    the COLUMN headers (``<th>``: LastPass, NordPass, Norton...) and the page
+    THE BUG THIS FIXES: some Forbes marketplace pages render the comparison grid
+    TRANSPOSED in a ``table#mkpl-market-table.mkpl-simple_tables`` — the products
+    are the COLUMN headers (``<th>``: LastPass, NordPass...) and the page
     *attributes* are the rows ("Free Option", "G2 Rating", "Read More"...). The
     shared ``_synthesize_missing_table_rows`` reads each row's first
     ``td.wysiwyg-editor > .cell-content`` cell as a product name and emits one
-    bogus card per attribute. The real products are already captured by the
-    standard products-as-rows render (the sibling
-    ``mkpl-desktop-table-container`` / ``.mkpl-product-name`` table), so the
-    transposed render's rows are pure noise.
+    bogus card per attribute (e.g. "Starting Price", "Storage", "Customer
+    Support"). Two shapes occur:
+      * best-X pages (run #17664) ALSO render the standard products-as-rows table,
+        so the products survive as ``.mkpl-product-name`` cells elsewhere.
+      * brand-vs-brand / single-review pages (runs #13914, #17442, #17240,
+        #22742, #17325) render the transposed grid as the ONLY table — there are
+        ZERO ``.mkpl-product-name`` cells anywhere; the compared products are
+        catalogued separately as FPO / product_card widgets.
+    Either way the transposed grid's rows are noise (it is a feature-comparison
+    grid, not a product listing).
 
-    Structural gate (cannot fire on a healthy mkpl table, nor on an ordinary
-    HTML-only comparison table whose header columns are ATTRIBUTES):
+    Structural gate (cannot fire on a healthy products-as-rows mkpl table, nor on
+    an ordinary HTML-only comparison table whose header columns are ATTRIBUTES):
       * a ``<table>`` classed ``mkpl-simple_tables`` (or ``#mkpl-market-table``)
-        with ZERO ``.mkpl-product-name`` cells anywhere, AND
-      * its header row's ``<th>`` columns ARE THE PRODUCTS — i.e. >= 2 of the
-        non-empty ``<th>`` texts match a product the page renders elsewhere
-        (a ``.mkpl-product-name`` cell). This is the load-bearing test: it tells
-        a transposed grid (headers = "NordPass", "Norton"...) apart from a normal
-        products-as-rows table whose headers are attribute names ("CD", "APY",
-        "TEST", "BIOMARKERS"...). The product-match also guarantees the rows we
-        drop are safely captured by that other render — never the only copy.
+        with ZERO ``.mkpl-product-name`` cells in it, AND
+      * its header row's ``<th>`` columns ARE THE PRODUCTS — >= 2 of the non-empty
+        ``<th>`` texts match a known product. "Known product" is sourced two ways:
+        (a) any ``.mkpl-product-name`` cell rendered elsewhere on the page, OR
+        (b) the brand named by THIS table's own CTA cells ("On Clover's Website",
+        "Read Clover Review" -> "Clover") — every monetised comparison column
+        carries one, so a transposed-only grid still self-identifies. This is the
+        load-bearing test: it tells a transposed grid (headers = "Clover",
+        "Square"...) apart from a normal products-as-rows table whose headers are
+        attribute names ("CD", "APY", "Storage"...). A normal products-as-rows
+        table names its products in the FIRST COLUMN, not the header, so its
+        header never matches the brand set.
 
-    When matched, every table-family context whose identity is one of the
-    table's first-column attribute labels is dropped. Matched on the label set
-    (not ``_dom_idx``) so it can't touch the legitimate products-as-rows render.
+    When matched, every table-family context whose identity is one of the table's
+    first-column attribute labels OR one of its CTA ecom node names (e.g. "Read
+    Shopify Review") is dropped. Matched on the label set (not ``_dom_idx``) and
+    restricted to ``table_widget`` contexts so it can't touch the legit
+    products-as-rows render or any FPO / product_card capturing the real products.
     """
     try:
         soup = BeautifulSoup(html, "lxml")
@@ -1511,15 +1541,22 @@ def _drop_transposed_mkpl_simple_tables(
         return contexts
 
     # The page's real products: every non-empty .mkpl-product-name cell (the
-    # standard products-as-rows / desktop renders). A transposed grid's column
-    # headers are drawn from exactly this set.
+    # standard products-as-rows / desktop renders), used as a cross-render
+    # reference when one exists.
     product_names = {
         t.casefold()
         for el in soup.select(".mkpl-product-name")
         if (t := el.get_text(" ", strip=True))
     }
-    if len(product_names) < 2:
-        return contexts
+
+    def _header_is_product(h: str, cta_brands: set[str]) -> bool:
+        hl = h.casefold()
+        if hl in product_names:
+            return True
+        # CTA brands are matched loosely (substring either way) because a header
+        # column may carry the full product name ("Insperity Workforce
+        # Optimization") while the CTA names only the brand ("Insperity").
+        return any(hl == b or b in hl or hl in b for b in cta_brands)
 
     bogus_labels: set[str] = set()
     for table in soup.find_all("table"):
@@ -1533,20 +1570,52 @@ def _drop_transposed_mkpl_simple_tables(
         if header is None:
             continue
         header_cells = [t for th in header.find_all("th") if (t := th.get_text(" ", strip=True))]
-        # Transposed iff the COLUMN HEADERS are the page's products, not
-        # attribute names. >= 2 header cells must be known products.
-        if sum(1 for h in header_cells if h.casefold() in product_names) < 2:
+
+        # Brands named by THIS table's own CTA cells (ecom node names + any
+        # .mkpl-cta-subtext text). Lets a transposed-only grid self-identify.
+        cta_brands: set[str] = set()
+        ecom_names: set[str] = set()
+        for e in table.select("[data-ecom-product]"):
+            try:
+                d = json.loads(e.get("data-ecom-product") or "{}")
+            except Exception:  # noqa: BLE001
+                d = {}
+            for raw in (d.get("itemName"), d.get("itemId")):
+                raw = (raw or "").strip()
+                if not raw:
+                    continue
+                ecom_names.add(raw.casefold())
+                b = _cta_brand_from_text(raw)
+                if b:
+                    cta_brands.add(b.casefold())
+        for sub in table.select(".mkpl-cta-subtext"):
+            b = _cta_brand_from_text(sub.get_text(" ", strip=True))
+            if b:
+                cta_brands.add(b.casefold())
+
+        # Transposed iff >= 2 header columns are products (page-render or CTA-brand
+        # sourced). A normal products-as-rows table fails this — its headers are
+        # attributes and its ecom names are bare products, not CTA shapes.
+        if sum(1 for h in header_cells if _header_is_product(h, cta_brands)) < 2:
             continue
-        # Collect every data row's first-column attribute label.
+
+        # Collect EVERY data-cell's text (skip the product-header row). A
+        # transposed grid's cells are all attribute labels ("Free Trial"), values
+        # ("Yes, seven days", "4.2"), or CTA text — none is a real product
+        # identity — and the synthesizer can name a row after any of them (e.g.
+        # the value cell when the first column is a bold attribute title), so the
+        # first-column label alone misses some. Restricting the drop below to
+        # `table_widget` contexts keeps this from touching FPO / product cards.
         for tr in table.find_all("tr"):
             if tr is header:
                 continue
-            first = tr.find(["td", "th"])
-            if first is None:
-                continue
-            label = first.get_text(" ", strip=True)
-            if label:
-                bogus_labels.add(label.casefold())
+            for cell in tr.find_all(["td", "th"]):
+                t = cell.get_text(" ", strip=True)
+                if t:
+                    bogus_labels.add(t.casefold())
+        # … plus the CTA ecom node names ("Read Shopify Review"), which may differ
+        # from the visible cell text (leading whitespace etc.).
+        bogus_labels |= ecom_names
 
     if not bogus_labels:
         return contexts
