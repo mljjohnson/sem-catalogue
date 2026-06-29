@@ -18,6 +18,124 @@ Entry format:
 
 ---
 
+## 2026-06-29 — deterministic: catalogue mkpl "Simple Table" Featured-Partner FPOs
+- What: New `_synthesize_mkpl_fpo_tables(html, contexts)` + `_is_bare_slug_ecom(node)`
+  helper in `extract_deterministic.py`. Wired into `_extract_deterministic_sync`
+  right after `_synthesize_fadv_widget_fpos`. Emits one `fpo` context per desktop
+  `<tr>` of a Featured-Partner block rendered as an mkpl Simple Table whose
+  product nodes are all bare affiliate-network slugs.
+- Why: run #22737 (cbdmd-cbd-oil-review, Health). A "Explore CBD Oils From Our
+  Featured Partner" section (componentType "Simple Table", 3 cbdMD products via
+  RevOffers) was catalogued as NEITHER an FPO nor a table — 0 contexts. Root
+  cause chain: every `data-ecom-product` node carries itemId==itemName=="revoffers";
+  `_classify_parent_widget` tags them `fpo` (FPO check shadows the table check);
+  then gather's non-table bare-slug skip (itemId==itemName, lowercase, no spaces,
+  len>=4) drops all 6 nodes (3 desktop `<table>` rows + 3 mobile `.mkpl-single-row`).
+  Product identity survives in `.mkpl-product-name` cells; brand in
+  `.mkpl-cta-subtext` ("On cbdMD's Website" -> "cbdMD" via `_MKPL_SUBTEXT_BRAND_RE`).
+- Structural gate (can't fire on a normal comparison table): a `<table>` that
+  (a) sits in a Featured-Partner container (`_fpo_label` truthy), (b) has
+  `data-ecom-product` nodes that are ALL bare-slug (gather dropped every one), and
+  (c) has non-empty `.mkpl-product-name` cells. Real comparison tables have
+  numeric/hyphenated itemIds, so all-bare-slug excludes them; the FPO-label
+  requirement excludes bare-slug tables outside a Featured-Partner block. Also
+  skips any table whose ecom span already has an existing context (no double-synth).
+- Iterate the desktop `<table>` only — the mobile `.mkpl-single-row` renders carry
+  the same bare-slug nodes but live OUTSIDE the `<table>`, so this avoids mobile dups.
+- Result: #22737 1 unrelated card -> 4 cards (3 cbdMD fpo: CBD Oil Tincture / Sleep
+  PM / PM For Sleep, brand cbdMD, is_monetised True via external revoffers links,
+  cta "Shop Now", positions 2/3/4). Sweeps: approved deterministic pages 0/271 fire
+  (no human-approved page disturbed); recent-400 sample only #22737 fires (surgical).
+- Gotcha: this is the INVERSE of `_normalize_mkpl_empty_name_tables` (which fires
+  when name cells are ALL EMPTY and brand lives in subtext/logo). Here names are
+  PRESENT and the fingerprint is the all-bare-slug ecom nodes. Deterministic-only;
+  extract_beta path NOT changed.
+
+## 2026-06-28 — deterministic: catalogue Forbes-hosted Featured-Partner iframe FPOs
+- What: New `_synthesize_fadv_widget_fpos(html, contexts)` in
+  extract_deterministic.py, called right after the external-partner comment block
+  (before the `_dom_idx` sort). It finds `div.fadv-widgets[data-src*='widgets/embed']`
+  nodes (Forbes-hosted geo-widget iframe embeds) inside a Featured-Partner
+  container and synthesizes one `fpo` per widget. Identity = `data-header-title`
+  (e.g. "Featured Partner Offers"), brand empty, `widget_signal="synth:fadv-widget"`.
+- Why: These FPOs render their offers INSIDE a Forbes-hosted iframe
+  (`/advisor/widgets/embed/geo-widget-broadband/`), so the archived DOM has no
+  `data-ecom-product` and `gather_product_contexts` dropped the whole thing.
+  Reported missing on Home > internet pages (#10269 -> now 2 FPOs from two
+  separate featured-partner sections; #11797 -> 1 FPO).
+- Gotchas:
+  - This is the INVERSE of the `data-ecom-external-widget` (Archer/MyFinance)
+    stubs we deliberately ignore. Distinguish by marker: `fadv-widgets` +
+    `data-src` to `/widgets/embed/` = Forbes' OWN embed (carries `data-rankings`)
+    -> catalogue; `data-ecom-external-widget` = third-party ad network -> ignore.
+  - Scoped with two guards to avoid phantoms: (a) require `_fpo_label(node)` truthy
+    (a Featured-Partner container ancestor), (b) skip if the surrounding
+    `data-ecom-container` already holds real `data-ecom-product` cards. Deduped by
+    `data-id` so an exact duplicate render collapses but distinct sections don't.
+  - `is_monetised` comes out False (no scrapeable link — offers are in the iframe).
+    Left as-is; the user asked for the FPO type to be catalogued, not for a forced
+    monetised flag. The blank-card drop guard does NOT remove it because the FPO
+    carries identity (product_name = the header title).
+  - Deterministic-only; not mirrored in extract_beta.
+
+## 2026-06-28 — deterministic: drop hidden widgets + skip external-partner widgets
+- What: Two deterministic-only fixes in `_extract_deterministic_sync`
+  (extract_deterministic.py):
+  1. New `_drop_hidden_contexts(html, contexts)` runs FIRST, right after
+     `gather_product_contexts`, while every `_dom_idx` is still the integer index
+     into `soup.select('[data-ecom-product]')`. It re-walks the DOM and drops any
+     NON-table context whose node (or an ancestor, depth<=8) is hidden:
+     `exp-hidden` class, a boolean `hidden` attr, or inline `display:none`
+     (helper `_is_hidden_ecom_node`). `table_widget*` is excluded on purpose.
+  2. Removed the `_synthesize_external_partner_widgets(...)` call (and its import)
+     from the deterministic pipeline so `data-ecom-external-widget` stubs are no
+     longer turned into FPO cards.
+- Why: Two false positives in the deterministic issue bucket.
+  - #8474 (best-truck-accident-lawyers-detroit-mi): the "Forbes Advisor Attorney
+    Network" geo-widget — `<article class="… exp-hidden" data-location="geo-widget">`
+    — was catalogued as a phantom product_card. User rule: "if it's hidden, we
+    shouldn't catalogue it." Validated: 10 -> 9 cards, all real attorneys kept.
+  - #13692 (best-masters-in-addiction-counseling-online): an Archer iframe stub
+    (`data-ecom-external-widget`, partnerName "Archer") synthesized into an empty
+    "Archer Widget" FPO. User rule: "external partner widgets can be ignored."
+    Validated: 11 -> 10 cards, all 10 universities kept.
+- Gotchas:
+  - The hidden filter MUST run before the recovery/synthesis passes append
+    fractional-`_dom_idx` rows, otherwise the int->node mapping breaks.
+  - `table_widget*` is deliberately exempt: comparison tables render hidden
+    mobile/desktop variants and hidden mkpl rows that the pipeline
+    captures-then-dedupes / normalizes straight off the DOM (e.g.
+    `_normalize_mkpl_superlative_tables`). Dropping hidden table nodes here would
+    break that machinery.
+  - This is deterministic-only and NOT mirrored in extract_beta — the LLM path
+    still synthesizes external-partner widgets. The two paths are not in sync.
+  - Regression-checked #9130 / #20889: tables, carousels, product cards and the
+    legit SNHU FPO (real product node, not an external stub) all survive.
+
+## 2026-06-28 — deterministic: drop blank table citation rows + empty cards
+- What: Added a final guard in `_extract_deterministic_sync` (extract_deterministic.py,
+  just before the position renumber) that drops cards with no identity
+  (brand/name) and no "real" link (image/name/button/phone). For table_widget
+  rows a lone `other_links` citation does NOT save the row; for other card types
+  the card must also have zero `other_links` to be dropped.
+- Why: Forbes stamps `data-ecom-product` on `<div class="main-cta-wrap">` table
+  source-citation footers ("Source: IPEDS"), so `gather()` emitted them as blank
+  table rows carrying a single external `other_link`. Reported on
+  best-online-masters-programs (run #9130, 2 blank rows) and
+  best-online-masters-programs-for-military (#20889, 1 blank row). Validated via
+  live ScrapingBee re-render: 9130 33->31, 20889 31->30, real university rows + an
+  unrelated 8-card attorney page all intact.
+- Gotcha: Two reported issues NOT fixed/validated this session — (a) run #8474
+  "Forbes Advisor Attorney Network" product card: the live page no longer
+  contains that node, so it's only reproducible from the run's archived HTML
+  (DB/S3); (b) run #13692 empty FPO: ScrapingBee returns 500 timeouts for that
+  URL right now. The empty-card branch of the new guard WILL drop a truly-empty
+  FPO, but it's unverified. Revisit both once staging RDS (VPN) is reachable to
+  pull the exact archived HTML those runs saw — the RDS host was timing out all
+  session.
+
+---
+
 ## 2026-06-26 — `/content` catalogue page: filter + table UI polish (frontend only)
 
 Five UI tweaks to `frontend/app/content/page.tsx` (the `/catalogue/content` list). No backend change — the facets endpoint already returned `vertical_categories`.
