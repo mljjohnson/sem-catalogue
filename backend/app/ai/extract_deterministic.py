@@ -58,6 +58,7 @@ from app.ai.extract_beta import (
     _classify_parent_widget,
     _collapse_table_rows,
     _dedupe_table_row_contexts,
+    _ecom_container_label,
     _empty_link,
     _extract_link_signals,
     _extract_superlative,
@@ -71,7 +72,6 @@ from app.ai.extract_beta import (
     _is_product_specific_ecom_node,
     _is_text_only_node,
     _promote_section_siblings,
-    _synthesize_external_partner_widgets,
     _synthesize_missing_table_rows,
     gather_product_contexts,
 )
@@ -1702,6 +1702,320 @@ _DET_PARSE_POOL = ThreadPoolExecutor(
 )
 
 
+# ─── Forbes-hosted Featured-Partner iframe FPOs (deterministic-only) ──────────
+# Some Featured-Partner sections render their offers through a Forbes-hosted
+# geo-widget IFRAME rather than inline `data-ecom-product` cards:
+#
+#   <div data-ecom-container='{"componentTitle":"Featured Partner", ...}' …>
+#     <div id="featured_partner_section" …>
+#       <div class="fadv-widgets" data-src=".../widgets/embed/geo-widget-broadband/"
+#            data-header-title="Featured Partner Offers" data-count="13" …>
+#         <iframe src=".../widgets/embed/geo-widget-broadband/?…"></iframe>
+#       </div>
+#     </div>
+#   </div>
+#
+# The real partner cards live INSIDE the iframe (a separate Forbes page), so the
+# archived DOM has no `data-ecom-product` here and `gather_product_contexts`
+# never sees it — the whole FPO is dropped. Reported missing on Home > internet
+# pages (runs #10269, #11797). This synthesizes ONE `fpo` per such widget.
+#
+# This is the inverse of the `data-ecom-external-widget` (Archer / MyFinance)
+# stubs we deliberately ignore: those are THIRD-PARTY ad-network iframes with no
+# Forbes ranking data, whereas `fadv-widgets` is Forbes' OWN Featured-Partner
+# embed (it even carries the `data-rankings` ordering) — the user wants it
+# catalogued.
+_FADV_WIDGET_SRC_RE = re.compile(r"widgets/embed", re.IGNORECASE)
+
+
+def _synthesize_fadv_widget_fpos(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(html, "lxml")
+    synthesized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    # Walk product + fadv-widget nodes together in document order so each
+    # synthesized FPO gets a `_dom_idx` that sorts it into the right position
+    # relative to the gathered `data-ecom-product` contexts.
+    ecom_seen = 0
+    for node in soup.find_all(
+        lambda t: isinstance(t, Tag)
+        and (
+            t.has_attr("data-ecom-product")
+            or ("fadv-widgets" in (t.get("class") or []) and t.has_attr("data-src"))
+        )
+    ):
+        if node.has_attr("data-ecom-product"):
+            ecom_seen += 1
+            continue
+
+        # Only Forbes-hosted widget embeds (data-src -> /widgets/embed/...).
+        if not _FADV_WIDGET_SRC_RE.search(node.get("data-src") or ""):
+            continue
+        # Must sit inside a Featured-Partner container (CMS componentTitle or a
+        # Forbes FPO marker id/class) — keeps a bare embed elsewhere off the list.
+        fpo_label = _fpo_label(node)
+        if not fpo_label:
+            continue
+        # If the surrounding FPO container ALSO has real `data-ecom-product`
+        # cards, those already cover the section — don't add a phantom on top.
+        container = node.find_parent(attrs={"data-ecom-container": True}) or node
+        if container.select("[data-ecom-product]"):
+            continue
+        # Dedupe by the widget's data-id (distinct sections carry distinct ids;
+        # this only collapses an exact duplicate render of the same embed).
+        wid = (node.get("data-id") or node.get("data-src") or "").strip()
+        if wid and wid in seen_ids:
+            continue
+        if wid:
+            seen_ids.add(wid)
+
+        title = (
+            (node.get("data-header-title") or "").strip()
+            or _ecom_container_label(container)
+            or fpo_label
+            or "Featured Partner Offers"
+        )
+
+        synth_dom_idx = ecom_seen - 0.5
+        node_html = str(node)
+        if len(node_html) > MAX_PRODUCT_HTML_CHARS:
+            node_html = node_html[:MAX_PRODUCT_HTML_CHARS] + "…[truncated]"
+
+        synthesized.append({
+            "item_id": title,
+            "item_name": title,
+            "item_brand": "",
+            "star_rating": "",
+            "affiliation": "",
+            "widget_type_hint": "fpo",
+            "widget_signal": "synth:fadv-widget",
+            "fpo_label": fpo_label,
+            "is_image_only": False,
+            "is_text_only": False,
+            "is_most_popular": _is_most_popular(node),
+            "ancestor_context": _ancestor_context(node),
+            "link_signals": _extract_link_signals(node),
+            "superlative_hint": "",
+            "title_text_hint": title,
+            "html_snippet": node_html,
+            "_synthetic": True,
+            "_dom_idx": synth_dom_idx,
+            "_article_section_id": "",
+        })
+
+    return synthesized
+
+
+def _is_bare_slug_ecom(node: Tag) -> bool:
+    """True iff this data-ecom-product node carries the bare-slug CTA shape that
+    ``gather_product_contexts`` skips for non-table widgets: itemId == itemName,
+    all-lowercase, no spaces, length >= 4 (e.g. "revoffers"/"revoffers"). These
+    are affiliate-network routing slugs, not product definitions — mirror the
+    exact gate from extract_beta so we only fire where gather actually dropped.
+    """
+    try:
+        data = json.loads(node.get("data-ecom-product") or "{}")
+    except Exception:  # noqa: BLE001
+        return False
+    iid = (data.get("itemId") or "").strip()
+    iname = (data.get("itemName") or "").strip()
+    return bool(
+        iid
+        and iid == iname
+        and iid == iid.lower()
+        and " " not in iid
+        and len(iid) >= 4
+    )
+
+
+def _synthesize_mkpl_fpo_tables(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Synthesize FPO cards for Featured-Partner blocks rendered as an mkpl
+    "Simple Table" whose product nodes are all bare affiliate-slug CTAs.
+
+    THE BUG THIS FIXES (run #22737, cbdMD CBD oil review): a Featured-Partner
+    section ("Explore CBD Oils From Our Featured Partner", componentType
+    "Simple Table") renders 3 distinct products in a desktop ``<table
+    id="mkpl-market-table">``. Every ``data-ecom-product`` node carries
+    itemId == itemName == "revoffers" (the RevOffers affiliate network slug), so
+    ``_classify_parent_widget`` tags them ``fpo`` (the FPO check shadows the table
+    check) and then the non-table bare-slug skip in ``gather_product_contexts``
+    drops all of them — the section produces ZERO contexts and is catalogued as
+    neither an FPO nor a table. The product identity, however, is fully present:
+    ``.mkpl-product-name`` cells name each product and ``.mkpl-cta-subtext``
+    ("On cbdMD's Website") names the brand.
+
+    Structural gate (cannot fire on a normal comparison table): a ``<table>``
+    that (a) sits inside a Featured-Partner container (``_fpo_label`` truthy),
+    (b) has ``data-ecom-product`` nodes that are ALL bare-slug — i.e. gather
+    dropped every one of them — and (c) has non-empty ``.mkpl-product-name``
+    cells. A healthy comparison table has real (numeric/hyphenated) itemIds, so
+    the all-bare-slug requirement excludes it; the FPO-label requirement excludes
+    bare-slug tables outside a Featured-Partner block.
+
+    Emits one ``fpo`` context per desktop ``<tr>`` (the mobile ``.mkpl-single-row``
+    renders carry the same bare-slug nodes but live outside the ``<table>``, so
+    iterating table rows avoids mobile duplicates). Deterministic-only.
+    """
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:  # noqa: BLE001
+        return []
+
+    all_ecom = soup.select("[data-ecom-product]")
+    if not all_ecom:
+        return []
+    ecom_order = {id(e): i for i, e in enumerate(all_ecom)}
+    # Indices already represented by an existing (gathered/recovered) context, so
+    # we never double-synthesize over a table the normal pipeline did capture.
+    existing_idx = {
+        int(c["_dom_idx"])
+        for c in contexts
+        if isinstance(c.get("_dom_idx"), (int, float))
+    }
+
+    synthesized: list[dict[str, Any]] = []
+    for table in soup.find_all("table"):
+        tbl_ecom = [e for e in table.select("[data-ecom-product]") if id(e) in ecom_order]
+        if not tbl_ecom:
+            continue
+        # ALL of the table's product nodes must be bare-slug (gather dropped every
+        # one) — a single real product node means the normal pipeline handled it.
+        if not all(_is_bare_slug_ecom(e) for e in tbl_ecom):
+            continue
+        fpo_label = _fpo_label(table) or _fpo_label(tbl_ecom[0])
+        if not fpo_label:
+            continue
+        name_cells = [
+            nd for nd in table.select(".mkpl-product-name")
+            if nd.get_text(" ", strip=True)
+        ]
+        if not name_cells:
+            continue
+        idxs = [ecom_order[id(e)] for e in tbl_ecom]
+        lo = min(idxs)
+        if any(lo <= i <= max(idxs) for i in existing_idx):
+            continue
+
+        row_num = 0
+        for name_div in name_cells:
+            tr = name_div.find_parent("tr")
+            if tr is None:
+                continue
+            product_name = name_div.get_text(" ", strip=True)
+
+            sub_el = tr.select_one(".mkpl-cta-subtext")
+            sub_txt = (
+                sub_el.get_text(" ", strip=True).split("\n")[0].strip()
+                if sub_el else ""
+            )
+            brand = ""
+            m = _MKPL_SUBTEXT_BRAND_RE.match(sub_txt)
+            if m and m.group(1).strip().casefold() != "forbes advisor":
+                brand = m.group(1).strip()
+
+            rating_el = tr.select_one(".mkpl-product-rating-txt")
+            star_str = ""
+            if rating_el is not None:
+                rm = re.search(r"\b\d+(?:\.\d+)?\b", rating_el.get_text(" ", strip=True))
+                if rm and 0 < float(rm.group(0)) <= 5.0:
+                    star_str = rm.group(0)
+
+            row_num += 1
+            synthesized.append({
+                "item_id": product_name,
+                "item_name": product_name,
+                "item_brand": brand,
+                "star_rating": star_str,
+                "affiliation": "",
+                "widget_type_hint": "fpo",
+                "widget_signal": "synth:mkpl-fpo-table",
+                "fpo_label": fpo_label,
+                "is_image_only": False,
+                "is_text_only": False,
+                "is_most_popular": _is_most_popular(tr),
+                "ancestor_context": _ancestor_context(tr),
+                "link_signals": _extract_link_signals(tr),
+                "superlative_hint": _extract_superlative(tr),
+                "title_text_hint": product_name,
+                "html_snippet": _clean_table_snippet(tr),
+                "_synthetic": True,
+                "_dom_idx": lo + row_num * 0.01,
+                "_article_section_id": "",
+            })
+
+    if synthesized:
+        logger.info(
+            f"[deterministic] synthesized {len(synthesized)} FPO row(s) from "
+            f"bare-slug mkpl Featured-Partner Simple Table(s)"
+        )
+    return synthesized
+
+
+# ─── Hidden-node drop (deterministic-only) ───────────────────────────────────
+# Forbes stamps `data-ecom-product` on geo-targeted / experiment widgets that are
+# hidden by default — class `exp-hidden`, a boolean `hidden` attribute, or inline
+# `display:none` — and only revealed client-side for a subset of visitors. The
+# catalogue records what a page actually shows, so a hidden widget must not be
+# catalogued (user rule: "if it's hidden, we shouldn't catalogue it"). Concrete
+# false positive this removes: the "Forbes Advisor Attorney Network" geo-widget
+# (`<article class="… exp-hidden" data-location="geo-widget">`) on
+# best-truck-accident-lawyers pages, which surfaced as a phantom product card.
+#
+# Scope: NON-table contexts only. Comparison tables deliberately render hidden
+# mobile/desktop variants and hidden mkpl rows that the pipeline captures-then-
+# dedupes / normalizes straight off the DOM, so `table_widget*` nodes are left
+# untouched to avoid disturbing that machinery.
+def _is_hidden_ecom_node(el: Tag, max_depth: int = 8) -> bool:
+    cur: Tag | None = el
+    depth = 0
+    while isinstance(cur, Tag) and depth <= max_depth:
+        if cur.has_attr("hidden"):
+            return True
+        if "exp-hidden" in (cur.get("class") or []):
+            return True
+        if re.search(r"display\s*:\s*none", (cur.get("style") or ""), re.IGNORECASE):
+            return True
+        cur = cur.parent
+        depth += 1
+    return False
+
+
+def _drop_hidden_contexts(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Drop non-table contexts whose DOM node is hidden by default.
+
+    `contexts` must be the freshly gathered list — its integer `_dom_idx` is the
+    index into ``soup.select('[data-ecom-product]')`` — so call this BEFORE any
+    recovery/synthesis pass appends fractional-idx rows.
+    """
+    nodes = BeautifulSoup(html, "lxml").select("[data-ecom-product]")
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for c in contexts:
+        wt = c.get("widget_type_hint") or ""
+        idx = c.get("_dom_idx")
+        if (
+            not wt.startswith("table_widget")
+            and isinstance(idx, int)
+            and 0 <= idx < len(nodes)
+            and _is_hidden_ecom_node(nodes[idx])
+        ):
+            dropped += 1
+            continue
+        kept.append(c)
+    if dropped:
+        logger.info(
+            f"[deterministic] dropped {dropped} hidden node(s) "
+            f"(exp-hidden / display:none / hidden attr)"
+        )
+    return kept
+
+
 async def extract_deterministic(
     url: str,
     html: str,
@@ -1746,6 +2060,11 @@ def _extract_deterministic_sync(
     # Identical context pipeline to extract_beta (gather → promote → synthesize →
     # external partners → sort → collapse → drop mobile → dedupe).
     raw_contexts = gather_product_contexts(html)
+    # Deterministic-only: drop hidden-by-default widgets (geo/experiment widgets
+    # carrying `exp-hidden` / `display:none` / `hidden`). Runs FIRST, while every
+    # _dom_idx is still the integer index into soup.select('[data-ecom-product]'),
+    # i.e. before the recovery/synthesis passes append fractional-idx rows.
+    raw_contexts = _drop_hidden_contexts(html, raw_contexts)
     # Deterministic-only: fix per-row link scoping for wrapper-nested div tables
     # (gather over-widens to a shared row wrapper, cross-contaminating CTAs).
     _rescope_table_link_signals(html, raw_contexts)
@@ -1766,7 +2085,23 @@ def _extract_deterministic_sync(
     # carry NO data-ecom-product at all (purely informational comparison tables);
     # the shared synthesizer requires an ecom node to fire and skips them.
     raw_contexts.extend(_recover_html_only_tables(html, raw_contexts))
-    raw_contexts.extend(_synthesize_external_partner_widgets(html, raw_contexts))
+    # Deterministic-only: external partner widgets (`data-ecom-external-widget`,
+    # e.g. an Archer / MyFinance iframe stub inside a Featured-Partners block) are
+    # NOT catalogued. Their real content is injected client-side by a third party,
+    # so the archived DOM is an empty stub and synthesizing it produces a content-
+    # less phantom FPO (user rule: "external partner widgets can be ignored").
+    # NOTE: extract_beta still synthesizes these for the LLM path; this skip is
+    # deliberately deterministic-only and the two paths are not kept in sync.
+    # Deterministic-only: synthesize an FPO for Forbes-hosted Featured-Partner
+    # iframe widgets (`fadv-widgets` / geo-widget embed) that carry no
+    # data-ecom-product because the offers render inside the iframe.
+    raw_contexts.extend(_synthesize_fadv_widget_fpos(html, raw_contexts))
+    # Deterministic-only: synthesize FPO cards for Featured-Partner blocks
+    # rendered as an mkpl "Simple Table" whose product nodes are all bare
+    # affiliate-network slugs (itemId == itemName, e.g. "revoffers"). Gather
+    # drops every such node, so the section is otherwise catalogued as neither an
+    # FPO nor a table; the product names live in `.mkpl-product-name` cells.
+    raw_contexts.extend(_synthesize_mkpl_fpo_tables(html, raw_contexts))
     raw_contexts.sort(key=lambda c: c.get("_dom_idx", float("inf")))
     contexts = _collapse_table_rows(raw_contexts)
     contexts = [c for c in contexts if c.get("widget_type_hint") != "table_widget_mob"]
@@ -1873,6 +2208,54 @@ def _extract_deterministic_sync(
             if phone_text:
                 card["has_cta"] = True
                 card["cta_text"] = phone_text
+
+    # ── Drop non-product rows the DOM harvest swept in ───────────────────────
+    # gather() keys off `data-ecom-product`, which Forbes also stamps on a few
+    # non-product nodes that then surface as junk rows/cards:
+    #   1. Table source citations — a `.main-cta-wrap` whose only content is a
+    #      footnote link ("Source: IPEDS"). It has NO product identity
+    #      (item_id/brand/name all empty) and its sole link is an `other_links`
+    #      citation, so it renders as a blank table row with one link.
+    #   2. Empty cards — a node with `data-ecom-product` but no identity and no
+    #      links at all (a hidden/placeholder element that resolves to nothing).
+    # A genuine row/card always has at least a name/brand OR a real
+    # image/name/button/phone link, so requiring one of those is safe.
+    # NOTE: `other_links` deliberately does NOT count as "real" — a lone citation
+    # link is exactly the false positive we're removing.
+    def _has_identity(c: dict[str, Any]) -> bool:
+        return bool((c.get("brand_name") or "").strip() or (c.get("product_name") or "").strip())
+
+    def _has_real_link(c: dict[str, Any]) -> bool:
+        if (c.get("image_link") or {}).get("url"):
+            return True
+        if (c.get("name_link") or {}).get("url"):
+            return True
+        if any((b or {}).get("url") for b in (c.get("button_links") or [])):
+            return True
+        if any((p or {}).get("url") or (p or {}).get("phone_number") for p in (c.get("phone_links") or [])):
+            return True
+        return False
+
+    def _is_nonproduct(c: dict[str, Any]) -> bool:
+        if _has_identity(c) or _has_real_link(c):
+            return False
+        ct = c.get("card_type") or ""
+        if ct.startswith("table_widget"):
+            # Blank table row: no identity, no monetisable/CTA link. A lone
+            # `other_links` citation ("Source: …") is allowed to be dropped.
+            return True
+        # Any other card with no identity AND no link whatsoever is empty.
+        return not any((o or {}).get("url") for o in (c.get("other_links") or []))
+
+    _drop_ctx_nums = {c.get("context_number") for c in cards if _is_nonproduct(c)}
+    if _drop_ctx_nums:
+        before = len(cards)
+        cards = [c for c in cards if not _is_nonproduct(c)]
+        contexts = [c for i, c in enumerate(contexts) if (i + 1) not in _drop_ctx_nums]
+        logger.info(
+            f"[deterministic] dropped {before - len(cards)} non-product row(s) "
+            f"(blank table citation / empty card) | url={url}"
+        )
 
     # Sort + contiguous position renumber within each card_type family — same as
     # extract_beta's tail.
