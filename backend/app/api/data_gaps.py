@@ -20,47 +20,47 @@ def get_data_gaps() -> Dict[str, Any]:
         # Exclude carshieldplans.com and gorenewalbyandersen.com
         # Group by normalized URL to show unique URLs and flag duplicates
         at_not_bq = session.execute(sa.text("""
-            SELECT 
-                url,
-                primary_category,
-                vertical,
-                page_status,
-                airtable_id,
-                status_code,
-                catalogued,
+            SELECT
+                ANY_VALUE(url) as url,
+                ANY_VALUE(primary_category) as primary_category,
+                ANY_VALUE(vertical) as vertical,
+                ANY_VALUE(page_status) as page_status,
+                ANY_VALUE(airtable_id) as airtable_id,
+                ANY_VALUE(status_code) as status_code,
+                ANY_VALUE(catalogued) as catalogued,
                 COUNT(*) as duplicate_count,
                 GROUP_CONCAT(DISTINCT page_id) as page_ids
             FROM pages_sem_inventory
-            WHERE airtable_id IS NOT NULL 
+            WHERE airtable_id IS NOT NULL
             AND sessions IS NULL
             AND url NOT LIKE '%carshieldplans.com%'
             AND url NOT LIKE '%gorenewalbyandersen.com%'
             AND catalogued = 1
             GROUP BY TRIM(TRAILING '/' FROM url)
-            ORDER BY url
+            ORDER BY ANY_VALUE(url)
         """)).fetchall()
         
         # URLs in BigQuery (has sessions) but not in Airtable (no airtable_id)
         # Exclude same domains
         bq_not_at = session.execute(sa.text("""
-            SELECT 
-                url,
-                sessions,
-                primary_category,
-                vertical,
-                page_status,
-                status_code,
-                catalogued,
+            SELECT
+                ANY_VALUE(url) as url,
+                SUM(sessions) as sessions,
+                ANY_VALUE(primary_category) as primary_category,
+                ANY_VALUE(vertical) as vertical,
+                ANY_VALUE(page_status) as page_status,
+                ANY_VALUE(status_code) as status_code,
+                ANY_VALUE(catalogued) as catalogued,
                 COUNT(*) as duplicate_count,
                 GROUP_CONCAT(DISTINCT page_id) as page_ids
             FROM pages_sem_inventory
-            WHERE sessions IS NOT NULL 
+            WHERE sessions IS NOT NULL
             AND airtable_id IS NULL
             AND url NOT LIKE '%carshieldplans.com%'
             AND url NOT LIKE '%gorenewalbyandersen.com%'
             AND catalogued = 1
             GROUP BY TRIM(TRAILING '/' FROM url)
-            ORDER BY sessions DESC
+            ORDER BY SUM(sessions) DESC
         """)).fetchall()
     
     # Format results
