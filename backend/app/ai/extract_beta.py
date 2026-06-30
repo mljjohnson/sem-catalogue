@@ -2098,6 +2098,111 @@ def _synthesize_finder_iframe_widgets(
     return synthesized
 
 
+def _synthesize_finder_banner_widgets(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Backfill finder.com "niche-builder" Featured-Partner banners.
+
+    Despite the `wlIframe__container` class name these banners are NOT iframed —
+    the whole offer is rendered inline in the page DOM (product image, headline,
+    bullets and a `rel="sponsored"` finder.com destination link). They carry no
+    `data-ecom-product` node, so `gather_product_contexts` and the external-widget
+    pass both miss them and the FPO is dropped — even though, unlike the
+    cross-origin finder iframe, there is real content to catalogue here.
+
+    Detect the banner root (class token `finder_network_frbs_bnnr`) and synthesize
+    one `fpo` context: product name from the offer image alt / headline, the
+    sponsored anchor kept as the external (monetised) destination link, and the
+    "Featured Partner" ribbon as the FPO badge.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    synthesized: list[dict[str, Any]] = []
+
+    ecom_seen = 0
+    for node in soup.find_all(
+        lambda t: isinstance(t, Tag)
+        and (
+            t.has_attr("data-ecom-product")
+            or "finder_network_frbs_bnnr" in (t.get("class") or [])
+        )
+    ):
+        if node.has_attr("data-ecom-product"):
+            ecom_seen += 1
+            continue
+
+        # FPO badge from the "Featured Partner" ribbon (fallback to canonical).
+        fpo_label = "Featured Partner"
+        ribbon = node.find(class_=re.compile(r"ribbon-label", re.IGNORECASE))
+        if ribbon is not None:
+            m = _FPO_TEXT_RE.search(ribbon.get_text(" ", strip=True))
+            if m:
+                fpo_label = m.group(0).strip()
+
+        # Product name: prefer the offer image alt ("Revolut Standard"), then the
+        # visible headline ("Get a £20 sign-up bonus with Revolut").
+        img = node.find("img", alt=True)
+        alt = (img.get("alt") or "").strip() if img is not None else ""
+        title_el = node.find(class_=re.compile(r"finder_network_frbs_bnnr_ttl", re.IGNORECASE))
+        headline = title_el.get_text(" ", strip=True) if title_el is not None else ""
+        name = alt or headline or "Featured Partner"
+
+        # Destination link: the sponsored "Go to site" finder anchor. Keep it as
+        # an external button link so the URL survives and is_monetised computes true.
+        anchor = node.find("a", class_=re.compile(r"finder_network_frbs_bttn", re.IGNORECASE), href=True)
+        if anchor is None:
+            for a in node.find_all("a", href=True):
+                rel = a.get("rel") or []
+                rel_tokens = rel.split() if isinstance(rel, str) else [str(r) for r in rel]
+                if "sponsored" in [r.lower() for r in rel_tokens] or "finder.com" in (a.get("href") or "").lower():
+                    anchor = a
+                    break
+        dest = _link_obj_from_anchor(anchor) if anchor is not None else _empty_link()
+        button_links = [dest] if dest.get("url") else []
+        link_signals = {
+            "image_link": _empty_link(),
+            "name_link": _empty_link(),
+            "button_links": button_links,
+            "phone_links": [],
+            "other_links": [],
+        }
+
+        synth_dom_idx = ecom_seen - 0.5
+
+        # Strip the inline <style>/<script> blobs (large CSS) before snapshotting
+        # the snippet so we don't waste LLM tokens on stylesheet text.
+        for junk in node.find_all(["style", "script"]):
+            junk.decompose()
+        node_html = str(node)
+        if len(node_html) > MAX_PRODUCT_HTML_CHARS:
+            node_html = node_html[:MAX_PRODUCT_HTML_CHARS] + "…[truncated]"
+
+        synthesized.append({
+            "item_id": name,
+            "item_name": name,
+            # Leave brand empty — the LLM infers it from the start of the product
+            # name (e.g. "Revolut Standard" -> "Revolut"), as for normal cards.
+            "item_brand": "",
+            "star_rating": "",
+            "affiliation": "",
+            "widget_type_hint": "fpo",
+            "widget_signal": "synth:finder-banner",
+            "fpo_label": fpo_label,
+            "is_image_only": False,
+            "is_text_only": False,
+            "is_most_popular": False,
+            "ancestor_context": _ancestor_context(node),
+            "link_signals": link_signals,
+            "superlative_hint": "",
+            "title_text_hint": name,
+            "html_snippet": node_html,
+            "_synthetic": True,  # debug flag — not part of the schema
+            "_dom_idx": synth_dom_idx,
+            "_article_section_id": "",
+        })
+
+    return synthesized
+
+
 def _empty_link() -> dict[str, Any]:
     return {"url": "", "link_type": "none", "nofollow": False, "follow": False}
 
@@ -2513,6 +2618,10 @@ async def extract_beta(
     # cross-origin <iframe> — no data-ecom node survives, so only the iframe src
     # (network + widget slug) is recoverable. Without this the whole FPO is lost.
     raw_contexts.extend(_synthesize_finder_iframe_widgets(html, raw_contexts))
+    # Recover finder.com "niche-builder" Featured-Partner banners — inline
+    # (NOT iframed despite the wlIframe class), so they carry real content but no
+    # data-ecom node. Catalogue them as proper FPOs.
+    raw_contexts.extend(_synthesize_finder_banner_widgets(html, raw_contexts))
     # Re-sort by document order so synthesized/promoted rows appear at the
     # correct positions (e.g. an unmonetised first row like "Cash App Taxes"
     # gets _dom_idx < all captured rows and sorts to position #1).
