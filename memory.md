@@ -2917,7 +2917,14 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
   the src as an external button link (so is_monetised=true). `_FINDER_IFRAME_SRC_RE`
   drives detection.
 
-- **Still uncaptured (open):** the inline finder "niche-builder" banner
-  (`wlIframe__container` / `finder_network_frbs_bnnr`, the Revolut £20 banner). It
-  has real DOM (title + rel=sponsored finder link) but no ecom attrs; user was
-  unsure what to do with it, so left out of this pass. Easy follow-up if wanted.
+- **Finder niche-builder banner — now captured (follow-up commit).** The inline
+  finder banner (`wlIframe__container` / `finder_network_frbs_bnnr`, the Revolut
+  £20 banner) is NOT iframed despite the class name — the full offer is in the page
+  DOM. Added `_synthesize_finder_banner_widgets()` (wired in after the finder-iframe
+  pass): product name from img alt ("Revolut Standard") / headline, sponsored anchor
+  kept as external monetised button link, "Featured Partner" ribbon → fpo_label.
+  Strips inline <style>/<script> from the snippet to save LLM tokens.
+
+  Three finder/synth passes are now disjoint (no double-count): external-widget
+  (`data-ecom-external-widget`), finder-iframe (`<iframe>` with `/network/` src),
+  finder-banner (`finder_network_frbs_bnnr` class).
