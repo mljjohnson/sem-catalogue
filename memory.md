@@ -2891,3 +2891,40 @@ session; expect follow-up entries as issues surface.
   `/content-v1-api` with a live TODO, but none of the three key pages import it —
   they build `/content-api` URLs inline. Several silent `.catch(() => {})` on
   facets/networks fetches (project pattern, no user feedback).
+
+## 2026-06-30 — UK best-bank-accounts FPO misclassification (run #24140)
+
+Page: forbes.com/advisor/uk/banking/best-bank-accounts-for-overdrafts/. Built
+entirely from "Generic Product Widget" single-product cards + finder.com FPOs.
+Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
+
+- **Product cards flipped to FPO.** Each Generic Product Widget card carries a
+  (visually hidden) `<div class="featured-widget-label">FEATURED PARTNER OFFER</div>`
+  badge. `_fpo_label`'s structural + CMS-container checks correctly missed, but the
+  last-resort *textual fallback* (`_FPO_TEXT_RE.search(el.get_text())`) caught the
+  badge text in the card subtree → every card became `fpo`. Fix: added
+  `_ecom_container_component_type()` + `_PRODUCT_WIDGET_TYPE_RE` and a guard in
+  `_fpo_label` that returns "" (not FPO) when the CMS componentType matches
+  "... Product Widget". Structural FPO detection still wins for genuine FPOs (it
+  runs before the fallback), so Sniper/Health FPOs are unaffected.
+
+- **Finder.com iframe FPOs missed entirely.** `<iframe class="finder-widget-iframe"
+  src=".../network/forbes_uk/best-current-accounts-table?...">` is cross-origin —
+  no `data-ecom-product`/`data-ecom-external-widget`, so nothing saw it. Added
+  `_synthesize_finder_iframe_widgets()` (wired into `extract_beta` after the
+  external-partner pass) which parses the src path → item_name = widget slug
+  ("best-current-accounts-table"), item_brand = network slug ("forbes_uk"), keeps
+  the src as an external button link (so is_monetised=true). `_FINDER_IFRAME_SRC_RE`
+  drives detection.
+
+- **Finder niche-builder banner — now captured (follow-up commit).** The inline
+  finder banner (`wlIframe__container` / `finder_network_frbs_bnnr`, the Revolut
+  £20 banner) is NOT iframed despite the class name — the full offer is in the page
+  DOM. Added `_synthesize_finder_banner_widgets()` (wired in after the finder-iframe
+  pass): product name from img alt ("Revolut Standard") / headline, sponsored anchor
+  kept as external monetised button link, "Featured Partner" ribbon → fpo_label.
+  Strips inline <style>/<script> from the snippet to save LLM tokens.
+
+  Three finder/synth passes are now disjoint (no double-count): external-widget
+  (`data-ecom-external-widget`), finder-iframe (`<iframe>` with `/network/` src),
+  finder-banner (`finder_network_frbs_bnnr` class).
