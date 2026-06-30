@@ -136,6 +136,22 @@ _FPO_TEXT_RE = re.compile(
 # specific ids/classes. The `data-ecom-product` attribute lives on an inner
 # element so the text-based check almost never matches — we need to walk
 # ancestors and look for these Forbes-specific markers.
+# CMS componentType values that denote a genuine single-product editorial card
+# widget (e.g. "Generic Product Widget", "Sniper Product Widget"). These cards
+# can render a decorative "FEATURED PARTNER OFFER" badge label in their markup
+# without being a Featured Partner Offer — see the guard in `_fpo_label`.
+_PRODUCT_WIDGET_TYPE_RE = re.compile(r"\bproduct widget\b", re.IGNORECASE)
+
+# Finder.com network comparison widgets render inside a cross-origin <iframe>
+# whose body never reaches the archived DOM — only the src URL survives. The
+# path encodes the publisher/network slug and the widget slug, e.g.
+#   https://www.finder.com/uk/network/forbes_uk/best-current-accounts-table?...
+# → group(1)="forbes_uk" (network), group(2)="best-current-accounts-table".
+_FINDER_IFRAME_SRC_RE = re.compile(
+    r"finder\.com/[^?\"']*?/network/([^/?\"']+)/([^/?\"']+)",
+    re.IGNORECASE,
+)
+
 _FPO_ID_RE = re.compile(r"^featured-?partners?$", re.IGNORECASE)
 _FPO_CLASS_RE = re.compile(
     r"(?:^|\s|-)(?:"
@@ -196,6 +212,26 @@ def _ecom_container_component_title(node: Tag) -> str:
         title = (str(data.get("componentTitle") or "")).strip()
         if title:
             return title
+    return ""
+
+
+def _ecom_container_component_type(node: Tag) -> str:
+    """The CMS `componentType` from the nearest `data-ecom-container` ancestor
+    (self included), e.g. "Generic Product Widget", "Compare Card Widget". "" if
+    no ancestor carries the attribute or none defines a componentType."""
+    for anc in [node] + [p for p in node.parents if isinstance(p, Tag)]:
+        if isinstance(anc, Tag) and anc.name == "body":
+            break
+        raw = anc.get("data-ecom-container")
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        ctype = (str(data.get("componentType") or "")).strip()
+        if ctype:
+            return ctype
     return ""
 
 
@@ -283,6 +319,19 @@ def _fpo_label(el: Tag) -> str:
         container_label = _ecom_container_label(node)
         if container_label and _FPO_TEXT_RE.search(container_label):
             return container_label
+    # A genuine single-product widget (CMS componentType "... Product Widget",
+    # e.g. "Generic Product Widget" / "Sniper Product Widget") can render a
+    # decorative "FEATURED PARTNER OFFER" badge label inside its own markup — the
+    # label is often visually hidden and is NOT a Featured Partner Offer signal.
+    # The reliable structural id/class + CMS-container-label checks above already
+    # ran and didn't match, so suppress the broad visible-text fallback below for
+    # these product-card widgets; otherwise the badge text flips every such card
+    # to `fpo` (observed on UK best-bank-accounts pages built entirely from
+    # Generic Product Widget cards).
+    comp_type = _ecom_container_component_type(el)
+    if comp_type and _PRODUCT_WIDGET_TYPE_RE.search(comp_type):
+        return ""
+
     # Textual fallback — only checks the element itself, mirrors original behaviour.
     m = _FPO_TEXT_RE.search(el.get_text(" ", strip=True))
     if m:
@@ -1953,6 +2002,102 @@ def _synthesize_external_partner_widgets(
     return synthesized
 
 
+def _synthesize_finder_iframe_widgets(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Backfill Featured-Partner comparison tables that render inside a finder.com
+    cross-origin <iframe> and therefore carry NO `data-ecom-product` /
+    `data-ecom-external-widget` node.
+
+    A finder.com network widget (e.g. `<iframe class="finder-widget-iframe"
+    src="https://www.finder.com/uk/network/forbes_uk/best-current-accounts-table?…">`)
+    injects all of its product content client-side from another origin, so the
+    archived DOM only preserves the iframe element and its `src`. There is nothing
+    for `gather_product_contexts` to see, and the whole FPO is silently dropped.
+
+    Rather than lose the widget entirely, recover the two identifiers the URL path
+    encodes — the publisher/network slug (`forbes_uk`) and the widget slug
+    (`best-current-accounts-table`) — and synthesize one `fpo` context per iframe.
+    The widget slug becomes the product name; the network slug becomes the brand;
+    the iframe src is kept as the (external, monetised) destination link.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    synthesized: list[dict[str, Any]] = []
+
+    # Walk product + finder-iframe nodes together in document order so each
+    # synthesized FPO gets a `_dom_idx` that sorts it into the right position
+    # relative to the gathered `data-ecom-product` contexts.
+    ecom_seen = 0
+    for node in soup.find_all(
+        lambda t: isinstance(t, Tag)
+        and (
+            t.has_attr("data-ecom-product")
+            or (t.name == "iframe" and _FINDER_IFRAME_SRC_RE.search(t.get("src") or ""))
+        )
+    ):
+        if node.has_attr("data-ecom-product"):
+            ecom_seen += 1
+            continue
+
+        src = (node.get("src") or "").strip()
+        m = _FINDER_IFRAME_SRC_RE.search(src)
+        if not m:
+            continue
+        network_slug = m.group(1).strip()
+        widget_slug = m.group(2).strip()
+
+        # The iframe src is the affiliate destination — record it as an external
+        # button link so the URL is preserved and `is_monetised` computes true.
+        dest_link = {
+            "url": src,
+            "link_type": "external",
+            "nofollow": True,
+            "follow": False,
+            "text": "Go to site",
+        }
+        link_signals = {
+            "image_link": _empty_link(),
+            "name_link": _empty_link(),
+            "button_links": [dest_link],
+            "phone_links": [],
+            "other_links": [],
+        }
+
+        # Sort just before the next gathered product context (or to the front of
+        # the page when no product node precedes this widget).
+        synth_dom_idx = ecom_seen - 0.5
+
+        node_html = str(node)
+        if len(node_html) > MAX_PRODUCT_HTML_CHARS:
+            node_html = node_html[:MAX_PRODUCT_HTML_CHARS] + "…[truncated]"
+
+        synthesized.append({
+            "item_id": widget_slug,
+            # Widget slug → product name (the value the user asked to store).
+            "item_name": widget_slug,
+            # Publisher/network slug (e.g. "forbes_uk") → surfaces as brand_name.
+            "item_brand": network_slug,
+            "star_rating": "",
+            "affiliation": "",
+            "widget_type_hint": "fpo",
+            "widget_signal": "synth:finder-iframe",
+            "fpo_label": "Featured Partner",
+            "is_image_only": False,
+            "is_text_only": False,
+            "is_most_popular": False,
+            "ancestor_context": _ancestor_context(node),
+            "link_signals": link_signals,
+            "superlative_hint": "",
+            "title_text_hint": widget_slug,
+            "html_snippet": node_html,
+            "_synthetic": True,  # debug flag — not part of the schema
+            "_dom_idx": synth_dom_idx,
+            "_article_section_id": "",
+        })
+
+    return synthesized
+
+
 def _empty_link() -> dict[str, Any]:
     return {"url": "", "link_type": "none", "nofollow": False, "follow": False}
 
@@ -2364,6 +2509,10 @@ async def extract_beta(
     # (e.g. MyFinance) — these carry no data-ecom-product node, so they are
     # invisible to gather_product_contexts and would otherwise be dropped.
     raw_contexts.extend(_synthesize_external_partner_widgets(html, raw_contexts))
+    # Recover finder.com Featured-Partner comparison tables rendered inside a
+    # cross-origin <iframe> — no data-ecom node survives, so only the iframe src
+    # (network + widget slug) is recoverable. Without this the whole FPO is lost.
+    raw_contexts.extend(_synthesize_finder_iframe_widgets(html, raw_contexts))
     # Re-sort by document order so synthesized/promoted rows appear at the
     # correct positions (e.g. an unmonetised first row like "Cash App Taxes"
     # gets _dom_idx < all captured rows and sorts to position #1).
