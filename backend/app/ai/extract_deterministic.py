@@ -73,6 +73,7 @@ from app.ai.extract_beta import (
     _is_text_only_node,
     _promote_section_siblings,
     _synthesize_missing_table_rows,
+    _synthesize_ninja_table_rows,
     gather_product_contexts,
 )
 
@@ -2154,6 +2155,12 @@ def _extract_deterministic_sync(
     # carry NO data-ecom-product at all (purely informational comparison tables);
     # the shared synthesizer requires an ecom node to fire and skips them.
     raw_contexts.extend(_recover_html_only_tables(html, raw_contexts))
+    # Recover WordPress "Ninja Tables" (footable) comparison tables — these carry
+    # NO data-ecom-product node and NO .mkpl-product-name cell, so neither
+    # _synthesize_missing_table_rows nor _recover_html_only_tables fires and the
+    # whole comparison table (e.g. best-business-charge-cards) is dropped. Reuses
+    # the shared extract_beta synthesizer (pure DOM → table_widget contexts).
+    raw_contexts.extend(_synthesize_ninja_table_rows(html, raw_contexts))
     # Deterministic-only: external partner widgets (`data-ecom-external-widget`,
     # e.g. an Archer / MyFinance iframe stub inside a Featured-Partners block) are
     # NOT catalogued. Their real content is injected client-side by a third party,
