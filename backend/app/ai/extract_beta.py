@@ -1917,6 +1917,189 @@ def _synthesize_missing_table_rows(html: str, contexts: list[dict[str, Any]]) ->
     return synthesized
 
 
+# WordPress "Ninja Tables" (footable) plugin markup. Forbes uses it for some
+# comparison tables — notably several UK pages — and, unlike the mkpl/Compare
+# tables, these rows carry NO `data-ecom-product` node (only `data-ecom-link`),
+# so `gather_product_contexts` and `_synthesize_missing_table_rows` both skip the
+# whole table and every product in it is dropped.
+_NINJA_TABLE_CLASS_RE = re.compile(
+    r"\bninja_footable\b|\bninja_table_pro\b|\bfoo-table\b", re.IGNORECASE
+)
+
+
+def _ninja_clmn_key(el: Tag) -> str:
+    """The `ninja_clmn_nm_<key>` class token on a Ninja-Table cell/header, "" if none."""
+    for c in el.get("class") or []:
+        if c.startswith("ninja_clmn_nm_"):
+            return c
+    return ""
+
+
+def _synthesize_ninja_table_rows(
+    html: str, contexts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Backfill product rows from WordPress "Ninja Tables" (footable) comparison
+    tables, which carry no `data-ecom-product` node.
+
+    Column identity is driven by the visible <thead> header text (the
+    `ninja_clmn_nm_*` class tokens are unreliable — Forbes reuses US-template
+    names like `state_filing_fee` for a "BEST FOR" column). We map header text →
+    column key, then read each body <tr>:
+      - product name  ← the "COMPANY" / "PRODUCT" / "NAME" column
+      - superlative   ← the "BEST FOR" column
+      - star rating   ← first numeric (0-5] in a [class*=rating] cell
+      - CTA link      ← the external anchor in the "Learn More" column(s); the
+                        col-0 in-page "#…_section" jump anchor is deliberately
+                        ignored so it can't be mistaken for a monetised CTA.
+    One `fpo`-free `table_widget` context is synthesized per row.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    synthesized: list[dict[str, Any]] = []
+
+    ecom_seen = 0
+    for node in soup.find_all(
+        lambda t: isinstance(t, Tag)
+        and (
+            t.has_attr("data-ecom-product")
+            or (t.name == "table" and _NINJA_TABLE_CLASS_RE.search(" ".join(t.get("class") or [])))
+        )
+    ):
+        if node.has_attr("data-ecom-product"):
+            ecom_seen += 1
+            continue
+
+        table = node
+        # A ninja table that DOES carry product nodes is handled by the
+        # data-ecom-product path + _synthesize_missing_table_rows — skip here.
+        if table.select_one("[data-ecom-product]"):
+            continue
+
+        # Map header text → column key from <thead>. Keep the full list of header
+        # texts too (the product-comparison gate keys off VISIBLE header text, not
+        # class tokens — Forbes reuses US-template keys, but the rendered headers
+        # are consistent).
+        header_key_by_text: dict[str, str] = {}
+        all_header_texts: list[str] = []
+        for th in table.select("thead th"):
+            htxt = th.get_text(" ", strip=True).upper()
+            if htxt:
+                all_header_texts.append(htxt)
+            key = _ninja_clmn_key(th)
+            if not key:
+                continue
+            if htxt:
+                header_key_by_text[htxt] = key
+
+        def _key_for(*needles: str) -> str:
+            for htxt, key in header_key_by_text.items():
+                if any(n in htxt for n in needles):
+                    return key
+            return ""
+
+        name_key = _key_for("COMPANY", "PRODUCT", "NAME") or "ninja_clmn_nm_company"
+        bestfor_key = _key_for("BEST FOR")
+
+        # Product-comparison gate: the class + a name column alone is too loose
+        # (a plain informational Ninja Table with an "Account Name" column would
+        # match). Forbes product tables consistently render a "Learn More"
+        # affiliate CTA column and a "... Rating" column ("Forbes Advisor
+        # Rating"); "Best For" is a weaker extra signal that isn't always present.
+        # Require at least one of these VISIBLE headers — a plain data grid has
+        # none, so it's skipped whole. "RATING" is specific (won't match "Rate"/
+        # "Interest Rate"); "LEARN MORE" only appears on monetised CTA columns.
+        has_learnmore_header = any("LEARN MORE" in h for h in all_header_texts)
+        has_rating_header = any("RATING" in h for h in all_header_texts)
+        if not (has_learnmore_header or has_rating_header or bestfor_key):
+            continue
+
+        body = table.find("tbody")
+        rows = body.find_all("tr") if body else [r for r in table.find_all("tr") if r.find("td")]
+
+        row_num = 0
+        for tr in rows:
+            if not tr.find("td"):
+                continue  # header / spacer
+
+            # Product name from the COMPANY column.
+            name = ""
+            name_td = tr.select_one(f"td.{name_key}") if name_key else None
+            if name_td is not None:
+                name = name_td.get_text(" ", strip=True)
+            if not name:
+                continue  # no identifiable product — skip
+
+            # Superlative from the BEST FOR column (fallback to generic extractor).
+            superlative = ""
+            if bestfor_key:
+                sup_td = tr.select_one(f"td.{bestfor_key}")
+                if sup_td is not None:
+                    superlative = sup_td.get_text(" ", strip=True)
+            if not superlative:
+                superlative = _extract_superlative(tr)
+
+            # Star rating: first numeric (0-5] found in a rating cell.
+            rating = ""
+            for rel in tr.select("[class*='rating']"):
+                m = re.search(r"\b\d+(?:\.\d+)?\b", rel.get_text(" ", strip=True))
+                if m and 0 < float(m.group(0)) <= 5.0:
+                    rating = m.group(0)
+                    break
+
+            # CTA link: external anchor in the Learn More column(s). Ignore the
+            # col-0 "#…_section" in-page jump anchor.
+            lm_anchor: Tag | None = None
+            for sel in ("td.ninja_clmn_nm_learn_more_cta_text", "td.ninja_clmn_nm_learn_more"):
+                td = tr.select_one(sel)
+                if td is None:
+                    continue
+                for a in td.find_all("a", href=True):
+                    if (a.get("href") or "").strip().lower().startswith("http"):
+                        lm_anchor = a
+                        break
+                if lm_anchor is not None:
+                    break
+            dest = _link_obj_from_anchor(lm_anchor) if lm_anchor is not None else _empty_link()
+            button_links = [dest] if dest.get("url") else []
+            link_signals = {
+                "image_link": _empty_link(),
+                "name_link": _empty_link(),
+                "button_links": button_links,
+                "phone_links": [],
+                "other_links": [],
+            }
+
+            row_num += 1
+            # Pack rows just before the next gathered product context, in row order.
+            synth_dom_idx = ecom_seen - 1.0 + row_num * 0.01
+
+            tr_html = str(tr)
+            if len(tr_html) > MAX_PRODUCT_HTML_CHARS:
+                tr_html = tr_html[:MAX_PRODUCT_HTML_CHARS] + "…[truncated]"
+
+            synthesized.append({
+                "item_id": name,
+                "item_name": name,
+                "item_brand": "",
+                "star_rating": rating,
+                "affiliation": "",
+                "widget_type_hint": "table_widget",
+                "widget_signal": "table:ninja_footable",
+                "is_image_only": False,
+                "is_text_only": False,
+                "is_most_popular": _is_most_popular(tr),
+                "ancestor_context": _ancestor_context(tr),
+                "link_signals": link_signals,
+                "superlative_hint": superlative,
+                "title_text_hint": name,
+                "html_snippet": tr_html,
+                "_synthetic": True,  # debug flag — not part of the schema
+                "_dom_idx": synth_dom_idx,
+                "_article_section_id": "",
+            })
+
+    return synthesized
+
+
 def _synthesize_external_partner_widgets(
     html: str, contexts: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -2610,6 +2793,10 @@ async def extract_beta(
     # produced duplicate-looking cards in the UI.
     raw_contexts.extend(_promote_section_siblings(raw_contexts))
     raw_contexts.extend(_synthesize_missing_table_rows(html, raw_contexts))
+    # Recover WordPress "Ninja Tables" (footable) comparison tables — these carry
+    # NO data-ecom-product node (only data-ecom-link), so the passes above skip
+    # the whole table and every product in it. Synthesize one row context each.
+    raw_contexts.extend(_synthesize_ninja_table_rows(html, raw_contexts))
     # Recover Featured-Partner blocks rendered by an external ad-network widget
     # (e.g. MyFinance) — these carry no data-ecom-product node, so they are
     # invisible to gather_product_contexts and would otherwise be dropped.
