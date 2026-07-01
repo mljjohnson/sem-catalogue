@@ -660,7 +660,13 @@ def _link_obj_from_anchor(a: Tag | None) -> dict[str, Any]:
     # editorial pages — treat them as external even though they live on a Forbes
     # domain. The `/journey/` path segment is the reliable distinguishing factor.
     is_journey_url = "/journey/" in href_low
-    if not is_journey_url and (href_low.startswith("/") or any(d in href_low for d in INTERNAL_DOMAINS)):
+    if href_low.startswith("#"):
+        # Pure in-page jump anchor (e.g. "#plum_section" — a "View More" button
+        # that scrolls to the product's review section). This is NOT an affiliate
+        # destination, so it must never classify as external (which would falsely
+        # flip is_monetised). Treat it as internal.
+        link_type = "internal"
+    elif not is_journey_url and (href_low.startswith("/") or any(d in href_low for d in INTERNAL_DOMAINS)):
         link_type = "internal"
     else:
         link_type = "external"
@@ -2045,19 +2051,42 @@ def _synthesize_ninja_table_rows(
                     rating = m.group(0)
                     break
 
-            # CTA link: external anchor in the Learn More column(s). Ignore the
-            # col-0 "#…_section" in-page jump anchor.
-            lm_anchor: Tag | None = None
-            for sel in ("td.ninja_clmn_nm_learn_more_cta_text", "td.ninja_clmn_nm_learn_more"):
-                td = tr.select_one(sel)
-                if td is None:
-                    continue
+            # CTA link. The affiliate button is the Ninja "view-more"/"nt_btn"
+            # anchor — its column name varies across Forbes templates
+            # (`learn_more`, `learn_more_cta_text`, …), so key off the BUTTON
+            # CLASS, which is consistent, rather than the column class. Fall back
+            # to any anchor inside a Learn More column. Collect candidates, then
+            # PREFER a real external http(s) href (a monetised affiliate CTA);
+            # only if none exists do we fall back to an in-page "#…_section" jump
+            # anchor (non-monetised "View More" that scrolls to the review). The
+            # col-0 product-name anchor (which may also be a "#…_section" jump) is
+            # excluded — we only look at button-class / learn-more-column anchors.
+            cta_candidates: list[Tag] = []
+            seen_anchor_ids: set[int] = set()
+
+            def _add_cta(a: Tag) -> None:
+                if id(a) in seen_anchor_ids:
+                    return
+                if not (a.get("href") or "").strip():
+                    return
+                seen_anchor_ids.add(id(a))
+                cta_candidates.append(a)
+
+            for a in tr.select("a.view-more-btn, a.nt_btn"):
+                _add_cta(a)
+            for td in tr.select("td[class*='learn_more']"):
                 for a in td.find_all("a", href=True):
-                    if (a.get("href") or "").strip().lower().startswith("http"):
-                        lm_anchor = a
-                        break
-                if lm_anchor is not None:
+                    _add_cta(a)
+
+            lm_anchor: Tag | None = None
+            # Prefer a real external affiliate URL over an in-page jump.
+            for a in cta_candidates:
+                if (a.get("href") or "").strip().lower().startswith("http"):
+                    lm_anchor = a
                     break
+            if lm_anchor is None and cta_candidates:
+                lm_anchor = cta_candidates[0]
+
             dest = _link_obj_from_anchor(lm_anchor) if lm_anchor is not None else _empty_link()
             button_links = [dest] if dest.get("url") else []
             link_signals = {
