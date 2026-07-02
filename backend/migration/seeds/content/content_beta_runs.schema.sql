@@ -1,0 +1,22 @@
+CREATE TABLE `content_beta_runs` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `url` text NOT NULL,
+  `run_at` datetime NOT NULL,
+  `model_name` varchar(128) DEFAULT NULL,
+  `contexts_sent` int NOT NULL,
+  `cards_returned` int NOT NULL,
+  `cards` json NOT NULL,
+  `debug` json NOT NULL,
+  `validation` json DEFAULT NULL,
+  `human_review_status` varchar(32) DEFAULT NULL,
+  `human_reviewed_by` varchar(255) DEFAULT NULL,
+  `human_reviewed_at` datetime DEFAULT NULL,
+  `human_review_notes` text,
+  `contexts` json DEFAULT NULL,
+  `engine` varchar(32) NOT NULL DEFAULT 'llm',
+  PRIMARY KEY (`id`),
+  KEY `ix_content_beta_runs_run_at` (`run_at`),
+  KEY `ix_content_beta_runs_engine` (`engine`),
+  KEY `ix_content_beta_runs_engine_url` (`engine`,`url`(190)),
+  KEY `ix_content_beta_runs_url` (`url`(190))
+) ENGINE=InnoDB AUTO_INCREMENT=30709 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
