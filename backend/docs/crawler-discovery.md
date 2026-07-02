@@ -326,11 +326,11 @@ FastAPI auto-generates interactive docs for all registered routes:
 
 | Interface | URL |
 |---|---|
-| Swagger UI | `https://sem-backend-878144293804.europe-west1.run.app/sem-api/docs` |
-| ReDoc | `https://sem-backend-878144293804.europe-west1.run.app/sem-api/redoc` |
-| Raw OpenAPI JSON | `https://sem-backend-878144293804.europe-west1.run.app/sem-api/openapi.json` |
+| Swagger UI | `http://localhost:8000/sem-api/docs` |
+| ReDoc | `http://localhost:8000/sem-api/redoc` |
+| Raw OpenAPI JSON | `http://localhost:8000/sem-api/openapi.json` |
 
-Locally (dev): swap the host for `http://localhost:8000`.
+In staging/production, swap the host for the deployed backend base URL.
 
 The `/crawler/url-info` endpoint appears under the default tag in Swagger. Partner
 Hub routes are tagged `partner-hubs`.
