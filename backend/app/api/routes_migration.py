@@ -145,7 +145,12 @@ async def _run_apply_prod_gap(run_id: str, body: ApplyProdGapBody) -> None:
         run["result"] = result
         run["status"] = "done" if result.get("ok") else "failed"
         if not result.get("ok"):
-            run["error"] = "One or more tables failed — see log."
+            failed = ", ".join(result.get("failed_tables") or [])
+            run["error"] = (
+                f"Failed table(s): {failed}. Other tables may have loaded — check log."
+                if failed
+                else "One or more tables failed — see log."
+            )
     except Exception as e:  # noqa: BLE001
         log(f"!! error: {e}")
         run["status"] = "failed"

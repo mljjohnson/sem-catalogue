@@ -316,6 +316,49 @@ def _ensure_table_schema(table: str, *, log: LogFn) -> None:
     raise ValueError(f"No schema source for {table} (export seeds or add SQLAlchemy model)")
 
 
+_INSERT_COLS_RE = re.compile(
+    r"INSERT\s+INTO\s+`(?P<table>[^`]+)`\s*\((?P<cols>[^)]+)\)",
+    re.IGNORECASE,
+)
+
+
+def _bundled_insert_columns(table: str) -> set[str]:
+    """Column names expected by bundled INSERT statements (first data file)."""
+    bundle = find_table_bundle(table)
+    for df in bundle.get("data_files") or []:
+        path = _resolve_data_path(df)
+        if not path or not path.exists():
+            continue
+        head = path.read_text(encoding="utf-8", errors="replace")[:8192]
+        m = _INSERT_COLS_RE.search(head)
+        if m and m.group("table") == table:
+            return {c.strip().strip("`") for c in m.group("cols").split(",")}
+    return set()
+
+
+def _align_schema_for_bundled_data(table: str, *, log: LogFn) -> None:
+    """Drop/recreate from bundled schema when live columns don't match seed INSERTs."""
+    bundle = find_table_bundle(table)
+    schema_path = bundle.get("schema_path")
+    if not schema_path:
+        return
+    wanted = _bundled_insert_columns(table)
+    if not wanted:
+        return
+    engine = target_engine()
+    if not inspect(engine).has_table(table):
+        log(f"apply schema {table} <- {Path(schema_path).name}")
+        execute_sql_file(Path(schema_path), log=log)
+        return
+    live = {c["name"] for c in inspect(engine).get_columns(table)}
+    missing = wanted - live
+    if not missing:
+        return
+    log(f"schema refresh {table} (missing columns: {', '.join(sorted(missing))})")
+    execute_sql(f"DROP TABLE IF EXISTS `{table}`", log=log)
+    execute_sql_file(Path(schema_path), log=log)
+
+
 # Small / string-PK tables — export all rows in one file (keyset pagination unreliable).
 _TABLES_EXPORT_ALL: frozenset[str] = frozenset({
     "page_publish_status",
@@ -446,6 +489,7 @@ def apply_prod_gap(
                 )
 
             if data_source == "bundled":
+                _align_schema_for_bundled_data(tbl, log=_log)
                 for df in bundle["data_files"]:
                     data_path = _resolve_data_path(df)
                     if not data_path:
@@ -466,10 +510,16 @@ def apply_prod_gap(
             entry["error"] = str(e)
             results.append(entry)
 
-    ok = all("error" not in r for r in results) and all(
+    failed = [r["table"] for r in results if r.get("error")]
+    ok = not failed and all(
         inspect(target).has_table(r["table"]) for r in results
     )
-    return {"ok": ok, "tables": results, "staging_configured": staging_configured()}
+    return {
+        "ok": ok,
+        "failed_tables": failed,
+        "tables": results,
+        "staging_configured": staging_configured(),
+    }
 
 
 def target_engine():
