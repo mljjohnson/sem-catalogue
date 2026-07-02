@@ -87,6 +87,11 @@ export default function HeaderNav() {
           label: <Link href="/admin/scripts">Script runner</Link>,
           icon: <ExperimentOutlined />,
         },
+        {
+          key: "migration",
+          label: <Link href="/admin/migration">DB migration</Link>,
+          icon: <ExperimentOutlined />,
+        },
       ]
     : [];
 

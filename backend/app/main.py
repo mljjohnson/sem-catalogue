@@ -15,6 +15,7 @@ from app.api.routes_workspace import router as workspace_router
 from app.api.routes_improve import router as improve_router
 from app.api.routes_inventory import router as inventory_router
 from app.api.admin_scripts import router as admin_scripts_router
+from app.api.routes_migration import router as migration_router
 from app.models.db import engine
 from app.models.tables import Base
 
@@ -201,6 +202,7 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router, prefix="/sem-api")
     app.include_router(admin_scripts_router, prefix="/sem-api")
+    app.include_router(migration_router, prefix="/sem-api")
     app.include_router(content_router)
     app.include_router(content_beta_router)
     app.include_router(regression_router)

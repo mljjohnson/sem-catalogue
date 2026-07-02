@@ -17,8 +17,9 @@ data/
 !backend/scripts/daily_tasks/data/**
 *.db
 
-# Misc
-.DS_Store
+# Migration seed data — large .sql chunks committed on migration branches (each file <100MB)
+backend/migration/seeds/**/*.data.*.sql.gz
+backend/migration-export.log
 
 # Environment files (root and app folders)
 .env
