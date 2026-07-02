@@ -1,8 +1,16 @@
 {
   "scope": "content",
-  "generated_at": "2026-07-01T17:16:34.013648+00:00",
+  "generated_at": "2026-07-02T06:34:07.477112+00:00",
   "source_database": "sem_catalogue",
   "tables": [
+    {
+      "table": "content_beta_review_pool",
+      "rows": 200,
+      "schema_file": "content_beta_review_pool.schema.sql",
+      "data_files": [
+        "content_beta_review_pool.data.001.sql"
+      ]
+    },
     {
       "table": "content_beta_runs",
       "rows": 30127,
@@ -26,6 +34,46 @@
         "content_beta_runs.data.016.sql",
         "content_beta_runs.data.017.sql",
         "content_beta_runs.data.018.sql"
+      ]
+    },
+    {
+      "table": "content_exclusion_rules",
+      "rows": 3,
+      "schema_file": "content_exclusion_rules.schema.sql",
+      "data_files": [
+        "content_exclusion_rules.data.001.sql"
+      ]
+    },
+    {
+      "table": "content_listings",
+      "rows": 28081,
+      "schema_file": "content_listings.schema.sql",
+      "data_files": [
+        "content_listings.data.001.sql"
+      ]
+    },
+    {
+      "table": "content_page_extracts",
+      "rows": 5192,
+      "schema_file": "content_page_extracts.schema.sql",
+      "data_files": [
+        "content_page_extracts.data.001.sql"
+      ]
+    },
+    {
+      "table": "content_pages",
+      "rows": 26631,
+      "schema_file": "content_pages.schema.sql",
+      "data_files": [
+        "content_pages.data.001.sql"
+      ]
+    },
+    {
+      "table": "content_review_issues",
+      "rows": 28,
+      "schema_file": "content_review_issues.schema.sql",
+      "data_files": [
+        "content_review_issues.data.001.sql"
       ]
     }
   ]
