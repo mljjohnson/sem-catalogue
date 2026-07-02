@@ -2002,7 +2002,10 @@ def _synthesize_ninja_table_rows(
                     return key
             return ""
 
-        name_key = _key_for("COMPANY", "PRODUCT", "NAME") or "ninja_clmn_nm_company"
+        name_key = _key_for(
+            "COMPANY", "PRODUCT", "NAME", "PLATFORM", "PROVIDER",
+            "ACCOUNT", "BROKER", "CARD", "APP", "BANK",
+        ) or "ninja_clmn_nm_company"
         bestfor_key = _key_for("BEST FOR")
 
         # Product-comparison gate: the class + a name column alone is too loose
@@ -2026,9 +2029,19 @@ def _synthesize_ninja_table_rows(
             if not tr.find("td"):
                 continue  # header / spacer
 
-            # Product name from the COMPANY column.
+            # Product name from the name column. Prefer the header-mapped key,
+            # but the header label varies wildly ("Company"/"Platform"/"Provider"
+            # /"Account"…), so fall back to the first VISIBLE column, which in
+            # Forbes ninja tables is reliably the product/brand name cell
+            # (`footable-first-visible` / `company-txt` / `ninja_column_0`).
             name = ""
             name_td = tr.select_one(f"td.{name_key}") if name_key else None
+            if name_td is None:
+                name_td = (
+                    tr.select_one("td.footable-first-visible")
+                    or tr.select_one("td.company-txt")
+                    or tr.select_one("td.ninja_column_0")
+                )
             if name_td is not None:
                 name = name_td.get_text(" ", strip=True)
             if not name:
