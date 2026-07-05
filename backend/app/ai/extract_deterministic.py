@@ -740,6 +740,151 @@ def _recover_header_cta(
     return recovered
 
 
+def _synthesize_cta_builder_banners(
+    html: str, existing: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Synthesize CTA Builder banners whose only monetised node is a
+    ``data-ecom-link`` anchor — no ``data-ecom-product`` anywhere.
+
+    THE BUG THIS FIXES: the Forbes sticky CTA bar (e.g. "Save up to 70% on our
+    top-rated protection! / Try AVAST Now" on best-antivirus-iphone, run #29195)
+    is a ``<div data-ecom-container='{"componentType":"CTA Builder"}'>`` whose CTA
+    is an ``<a data-ecom-link>`` — it carries NO ``data-ecom-product`` node, so
+    ``gather_product_contexts`` never sees it and ``_recover_header_cta`` (which
+    also iterates ``[data-ecom-product]``) can't reach it either. The whole
+    banner is dropped.
+
+    Gate is structural + specific: the wrapping ``data-ecom-container`` names
+    ``componentType == "CTA Builder"``, the block contains a ``data-ecom-link``
+    (or ``.cta-builder-button``) anchor with an href, AND it holds ZERO
+    ``data-ecom-product`` nodes (so the normal path / header-CTA recovery already
+    produced nothing — no overlap). Deduped against already-captured
+    cta_builder / header_cta contexts by the CTA click URL.
+    """
+    try:
+        soup = BeautifulSoup(html, "lxml")
+    except Exception:  # noqa: BLE001
+        return []
+
+    def _norm_url(u: str) -> str:
+        return (u or "").strip().rstrip("/").lower()
+
+    # CTA click URLs already captured on a CTA-type card — so a banner that is
+    # also rendered elsewhere WITH a data-ecom-product isn't emitted twice.
+    captured_cta_urls: set[str] = set()
+    for c in existing:
+        if (c.get("widget_type_hint") or "") not in ("cta_builder", "header_cta"):
+            continue
+        ls = c.get("link_signals") or {}
+        for grp in ("button_links", "other_links"):
+            for lk in ls.get(grp) or []:
+                u = _norm_url((lk or {}).get("url"))
+                if u:
+                    captured_cta_urls.add(u)
+
+    order = {id(t): i for i, t in enumerate(soup.find_all(True))}
+    all_ecom = soup.select("[data-ecom-product]")
+
+    recovered: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    for cont in soup.select("[data-ecom-container]"):
+        try:
+            meta = json.loads((cont.get("data-ecom-container") or "").strip() or "{}")
+        except Exception:  # noqa: BLE001
+            meta = {}
+        if str(meta.get("componentType") or "").strip().lower() != "cta builder":
+            continue
+        # A CTA Builder that carries its own product node is handled by the normal
+        # path / _recover_header_cta — skip here to avoid a duplicate.
+        if cont.select_one("[data-ecom-product]"):
+            continue
+
+        anchor = None
+        for a in cont.select("a[data-ecom-link], a.cta-builder-button, a.cta-builder__btn"):
+            if (a.get("href") or "").strip():
+                anchor = a
+                break
+        if anchor is None:
+            continue
+
+        click_url = _norm_url(anchor.get("href"))
+        if not click_url or click_url in captured_cta_urls or click_url in seen_urls:
+            continue
+        seen_urls.add(click_url)
+
+        # Title: CMS componentTitle wins; fall back to the visible heading.
+        title = str(meta.get("componentTitle") or "").strip()
+        if not title:
+            heading = cont.select_one("h1, h2, h3, .cta-builder__title, .sticky-cta-heading")
+            if heading is not None:
+                title = heading.get_text(" ", strip=True)
+        if not title:
+            continue
+
+        # CTA label: data-cta-text attr → data-ecom-link clickText → anchor text.
+        cta_text = (anchor.get("data-cta-text") or "").strip()
+        if not cta_text:
+            try:
+                cta_text = str(json.loads(anchor.get("data-ecom-link") or "{}").get("clickText") or "").strip()
+            except Exception:  # noqa: BLE001
+                cta_text = ""
+        if not cta_text:
+            cta_text = anchor.get_text(" ", strip=True)
+
+        # The lone anchor IS the button — promote it so the injection loop derives
+        # is_monetised / has_cta / cta_text from it (mirrors _recover_header_cta).
+        link_signals = _extract_link_signals(cont)
+        if not (link_signals.get("button_links") or []):
+            promoted = [
+                ol for ol in (link_signals.get("other_links") or [])
+                if (ol or {}).get("url")
+            ]
+            if promoted:
+                if cta_text:
+                    for pl in promoted:
+                        if not (pl.get("text") or "").strip():
+                            pl["text"] = cta_text
+                link_signals = dict(link_signals)
+                link_signals["button_links"] = promoted
+                link_signals["other_links"] = []
+
+        cont_ord = order.get(id(cont), 0)
+        base = sum(1 for ep in all_ecom if order.get(id(ep), 0) < cont_ord)
+
+        recovered.append(
+            {
+                "item_id": title,
+                "item_name": title,
+                "item_brand": "",
+                "star_rating": "",
+                "affiliation": "",
+                "widget_type_hint": "cta_builder",
+                "widget_signal": "recovered:cta-builder-link",
+                "fpo_label": _fpo_label(cont),
+                "is_image_only": False,
+                "is_text_only": False,
+                "is_most_popular": False,
+                "ancestor_context": _ancestor_context(cont),
+                "_article_section_id": "",
+                "link_signals": link_signals,
+                "superlative_hint": _extract_superlative(cont),
+                "title_text_hint": cta_text or title,
+                "html_snippet": _clean_table_snippet(cont),
+                "_dom_idx": base + 0.5,
+                "_synthetic": True,
+                "_recovered_cta_builder": True,
+            }
+        )
+
+    if recovered:
+        logger.info(
+            f"[deterministic] recovered {len(recovered)} CTA Builder banner(s) "
+            f"with data-ecom-link only (no product node)"
+        )
+    return recovered
+
+
 def _order_table_rows_by_full_render(
     html: str, contexts: list[dict[str, Any]]
 ) -> None:
@@ -936,6 +1081,44 @@ def _recover_dropped_table_rows(
     return recovered
 
 
+# A Forbes mkpl "Simple Table" product widget: `id="mkpl-market-table"` or a
+# `mkpl-simple_tables` / `simple_tables` class token on the <table>.
+_MKPL_SIMPLE_TABLE_RE = re.compile(
+    r"mkpl-simple_tables|mkpl-market-table|simple_tables", re.IGNORECASE
+)
+
+
+def _is_mkpl_simple_product_table(table: Tag) -> bool:
+    """True for a Forbes mkpl "Simple Table" product widget whose rows carry no
+    ``data-ecom-product`` node AND no ``.mkpl-product-name`` cell — the monetised
+    simple-table variant (e.g. best-scotiabank-chequing-accounts, run #31810)
+    where the product name sits in a plain ``<td class="wysiwyg-editor">`` cell
+    and each row's affiliate CTA lives in a ``.product-cta`` cell.
+
+    The gate is structural and specific: an mkpl/simple_tables id-or-class AND at
+    least one ``.product-cta`` cell (the affiliate CTA column). Both together are
+    unique to Forbes marketplace product tables, so this cannot fire on an
+    editorial prose table.
+    """
+    ident = f"{table.get('id') or ''} {' '.join(table.get('class') or [])}"
+    if not _MKPL_SIMPLE_TABLE_RE.search(ident):
+        return False
+    return table.select_one(".product-cta") is not None
+
+
+def _simple_table_row_name(tr: Tag) -> str:
+    """Product name for an mkpl simple-table row: the text of the first content
+    ``<td>`` that is not the rating or CTA column. "" for header / empty rows."""
+    for td in tr.find_all("td", recursive=False):
+        cls = " ".join(td.get("class") or [])
+        if "product-cta" in cls or "ratings" in cls:
+            continue
+        txt = td.get_text(" ", strip=True)
+        if txt and len(txt) < 150 and not _CTA_TEXT_RE.match(txt):
+            return txt
+    return ""
+
+
 def _recover_html_only_tables(
     html: str, existing: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -950,13 +1133,20 @@ def _recover_html_only_tables(
     table to fire (``if not _all_ecom_in_table: continue``), so a zero-ecom table
     is skipped entirely and the whole comparison table is lost.
 
+    A second variant (best-scotiabank-chequing-accounts, run #31810) is ALSO
+    zero-ecom but is monetised: the CTA is an ``<a data-ecom-conversion>`` inside
+    a ``.product-cta`` cell (no ``data-ecom-product`` anywhere) and the name is in
+    a plain ``<td class="wysiwyg-editor">`` cell rather than ``.mkpl-product-name``.
+    ``_is_mkpl_simple_product_table`` recognises it so those rows are recovered too.
+
     The gate is 100% structural and cannot fire on a table the existing passes
     already handle:
 
       • the table carries ZERO ``data-ecom-product`` nodes (so gather /
         ``_synthesize_missing_table_rows`` produced nothing for it — no overlap);
-      • it is a Forbes marketplace table — at least one ``.mkpl-product-name``
-        cell, the unambiguous product-name fingerprint of the mkpl table widget.
+      • it is a Forbes marketplace table — either at least one
+        ``.mkpl-product-name`` cell (the classic HTML-only table) OR an mkpl
+        simple-table id/class with a ``.product-cta`` cell (the monetised variant).
 
     Only ``<table>`` elements are scanned, so the div-based mobile render of the
     same table (a sibling ``*-mob`` container) is never double-synthesized; the
@@ -982,11 +1172,31 @@ def _recover_html_only_tables(
     seen_ids: set[str] = set()
 
     for table in soup.find_all("table"):
-        # Structural gate: zero ecom nodes AND a Forbes mkpl product-name cell.
+        # Structural gate: zero ecom nodes anywhere in the table.
         if table.select("[data-ecom-product]"):
             continue
+
+        # Build (tr, title) pairs for this table's product rows. Two variants:
+        #  1. classic HTML-only table — name in a .mkpl-product-name cell;
+        #  2. monetised simple-table — name in a plain <td>, CTA in .product-cta.
+        row_pairs: list[tuple[Tag, str]] = []
         name_cells = table.select(".mkpl-product-name")
-        if not name_cells:
+        if name_cells:
+            for name_div in name_cells:
+                tr = name_div.find_parent("tr")
+                if tr is None:
+                    continue
+                title = name_div.get_text(" ", strip=True)
+                if title:
+                    row_pairs.append((tr, title))
+        elif _is_mkpl_simple_product_table(table):
+            for tr in table.find_all("tr"):
+                if not tr.find("td"):
+                    continue  # header / <th>-only row
+                title = _simple_table_row_name(tr)
+                if title:
+                    row_pairs.append((tr, title))
+        if not row_pairs:
             continue
 
         # Anchor _dom_idx in the gap just before the (base)-th page ecom node so
@@ -995,13 +1205,7 @@ def _recover_html_only_tables(
         base = sum(1 for ep in all_ecom if order.get(id(ep), 0) < tbl_ord)
 
         row_num = 0
-        for name_div in name_cells:
-            tr = name_div.find_parent("tr")
-            if tr is None:
-                continue
-            title = name_div.get_text(" ", strip=True)
-            if not title:
-                continue
+        for tr, title in row_pairs:
             dedup_key = title.lower()
             if dedup_key in existing_table_ids or dedup_key in seen_ids:
                 continue
@@ -2144,6 +2348,10 @@ def _extract_deterministic_sync(
     # Deterministic-only: re-add the header CTA banner gather drops because its
     # data-ecom-product itemId == itemName (a CTA tracking-slug shape).
     raw_contexts.extend(_recover_header_cta(html, raw_contexts))
+    # Deterministic-only: CTA Builder banners (e.g. the sticky "Save up to 70% /
+    # Try AVAST Now" bar) whose only monetised node is a data-ecom-link anchor —
+    # no data-ecom-product, so gather and _recover_header_cta both miss them.
+    raw_contexts.extend(_synthesize_cta_builder_banners(html, raw_contexts))
     # Deterministic-only: recovered (non-CTA) rows come from the full desktop
     # render while the kept (CTA) rows were deduped from a 'featured' summary
     # render earlier in the DOM, so a raw _dom_idx sort lists all CTA rows then
