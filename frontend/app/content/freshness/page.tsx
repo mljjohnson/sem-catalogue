@@ -9,7 +9,7 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import {
   SearchOutlined, CloudServerOutlined, GlobalOutlined, ReloadOutlined,
-  CopyOutlined, LinkOutlined,
+  CopyOutlined, LinkOutlined, EyeOutlined, ExportOutlined, DownloadOutlined,
 } from "@ant-design/icons";
 import dayjs, { Dayjs } from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
@@ -86,6 +86,12 @@ function UrlFreshness() {
   const [url, setUrl] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [data, setData] = React.useState<Freshness | null>(null);
+  const [showRender, setShowRender] = React.useState(false);
+
+  const renderSrc =
+    data && data.s3.status === "hit"
+      ? `${API_BASE}/crawler/s3-html?url=${encodeURIComponent(data.url)}`
+      : "";
 
   const lookup = async () => {
     const u = url.trim();
@@ -95,6 +101,7 @@ function UrlFreshness() {
     }
     setLoading(true);
     setData(null);
+    setShowRender(false);
     try {
       const res = await fetch(`${API_BASE}/crawler/page-freshness?url=${encodeURIComponent(u)}`);
       const json = (await res.json()) as Freshness;
@@ -122,6 +129,7 @@ function UrlFreshness() {
       </Space.Compact>
 
       {data && (
+        <>
         <div style={{ marginTop: 20, display: "grid", gap: 16, gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))" }}>
           <Card
             size="small"
@@ -137,6 +145,24 @@ function UrlFreshness() {
                 <Descriptions.Item label="Bucket">{data.s3.bucket}</Descriptions.Item>
                 <Descriptions.Item label="Key"><Text code style={{ fontSize: 11, wordBreak: "break-all" }}>{data.s3.key}</Text></Descriptions.Item>
                 <Descriptions.Item label="Size">{data.s3.size != null ? `${(data.s3.size / 1024).toFixed(0)} KB` : "—"}</Descriptions.Item>
+                <Descriptions.Item label="Snapshot">
+                  <Space wrap>
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<EyeOutlined />}
+                      onClick={() => setShowRender((v) => !v)}
+                    >
+                      {showRender ? "Hide render" : "View render"}
+                    </Button>
+                    <Button size="small" icon={<ExportOutlined />} href={renderSrc} target="_blank" rel="noreferrer">
+                      Open in new tab
+                    </Button>
+                    <Button size="small" icon={<DownloadOutlined />} href={`${renderSrc}&download=true`}>
+                      Download HTML
+                    </Button>
+                  </Space>
+                </Descriptions.Item>
               </Descriptions>
             ) : data.s3.status === "miss" ? (
               <Text type="secondary">No archived scrape exists in the bucket for this URL yet.</Text>
@@ -169,6 +195,37 @@ function UrlFreshness() {
             )}
           </Card>
         </div>
+
+        {showRender && data.s3.status === "hit" && (
+          <Card
+            size="small"
+            style={{ marginTop: 16 }}
+            title={<span><EyeOutlined /> Rendered S3 snapshot</span>}
+            extra={
+              <Space>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  Archived {fmt(data.s3.last_modified)}
+                </Text>
+                <Button size="small" icon={<ExportOutlined />} href={renderSrc} target="_blank" rel="noreferrer">
+                  Open in new tab
+                </Button>
+              </Space>
+            }
+          >
+            <Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
+              This is the exact HTML last written to S3 by the scraper, rendered with a
+              <Text code style={{ fontSize: 11 }}>&lt;base&gt;</Text> tag so its assets load from forbes.com.
+              It is a static snapshot — not the live page.
+            </Text>
+            <iframe
+              src={renderSrc}
+              title="S3 archived HTML"
+              style={{ width: "100%", height: "70vh", border: "1px solid #E3E6EE", borderRadius: 8, background: "#fff" }}
+              sandbox="allow-same-origin allow-popups"
+            />
+          </Card>
+        )}
+        </>
       )}
     </div>
   );

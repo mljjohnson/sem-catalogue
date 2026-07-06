@@ -306,6 +306,13 @@ def _fpo_label(el: Tag) -> str:
     related-article copy or ads. No HTML is captured; only a short label string
     is returned.
     """
+    # Per-card "Partner Offer" badge (Forbes Compare-Cards widgets). Checked
+    # first and scoped to this node only, so a single paid card in an otherwise
+    # editorial comparison widget is caught without flipping its siblings.
+    badge = _partner_offer_badge(el)
+    if badge:
+        return badge
+
     for node in [el] + [p for p in el.parents if isinstance(p, Tag)]:
         if node.name == "body":
             break
@@ -336,6 +343,36 @@ def _fpo_label(el: Tag) -> str:
     m = _FPO_TEXT_RE.search(el.get_text(" ", strip=True))
     if m:
         return m.group(0).strip()
+    return ""
+
+
+# Forbes "Compare Cards" widgets (componentType "Compare Cards Widget" /
+# "Compare Cards ShortCode") flag the genuine paid placements with a visible
+# "Partner Offer" badge printed inside that specific card:
+#   <span class="partner-offer-text">Partner Offer</span>.
+# The badge is per-card — editorial (non-paid) comparison cards in the SAME
+# widget either omit the span or render it empty — so the CMS componentType,
+# which is identical across every card in the widget, cannot distinguish them.
+# The badge text is the reliable FPO signal, scoped to the individual node.
+_PARTNER_OFFER_CLASS_RE = re.compile(r"partner-offer-text", re.IGNORECASE)
+_PARTNER_OFFER_TEXT_RE = re.compile(r"\bpartner\s+offer\b", re.IGNORECASE)
+
+
+def _partner_offer_badge(el: Tag) -> str:
+    """Visible "Partner Offer" badge label for a Compare-Cards paid placement,
+    or "" if this card carries no populated badge.
+
+    Scoped strictly to `el` (the individual product node): the badge lives as a
+    descendant of each card, so a neighbouring editorial card's empty/absent
+    badge cannot leak in. Requires the badge's OWN text (direct strings only —
+    the span frequently wraps the card image, whose alt/overlay copy must not
+    count) to match the anchored "Partner Offer" phrase.
+    """
+    for badge in el.find_all(class_=_PARTNER_OFFER_CLASS_RE, limit=8):
+        own = "".join(badge.find_all(string=True, recursive=False)).strip()
+        m = _PARTNER_OFFER_TEXT_RE.search(own)
+        if m:
+            return " ".join(w.capitalize() for w in m.group(0).split())
     return ""
 
 
@@ -1106,6 +1143,32 @@ def _extract_title_text(el: Tag) -> str:
     return ""
 
 
+def _first_table_cell_name(tr: Tag) -> str:
+    """First name-like data cell text for a comparison-table row, or "".
+
+    Forbes "Simple Table" rows keep the visible product name in a plain
+    `<td class="wysiwyg-editor">` cell while the row's only data-ecom-product
+    node (in the `.product-cta` cell) carries a generic tracking slug
+    (e.g. "pnc", "mktp") as itemId/itemName. When `_extract_title_text` finds no
+    title-class element, read the first direct <td>/<th> that reads like a name:
+    skip the CTA and rating cells, require visible text with a letter (so a
+    leading rank/price cell like "$5" or "1" is ignored), and cap the length.
+    """
+    for td in tr.find_all(["td", "th"], recursive=False):
+        cls = " ".join(td.get("class") or []).lower()
+        if "product-cta" in cls or "rating" in cls:
+            continue
+        txt = td.get_text(" ", strip=True)
+        if not txt or len(txt) >= 150:
+            continue
+        if _CTA_TEXT_RE.match(txt):
+            continue
+        if not re.search(r"[A-Za-z]", txt):
+            continue  # pure number / currency / symbol cell — not a name
+        return txt
+    return ""
+
+
 def _is_inline_content_link_node(el: Tag) -> bool:
     """True when this data-ecom-product node is an inline in-content cross-link,
     not a product widget or a comparison-table row.
@@ -1448,6 +1511,25 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
             _tr_for_title = el.find_parent("tr")
             if _tr_for_title is not None:
                 _tr_title = _extract_title_text(_tr_for_title)
+                # Forbes "Simple Table" rows keep the product name in a plain
+                # <td class="wysiwyg-editor"> cell while the row's only
+                # data-ecom-product node (the .product-cta cell) carries a
+                # generic tracking slug (e.g. "pnc", "mktp") as itemId/itemName.
+                # _extract_title_text finds no title-class element there, so fall
+                # back to the first name-like data cell — but ONLY when the id we
+                # otherwise have IS such a slug (itemId == itemName, all-lowercase,
+                # no spaces), so real-named rows keep their own itemName untouched.
+                if not _tr_title:
+                    _iid = (_raw_iid or "").strip()
+                    _is_slug_id = (
+                        bool(_iid)
+                        and _iid == (_raw_iname or "").strip()
+                        and _iid == _iid.lower()
+                        and " " not in _iid
+                        and len(_iid) >= 2
+                    )
+                    if _is_slug_id:
+                        _tr_title = _first_table_cell_name(_tr_for_title)
                 if _tr_title:
                     title_hint = _tr_title
                     if _tr_title.strip() != item_id:

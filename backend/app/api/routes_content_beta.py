@@ -3082,7 +3082,77 @@ _KNOWN_COMPONENTS = {
     "has_credit_card_fpo": "credit_card_fpo",
     "has_product_card": "product_card",
     "has_cta_builder": "cta_builder",
+    "has_table_widget": "table_widget",
+    "has_carousel": "carousel_card",
+    "has_sticky_header": "sticky_header",
 }
+
+
+def _split_multi(value: Optional[str]) -> list[str]:
+    """Parse a comma-separated multi-value query param into a clean list."""
+    if not value:
+        return []
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _selected_component_types(component_filters: Optional[str]) -> set[str]:
+    """Positive component selection → the set of card_type strings requested.
+
+    Empty / missing → empty set, meaning "no component filter" (show all).
+    """
+    if not component_filters:
+        return set()
+    tokens = {t.strip().lower() for t in component_filters.split(",") if t.strip()}
+    return {ct for tok, ct in _KNOWN_COMPONENTS.items() if tok in tokens}
+
+
+def _card_type_norm(card: dict) -> str:
+    """Normalise a card's card_type (collapse table_widget mob/desk variants)."""
+    ct = (card.get("card_type") or "").strip()
+    if ct.startswith("table_widget"):
+        ct = "table_widget"
+    return ct
+
+
+def _cards_in_scope(cards: list[dict], selected_types: set[str]) -> list[dict]:
+    """When a positive component filter is set, brand/product/affiliate matching
+    is scoped to cards of the selected component type(s); otherwise all cards."""
+    if not selected_types:
+        return cards
+    return [c for c in cards if _card_type_norm(c) in selected_types]
+
+
+def _apply_page_scope_filters(
+    base,
+    *,
+    search: Optional[str],
+    verticals: list[str],
+    categories: list[str],
+    page_type_exclude: list[str],
+    region: str,
+):
+    """Apply the DB-level page filters shared by /pages, /pages/urls, export.
+
+    Multi-select vertical/category (IN clause) and negative page_type
+    (NOT IN, keeping NULLs) so the three surfaces stay in lockstep.
+    """
+    base = _apply_region_filter_pages(base, region)
+    if search:
+        s = search.strip()
+        if s:
+            base = base.where(ContentPage.url.ilike(f"%{s}%"))
+    if verticals:
+        base = base.where(ContentPage.vertical.in_(verticals))
+    if categories:
+        base = base.where(ContentPage.primary_category.in_(categories))
+    if page_type_exclude:
+        base = base.where(
+            or_(
+                ContentPage.page_type.is_(None),
+                ContentPage.page_type.notin_(page_type_exclude),
+            )
+        )
+    return base
 
 
 @router.get("/pages")
@@ -3090,7 +3160,7 @@ def list_beta_pages(
     search: Optional[str] = Query(None),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
-    page_type: Optional[str] = Query(None),
+    page_type_exclude: Optional[str] = Query(None),
     region: str = Query("us"),
     component_filters: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
@@ -3106,11 +3176,18 @@ def list_beta_pages(
     Consumer-facing surface: deterministic is the primary cataloguing engine, so
     we deliberately scope to the latest deterministic run per URL (LLM/beta runs
     are admin-only and never surface here).
+
+    Filter model:
+      * vertical / primary_category — comma-separated multi-select (IN clause).
+      * page_type_exclude — comma-separated page types to HIDE (negative filter).
+      * component_filters — positive multi-select; a page must contain at least
+        one selected component type. When set, brand/product/affiliate matching
+        is scoped to cards of the selected component type(s).
     """
-    requested_tokens = (
-        {t.strip().lower() for t in component_filters.split(",") if t.strip()}
-        if component_filters is not None else None
-    )
+    verticals = _split_multi(vertical)
+    categories = _split_multi(primary_category)
+    page_type_excl = _split_multi(page_type_exclude)
+    selected_types = _selected_component_types(component_filters)
 
     brand_q = (brand_name or "").strip().lower() or None
     product_q = (product_id or "").strip() or None
@@ -3157,27 +3234,22 @@ def list_beta_pages(
             .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
             .where(ContentBetaRun.id.isnot(None))
         )
-        base = _apply_region_filter_pages(base, region)
-        if search:
-            s = (search or "").strip()
-            if s:
-                base = base.where(ContentPage.url.ilike(f"%{s}%"))
-        if vertical:
-            base = base.where(ContentPage.vertical == vertical)
-        if primary_category:
-            base = base.where(ContentPage.primary_category == primary_category)
-        if page_type:
-            base = base.where(ContentPage.page_type == page_type)
+        base = _apply_page_scope_filters(
+            base,
+            search=search,
+            verticals=verticals,
+            categories=categories,
+            page_type_exclude=page_type_excl,
+            region=region,
+        )
 
         rows = session.execute(base).all()
 
     def _matches_components(card_types: set[str]) -> bool:
-        if requested_tokens is None:
+        # Positive selection: page must contain at least one selected component.
+        if not selected_types:
             return True
-        for token, ct in _KNOWN_COMPONENTS.items():
-            if token not in requested_tokens and ct in card_types:
-                return False
-        return True
+        return bool(card_types & selected_types)
 
     items: list[dict] = []
     for r in rows:
@@ -3200,13 +3272,17 @@ def list_beta_pages(
             continue
         if network_q and network_q not in networks:
             continue
-        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in cards):
+        # brand/product/affiliate matching is scoped to the selected component
+        # type(s) when a positive component filter is active, so "FPO + brand X"
+        # only matches pages where brand X actually appears inside an FPO.
+        scoped = _cards_in_scope(cards, selected_types)
+        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in scoped):
             continue
-        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in cards):
+        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
         if affiliate_q and not any(
             affiliate_q in url.lower()
-            for c in cards for url in _card_link_urls(c)
+            for c in scoped for url in _card_link_urls(c)
         ):
             continue
 
@@ -3245,6 +3321,116 @@ def list_beta_pages(
     total = len(items)
     page = items[offset:offset + limit]
     return {"items": page, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/pages/urls")
+def list_beta_page_urls(
+    search: Optional[str] = Query(None),
+    vertical: Optional[str] = Query(None),
+    primary_category: Optional[str] = Query(None),
+    page_type_exclude: Optional[str] = Query(None),
+    region: str = Query("us"),
+    component_filters: Optional[str] = Query(None),
+    brand_name: Optional[str] = Query(None),
+    product_id: Optional[str] = Query(None),
+    network: Optional[str] = Query(None),
+    affiliate_search: Optional[str] = Query(None),
+    sort: str = Query("recent"),
+):
+    """Return the FULL list of page URLs for the current filter set (no paging).
+
+    Backs the "Copy URLs" button on the catalogue: the user wants every URL that
+    matches their filters, not just the visible page. Same filter model + sort as
+    /pages, but returns URLs only (cheap payload).
+    """
+    verticals = _split_multi(vertical)
+    categories = _split_multi(primary_category)
+    page_type_excl = _split_multi(page_type_exclude)
+    selected_types = _selected_component_types(component_filters)
+
+    brand_q = (brand_name or "").strip().lower() or None
+    product_q = (product_id or "").strip() or None
+    network_q = (network or "").strip() or None
+    affiliate_q = (affiliate_search or "").strip().lower() or None
+    needs_cards = bool(brand_q or product_q or affiliate_q)
+
+    with get_session() as session:
+        latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        cards_col = (
+            ContentBetaRun.cards.label("cards") if needs_cards
+            else ContentBetaRun.debug.label("debug")
+        )
+        base = (
+            select(
+                ContentPage.url,
+                ContentBetaRun.run_at.label("run_at"),
+                cards_col,
+                (ContentBetaRun.debug.label("debug2") if needs_cards else ContentBetaRun.id.label("debug2_unused")),
+                ContentBetaRun.cards_returned.label("cards_returned"),
+            )
+            .select_from(ContentPage)
+            .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
+            .where(ContentBetaRun.id.isnot(None))
+        )
+        base = _apply_page_scope_filters(
+            base,
+            search=search,
+            verticals=verticals,
+            categories=categories,
+            page_type_exclude=page_type_excl,
+            region=region,
+        )
+        rows = session.execute(base).all()
+
+    def _matches_components(card_types: set[str]) -> bool:
+        if not selected_types:
+            return True
+        return bool(card_types & selected_types)
+
+    matched: list[tuple[str, str, int]] = []
+    for r in rows:
+        if needs_cards:
+            cards = r.cards or []
+            type_counts = _card_type_counts(cards)
+            dbg = r.debug2 if isinstance(r.debug2, dict) else {}
+            networks = _card_networks(cards)
+        else:
+            cards = []
+            dbg = r.debug if isinstance(r.debug, dict) else {}
+            type_counts = dbg.get("card_type_counts") or {}
+            networks = dbg.get("networks") or []
+        card_types = set(type_counts.keys())
+
+        if not _matches_components(card_types):
+            continue
+        if network_q and network_q not in networks:
+            continue
+        scoped = _cards_in_scope(cards, selected_types)
+        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in scoped):
+            continue
+        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
+            continue
+        if affiliate_q and not any(
+            affiliate_q in url.lower()
+            for c in scoped for url in _card_link_urls(c)
+        ):
+            continue
+
+        matched.append((r.url, r.run_at.isoformat() if r.run_at else "", r.cards_returned or 0))
+
+    sort_key = (sort or "recent").strip().lower()
+    if sort_key == "cards_desc":
+        matched.sort(key=lambda t: t[2], reverse=True)
+    elif sort_key == "cards_asc":
+        matched.sort(key=lambda t: t[2])
+    elif sort_key == "url":
+        matched.sort(key=lambda t: (t[0] or "").lower())
+    else:  # recent
+        matched.sort(key=lambda t: (t[1] or ""), reverse=True)
+
+    urls = [t[0] for t in matched]
+    return {"urls": urls, "total": len(urls)}
 
 
 @router.get("/pages/facets")
@@ -3323,7 +3509,7 @@ def export_beta_pages(
     search: Optional[str] = Query(None),
     vertical: Optional[str] = Query(None),
     primary_category: Optional[str] = Query(None),
-    page_type: Optional[str] = Query(None),
+    page_type_exclude: Optional[str] = Query(None),
     region: str = Query("us"),
     component_filters: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
@@ -3333,12 +3519,12 @@ def export_beta_pages(
 ):
     """Export filtered pages + all cards as CSV (one row per card).
 
-    Deterministic-only, matching the consumer /pages list.
+    Deterministic-only, matching the consumer /pages list (same filter model).
     """
-    requested_tokens = (
-        {t.strip().lower() for t in component_filters.split(",") if t.strip()}
-        if component_filters is not None else None
-    )
+    verticals = _split_multi(vertical)
+    categories = _split_multi(primary_category)
+    page_type_excl = _split_multi(page_type_exclude)
+    selected_types = _selected_component_types(component_filters)
 
     with get_session() as session:
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
@@ -3362,17 +3548,14 @@ def export_beta_pages(
             .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
             .where(ContentBetaRun.id.isnot(None))
         )
-        base = _apply_region_filter_pages(base, region)
-        if search:
-            s = (search or "").strip()
-            if s:
-                base = base.where(ContentPage.url.ilike(f"%{s}%"))
-        if vertical:
-            base = base.where(ContentPage.vertical == vertical)
-        if primary_category:
-            base = base.where(ContentPage.primary_category == primary_category)
-        if page_type:
-            base = base.where(ContentPage.page_type == page_type)
+        base = _apply_page_scope_filters(
+            base,
+            search=search,
+            verticals=verticals,
+            categories=categories,
+            page_type_exclude=page_type_excl,
+            region=region,
+        )
 
         rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
 
@@ -3382,12 +3565,9 @@ def export_beta_pages(
     affiliate_q = (affiliate_search or "").strip().lower() or None
 
     def _matches_components(card_types: set[str]) -> bool:
-        if requested_tokens is None:
+        if not selected_types:
             return True
-        for token, ct in _KNOWN_COMPONENTS.items():
-            if token not in requested_tokens and ct in card_types:
-                return False
-        return True
+        return bool(card_types & selected_types)
 
     def _na(v):
         if v is None:
@@ -3464,15 +3644,16 @@ def export_beta_pages(
 
         if not _matches_components(card_types):
             continue
-        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in cards):
+        scoped = _cards_in_scope(cards, selected_types)
+        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in scoped):
             continue
-        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in cards):
+        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
-        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in cards):
+        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
             continue
         if affiliate_q and not any(
             affiliate_q in url.lower()
-            for c in cards for url in _card_link_urls(c)
+            for c in scoped for url in _card_link_urls(c)
         ):
             continue
 

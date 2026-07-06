@@ -31,7 +31,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.models.db import get_session, engine
-from app.models.tables import PageSEMInventory, PageView, PageAIExtract, AdminUser
+from app.models.tables import PageSEMInventory, PageView, PageAIExtract, AdminUser, UserPreference
 from app.models.db import get_session, engine
 from app.models.tables import PageSEMInventory, PageView, PageAIExtract
 from sqlalchemy import select, func
@@ -147,6 +147,63 @@ def crawler_page_freshness(
     }
 
 
+@router.get("/crawler/s3-html")
+async def crawler_s3_html(
+    url: str = Query(..., description="URL to render the archived S3 HTML for"),
+    download: bool = Query(False, description="Return the raw archived bytes as a file download instead of a rendered page"),
+):
+    """Serve the archived S3 HTML for `url` so it can be viewed in the browser.
+
+    Live pull on every request — no DB storage, no on-disk cache. By default
+    injects a `<base href="…">` tag so the archived page's relative asset/link
+    URLs resolve against the original Forbes origin, letting the snapshot render
+    correctly in an iframe or a new tab. With `download=true` the raw archived
+    bytes are returned verbatim as a file attachment (the exact S3 contents, no
+    `<base>` injection). Mirrors the by-run endpoint `/content-api/runs/{id}/s3-html`.
+    """
+    import re  # noqa: PLC0415
+    import asyncio  # noqa: PLC0415
+    from urllib.parse import urlparse  # noqa: PLC0415
+    from fastapi import HTTPException  # noqa: PLC0415
+    from fastapi.responses import Response  # noqa: PLC0415
+    from app.utils.s3_utils import fetch_html_from_s3  # noqa: PLC0415
+
+    html, last_modified = await asyncio.to_thread(fetch_html_from_s3, url)
+    if not html:
+        raise HTTPException(status_code=404, detail=f"No archived HTML in S3 for {url}")
+
+    base_headers = {
+        "Cache-Control": "no-store, must-revalidate",
+        "X-S3-Last-Modified": last_modified.isoformat() if last_modified else "",
+        "X-Source-Url": url,
+    }
+
+    if download:
+        parsed = urlparse(url)
+        slug = (parsed.path or "").strip("/").replace("/", "-") or (parsed.netloc or "page")
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", slug).strip("-") or "page"
+        filename = f"{slug}.html"
+        return Response(
+            content=html,
+            media_type="text/html; charset=utf-8",
+            headers={**base_headers, "Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    base_tag = f'<base href="{url}">'
+    if re.search(r"<head[^>]*>", html, flags=re.IGNORECASE):
+        html_out = re.sub(
+            r"(<head[^>]*>)",
+            lambda m: m.group(1) + base_tag,
+            html,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    else:
+        html_out = base_tag + html
+
+    return Response(content=html_out, media_type="text/html; charset=utf-8", headers=base_headers)
+
+
 @router.get("/crawler/updated-pages")
 def crawler_updated_pages(
     start: Optional[str] = Query(None, description="Start date YYYY-MM-DD (inclusive)"),
@@ -235,6 +292,54 @@ def admin_me(
         "authorized": bool(user_info.get("authorized")),
         "is_admin": bool(user_info.get("is_admin")),
     }
+
+
+class UserPreferencesUpdateRequest(BaseModel):
+    preferences: dict
+
+
+@router.get("/me/preferences")
+def get_my_preferences(
+    user_info: dict = Depends(extract_user_info),
+):
+    """Return the current user's saved UI preferences (email-keyed JSON blob).
+
+    Used by the content catalogue to auto-apply saved default filters. Returns an
+    empty object when the user has nothing saved yet.
+    """
+    email = (user_info.get("email") or "").strip().lower()
+    if not email:
+        return {"email": None, "preferences": {}}
+    with get_session() as session:
+        row = session.execute(
+            select(UserPreference).where(UserPreference.email == email)
+        ).scalars().first()
+        return {"email": email, "preferences": (row.preferences if row and row.preferences else {})}
+
+
+@router.put("/me/preferences")
+def update_my_preferences(
+    body: UserPreferencesUpdateRequest,
+    user_info: dict = Depends(extract_user_info),
+):
+    """Upsert the current user's UI preferences. Merges top-level keys so callers
+    can save one preference (e.g. default_filters) without clobbering others."""
+    email = (user_info.get("email") or "").strip().lower()
+    if not email:
+        return JSONResponse(status_code=401, content={"error": "Not authenticated."})
+    with get_session() as session:
+        row = session.execute(
+            select(UserPreference).where(UserPreference.email == email)
+        ).scalars().first()
+        if row is None:
+            row = UserPreference(email=email, preferences=dict(body.preferences))
+            session.add(row)
+        else:
+            merged = dict(row.preferences or {})
+            merged.update(body.preferences)
+            row.preferences = merged
+        session.commit()
+        return {"email": email, "preferences": row.preferences}
 
 
 @router.get("/admin/users")

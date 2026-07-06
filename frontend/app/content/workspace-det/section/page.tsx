@@ -133,6 +133,10 @@ function SectionViewInner() {
   const vertical = sp.get("v") || "";
   const pageType = sp.get("pt") || "";
   const region = sp.get("region") || "us";
+  // The dashboard's filter state, forwarded so the "← All sections" link can
+  // restore exactly what the user had filtered before drilling in.
+  const returnQs = sp.get("return") || "";
+  const allSectionsHref = returnQs ? `/content/workspace-det?${returnQs}` : "/content/workspace-det";
 
   const [detail, setDetail] = React.useState<Detail | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -330,9 +334,7 @@ function SectionViewInner() {
           ) : (
             <span style={{ color: "#1e293b", fontSize: 13 }}>{urlLabel(url)}</span>
           )}
-          <Tooltip title="Open live page">
-            <a href={url} target="_blank" rel="noreferrer" style={{ color: "#cbd5e1" }}><ExportOutlined /></a>
-          </Tooltip>
+          <a href={url} target="_blank" rel="noreferrer" style={{ color: "#cbd5e1" }}><ExportOutlined /></a>
         </Space>
       ),
     },
@@ -345,14 +347,12 @@ function SectionViewInner() {
     {
       title: "", key: "open", width: 110, align: "right",
       render: (_: unknown, r: PageRow) => r.run_id ? (
-        <Tooltip title="Open full report (middle-click for new tab)">
-          <Link
-            href={runPath(r.run_id)}
-            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 500, color: "#7c3aed" }}
-          >
-            <AppstoreOutlined /> Open
-          </Link>
-        </Tooltip>
+        <Link
+          href={runPath(r.run_id)}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 500, color: "#7c3aed" }}
+        >
+          <AppstoreOutlined /> Open
+        </Link>
       ) : null,
     },
   ];
@@ -367,7 +367,7 @@ function SectionViewInner() {
 
   return (
     <div>
-      <Link href={`/content/workspace-det`} style={{ fontSize: 12, color: "#7c3aed", textDecoration: "none" }}>
+      <Link href={allSectionsHref} style={{ fontSize: 12, color: "#7c3aed", textDecoration: "none" }}>
         ← All sections
       </Link>
 

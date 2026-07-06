@@ -16,7 +16,7 @@ import { useSearchParams } from "next/navigation";
 import {
   Card, Typography, Tag, Space, Spin, Button, ConfigProvider, Empty, Result,
 } from "antd";
-import { ArrowLeftOutlined, ExportOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ExportOutlined, DownloadOutlined } from "@ant-design/icons";
 import axios from "axios";
 import { GroupedCards, type Card_ } from "../../cardsTable";
 
@@ -85,6 +85,10 @@ function ContentPageReportInner({
   // passes the exact URL so the backend can resolve the right content_pages row.
   const searchParams = useSearchParams();
   const urlParam = searchParams.get("url");
+  // Filters the user had applied on /content, round-tripped so the back-link
+  // restores them instead of dumping the user on an unfiltered list.
+  const returnParam = searchParams.get("return");
+  const backHref = returnParam ? `/content?${returnParam}` : "/content";
   const [data, setData] = React.useState<PageReport | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [notFound, setNotFound] = React.useState(false);
@@ -121,11 +125,66 @@ function ContentPageReportInner({
 
   const cards = data?.run?.cards || [];
 
+  // Client-side CSV of this page's catalogued components (one row per card).
+  // Mirrors the columns of the list-level /pages/export.csv so a single-page
+  // export slots into the same spreadsheet workflow.
+  const downloadCsv = React.useCallback(() => {
+    if (!data) return;
+    const rows = data.run?.cards || [];
+    const link = (o: unknown) => ((o || {}) as { url?: string }).url || "";
+    const linkType = (o: unknown) => ((o || {}) as { link_type?: string }).link_type || "";
+    const header = [
+      "Page URL", "Vertical", "Primary Category", "Page Type", "Team", "Channel", "Run Date",
+      "Card Type", "Position", "Listing Section", "Carousel Rail", "Brand Name", "Product Name",
+      "Product ID", "Star Rating", "Superlative", "Is Monetised", "Network", "Has CTA", "CTA Text",
+      "Image Link URL", "Image Link Type", "Name Link URL", "Name Link Type",
+      "Primary Button URL", "Primary Button Type", "All Button URLs",
+      "Has Promotion", "Promotion Text",
+    ];
+    const pagePrefix = [
+      data.url, data.vertical || "", data.primary_category || "", "", data.team || "", data.channel || "",
+      data.run?.run_at || "",
+    ];
+    const cell = (v: unknown): string => {
+      if (v === null || v === undefined) return "";
+      const s = typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [header.map(cell).join(",")];
+    if (rows.length === 0) {
+      lines.push(pagePrefix.map(cell).join(",") + ",".repeat(header.length - pagePrefix.length));
+    }
+    for (const c of rows as unknown as Record<string, unknown>[]) {
+      const buttons = (c.button_links as unknown[]) || [];
+      const primaryBtn = buttons[0];
+      const allBtnUrls = buttons.map((b) => link(b)).filter(Boolean).join(" | ");
+      lines.push([
+        ...pagePrefix,
+        c.card_type, c.position, c.listing_section, c.carousel_rail_index, c.brand_name, c.product_name,
+        c.item_id, c.star_rating, c.superlative, c.is_monetised, c.network, c.has_cta, c.cta_text,
+        link(c.image_link), linkType(c.image_link), link(c.name_link), linkType(c.name_link),
+        link(primaryBtn), linkType(primaryBtn), allBtnUrls,
+        c.has_promotion, c.promotion_text,
+      ].map(cell).join(","));
+    }
+    const csv = "﻿" + lines.join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = href;
+    const slug = urlLabel(data.url).replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "page";
+    a.download = `content_report_${slug}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(href);
+  }, [data]);
+
   return (
     <ConfigProvider theme={{ token: { colorPrimary: "#1d4ed8", borderRadius: 10 } }}>
       <div className="cx-scope cx-row-zebra" style={{ maxWidth: 1400, margin: "0 auto", padding: "28px 24px 48px" }}>
         <div style={{ marginBottom: 16 }}>
-          <Link href="/content" style={{ fontSize: 13, color: "#64748b" }}>
+          <Link href={backHref} style={{ fontSize: 13, color: "#64748b" }}>
             <ArrowLeftOutlined /> Back to catalogued content
           </Link>
         </div>
@@ -151,9 +210,12 @@ function ContentPageReportInner({
                 <Title level={3} style={{ margin: 0, fontWeight: 800, letterSpacing: "-0.01em", wordBreak: "break-word" }}>
                   {urlLabel(data.url)}
                 </Title>
-                <a href={data.url} target="_blank" rel="noreferrer">
-                  <Button className="cx-btn-gradient" size="small" icon={<ExportOutlined />}>Open page</Button>
-                </a>
+                <Space size={8}>
+                  <Button size="small" icon={<DownloadOutlined />} onClick={downloadCsv} disabled={!data.run}>Export CSV</Button>
+                  <a href={data.url} target="_blank" rel="noreferrer">
+                    <Button className="cx-btn-gradient" size="small" icon={<ExportOutlined />}>Open page</Button>
+                  </a>
+                </Space>
               </div>
               <div style={{ marginTop: 10 }}>
                 <Space size={6} wrap>
