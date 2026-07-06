@@ -235,6 +235,8 @@ class ContentListing(Base):
     promotion_text = Column(Text, nullable=True)
 
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # Vision-validation score when populated by the content lab pipeline.
+    accuracy_score = Column(Integer, nullable=True)
 
 
 class ContentBetaRun(Base):

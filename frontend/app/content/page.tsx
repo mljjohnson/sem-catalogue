@@ -820,13 +820,16 @@ function ContentBetaPagesInner() {
   // no vertical selected we fall back to the full category list.
   const categoryOptions = React.useMemo(() => {
     const vc = facets.vertical_categories;
+    // Guard with `?? []`: a stale localStorage facets cache from a previous
+    // deploy can lack `primary_categories`, and `undefined.map` would crash the
+    // whole page on load (client-side exception).
     let list: string[];
     if (filters.vertical.length && vc) {
       const s = new Set<string>();
       filters.vertical.forEach((v) => (vc[v] || []).forEach((c) => s.add(c)));
       list = Array.from(s).sort((a, b) => a.localeCompare(b));
     } else {
-      list = facets.primary_categories;
+      list = facets.primary_categories ?? [];
     }
     return list.map((c) => ({ label: c, value: c }));
   }, [facets, filters.vertical]);
@@ -1072,7 +1075,7 @@ function ContentBetaPagesInner() {
                   }
                   setFilter(patch);
                 }}
-                options={facets.verticals.map((v) => ({ label: v, value: v }))}
+                options={(facets.verticals || []).map((v) => ({ label: v, value: v }))}
               />
             </div>
             <div style={{ gridColumn: "span 3" }}>
