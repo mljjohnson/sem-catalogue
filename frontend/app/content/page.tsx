@@ -4,16 +4,19 @@ import "@ant-design/v5-patch-for-react-19";
 import React from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Card, Typography, Input, Select, Button, Space, Tag, Tooltip, Table,
   Pagination, ConfigProvider, Popover, Divider, Checkbox, Modal, Spin, Empty,
+  message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
 import {
   SearchOutlined, DownloadOutlined, IdcardOutlined, TableOutlined,
   SwapOutlined, StarOutlined, BuildOutlined, VerticalAlignTopOutlined,
-  CreditCardOutlined, ClearOutlined, EyeOutlined, LinkOutlined, GlobalOutlined,
+  CreditCardOutlined, ClearOutlined, EyeOutlined, LinkOutlined,
+  ExportOutlined, CopyOutlined,
 } from "@ant-design/icons";
 
 const { Text } = Typography;
@@ -53,11 +56,11 @@ type Region = "us" | "uk" | "ca" | "au" | "all";
 
 type Filters = {
   search?: string;
-  vertical?: string;
-  primary_category?: string;
-  page_type?: string;
+  vertical: string[];
+  primary_category: string[];
+  page_type_exclude: string[];
   region: Region;
-  component_filters?: string[];
+  component_filters: string[];
   brand_name?: string;
   product_id?: string;
   network?: string;
@@ -67,6 +70,19 @@ type Filters = {
   offset: number;
 };
 
+const REGIONS: Region[] = ["us", "uk", "ca", "au", "all"];
+
+const DEFAULT_FILTERS: Filters = {
+  vertical: [],
+  primary_category: [],
+  page_type_exclude: [],
+  region: "all",
+  component_filters: [],
+  sort: "recent",
+  limit: 50,
+  offset: 0,
+};
+
 const SORT_OPTIONS = [
   { label: "Recently catalogued", value: "recent" },
   { label: "Most cards", value: "cards_desc" },
@@ -74,14 +90,15 @@ const SORT_OPTIONS = [
   { label: "URL (A–Z)", value: "url" },
 ];
 
-// Country selector: flag buttons + a globe for worldwide (the default). Order
-// puts Worldwide first so the default sits at the head of the group.
-const REGION_BUTTONS: { value: Region; flag: string; title: string }[] = [
-  { value: "all", flag: "", title: "Worldwide" },
-  { value: "us", flag: "\u{1F1FA}\u{1F1F8}", title: "US" },
-  { value: "uk", flag: "\u{1F1EC}\u{1F1E7}", title: "UK" },
-  { value: "ca", flag: "\u{1F1E8}\u{1F1E6}", title: "Canada" },
-  { value: "au", flag: "\u{1F1E6}\u{1F1FA}", title: "Australia" },
+// Country selector: flag PNGs (from flagcdn) + a globe for worldwide (default).
+// Emoji regional-indicator flags don't render on Windows, so we use small PNGs
+// served over HTTPS instead. `code` is the ISO country for flagcdn (UK → gb).
+const REGION_BUTTONS: { value: Region; code: string; title: string }[] = [
+  { value: "all", code: "", title: "Worldwide" },
+  { value: "us", code: "us", title: "US" },
+  { value: "uk", code: "gb", title: "UK" },
+  { value: "ca", code: "ca", title: "Canada" },
+  { value: "au", code: "au", title: "Australia" },
 ];
 
 // ─── widget colour palette (kept in sync with /content/runs) ────────────
@@ -98,28 +115,38 @@ const WIDGET_LABELS: Record<string, { label: string; color: string; bg: string; 
 
 const WIDGET_ORDER = ["product_card", "table_widget", "carousel_card", "fpo", "credit_card_fpo", "cta_builder", "sticky_header"];
 
-// ─── component filter dropdown (mirrors /content) ────────────────────────────
+// ─── component filter (positive multi-select) ────────────────────────────────
+//
+// Tokens mirror the backend _KNOWN_COMPONENTS map. This is a POSITIVE filter:
+// tick a component to show only pages that contain it; brand/product/affiliate
+// searches then scope to cards of the ticked component type(s).
 
 const COMPONENT_OPTIONS = [
+  { value: "has_product_card", label: "Product Card" },
+  { value: "has_table_widget", label: "Tables" },
+  { value: "has_carousel", label: "Carousel" },
   { value: "has_fpo", label: "FPO" },
   { value: "has_credit_card_fpo", label: "Credit Card FPO" },
-  { value: "has_product_card", label: "Product Card" },
   { value: "has_cta_builder", label: "CTA Builder" },
+  { value: "has_sticky_header", label: "Sticky Header" },
 ];
+
+const COMPONENT_LABELS: Record<string, string> = Object.fromEntries(
+  COMPONENT_OPTIONS.map((o) => [o.value, o.label]),
+);
 
 function ComponentFilter({
   value, onChange,
 }: { value: string[]; onChange: (v: string[]) => void }) {
   const [open, setOpen] = React.useState(false);
-  const total = COMPONENT_OPTIONS.length;
-  const excluded = total - value.length;
-  const isActive = excluded > 0;
-  const triggerLabel = excluded === 0 ? "Components: all" : `Components: excluding ${excluded}`;
+  const isActive = value.length > 0;
+  const triggerLabel = value.length === 0 ? "Components: any" : `Components: ${value.length} selected`;
 
   const content = (
-    <div style={{ minWidth: 200 }}>
+    <div style={{ minWidth: 210 }}>
       <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8 }}>
-        Untick a component to hide pages that contain it.
+        Tick a component to show only pages that contain it. Brand / product / affiliate
+        searches then match only within the ticked components.
       </div>
       <Checkbox.Group
         value={value}
@@ -132,8 +159,62 @@ function ComponentFilter({
       </Checkbox.Group>
       <Divider style={{ margin: "10px 0" }} />
       <Space size={6} style={{ width: "100%", justifyContent: "space-between" }}>
-        <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onChange(COMPONENT_OPTIONS.map((o) => o.value))}>Tick all</Button>
-        <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onChange([])}>Untick all</Button>
+        <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onChange(COMPONENT_OPTIONS.map((o) => o.value))}>Select all</Button>
+        <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onChange([])}>Clear</Button>
+      </Space>
+    </div>
+  );
+
+  return (
+    <Popover content={content} trigger="click" open={open} onOpenChange={setOpen} placement="bottomLeft">
+      <Button
+        style={{
+          width: "100%", textAlign: "left",
+          borderColor: isActive ? "#6366f1" : undefined,
+          color: isActive ? "#4338ca" : undefined,
+        }}
+      >
+        {triggerLabel}
+      </Button>
+    </Popover>
+  );
+}
+
+// ─── page type filter (negative / de-select via checkboxes) ──────────────────
+//
+// All page types start ticked; un-ticking a type HIDES pages of that type. The
+// filter value carried around is the list of EXCLUDED types (page_type_exclude).
+
+function PageTypeFilter({
+  options, excluded, onChange,
+}: { options: string[]; excluded: string[]; onChange: (excluded: string[]) => void }) {
+  const [open, setOpen] = React.useState(false);
+  const excludedSet = new Set(excluded);
+  const checked = options.filter((o) => !excludedSet.has(o));
+  const isActive = excluded.length > 0;
+  const triggerLabel = excluded.length === 0 ? "Page type: all" : `Page type: −${excluded.length}`;
+
+  const content = (
+    <div style={{ minWidth: 200, maxHeight: 320, overflowY: "auto" }}>
+      <div style={{ fontSize: 11, color: "#64748b", marginBottom: 8 }}>
+        Un-tick a page type to hide it from the results.
+      </div>
+      <Checkbox.Group
+        value={checked}
+        onChange={(v) => {
+          const keep = new Set(v as string[]);
+          onChange(options.filter((o) => !keep.has(o)));
+        }}
+        style={{ display: "flex", flexDirection: "column", gap: 6 }}
+      >
+        {options.map((opt) => (
+          <Checkbox key={opt} value={opt}>{opt}</Checkbox>
+        ))}
+      </Checkbox.Group>
+      <Divider style={{ margin: "10px 0" }} />
+      <Space size={6} style={{ width: "100%", justifyContent: "space-between" }}>
+        <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onChange([])}>Select all</Button>
+        <Button size="small" type="link" style={{ padding: 0 }} onClick={() => onChange([...options])}>Clear</Button>
       </Space>
     </div>
   );
@@ -188,8 +269,8 @@ function uniqNonEmpty(values: (string | null | undefined)[]): string[] {
 type ProductRow = DetailCard & { _type: string; _key: string };
 
 function PreviewModal({
-  pageId, url, open, onClose,
-}: { pageId: string | null; url: string | null; open: boolean; onClose: () => void }) {
+  pageId, url, open, onClose, returnQs,
+}: { pageId: string | null; url: string | null; open: boolean; onClose: () => void; returnQs?: string }) {
   const [loading, setLoading] = React.useState(false);
   const [detail, setDetail] = React.useState<PageDetail | null>(null);
 
@@ -345,7 +426,7 @@ function PreviewModal({
                   Catalogued {new Date(detail.run.run_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}
                 </div>
               )}
-              <Link href={`/content/pages/${detail.page_id}?url=${encodeURIComponent(detail.url)}`} style={{ fontSize: 12, color: "#1d4ed8", fontWeight: 600 }}>
+              <Link href={`/content/pages/${detail.page_id}?url=${encodeURIComponent(detail.url)}${returnQs ? `&return=${encodeURIComponent(returnQs)}` : ""}`} style={{ fontSize: 12, color: "#1d4ed8", fontWeight: 600 }}>
                 Open full report →
               </Link>
             </div>
@@ -435,20 +516,24 @@ function getLogoForUrl(url: string): string | null {
   }
 }
 
-function buildQS(filters: Filters): string {
+// Shared serialisation of the card/page filters (everything except paging/sort).
+function filterParams(filters: Filters): URLSearchParams {
   const usp = new URLSearchParams();
   if (filters.search) usp.set("search", filters.search);
-  if (filters.vertical) usp.set("vertical", filters.vertical);
-  if (filters.primary_category) usp.set("primary_category", filters.primary_category);
-  if (filters.page_type) usp.set("page_type", filters.page_type);
+  if (filters.vertical.length) usp.set("vertical", filters.vertical.join(","));
+  if (filters.primary_category.length) usp.set("primary_category", filters.primary_category.join(","));
+  if (filters.page_type_exclude.length) usp.set("page_type_exclude", filters.page_type_exclude.join(","));
   if (filters.region) usp.set("region", filters.region);
   if (filters.brand_name) usp.set("brand_name", filters.brand_name);
   if (filters.product_id) usp.set("product_id", filters.product_id);
   if (filters.network) usp.set("network", filters.network);
   if (filters.affiliate_search) usp.set("affiliate_search", filters.affiliate_search);
-  if (filters.component_filters && filters.component_filters.length) {
-    usp.set("component_filters", filters.component_filters.join(","));
-  }
+  if (filters.component_filters.length) usp.set("component_filters", filters.component_filters.join(","));
+  return usp;
+}
+
+function buildQS(filters: Filters): string {
+  const usp = filterParams(filters);
   if (filters.sort) usp.set("sort", filters.sort);
   usp.set("limit", String(filters.limit));
   usp.set("offset", String(filters.offset));
@@ -456,37 +541,129 @@ function buildQS(filters: Filters): string {
 }
 
 function buildExportUrl(filters: Filters): string {
-  const usp = new URLSearchParams();
-  if (filters.search) usp.set("search", filters.search);
-  if (filters.vertical) usp.set("vertical", filters.vertical);
-  if (filters.primary_category) usp.set("primary_category", filters.primary_category);
-  if (filters.page_type) usp.set("page_type", filters.page_type);
-  if (filters.region) usp.set("region", filters.region);
-  if (filters.brand_name) usp.set("brand_name", filters.brand_name);
-  if (filters.product_id) usp.set("product_id", filters.product_id);
-  if (filters.network) usp.set("network", filters.network);
-  if (filters.affiliate_search) usp.set("affiliate_search", filters.affiliate_search);
-  if (filters.component_filters && filters.component_filters.length) {
-    usp.set("component_filters", filters.component_filters.join(","));
-  }
-  return `${API_BASE}/content-api/pages/export.csv?${usp.toString()}`;
+  return `${API_BASE}/content-api/pages/export.csv?${filterParams(filters).toString()}`;
 }
+
+function buildUrlsUrl(filters: Filters): string {
+  const usp = filterParams(filters);
+  if (filters.sort) usp.set("sort", filters.sort);
+  return `${API_BASE}/content-api/pages/urls?${usp.toString()}`;
+}
+
+// Browser-URL serialisation: same param names as the API, but defaults are
+// omitted so the address bar stays clean. Round-trips through parseFilters so a
+// back-navigation restores exactly what the user had selected.
+const FILTER_URL_KEYS = [
+  "search", "vertical", "primary_category", "page_type_exclude", "region",
+  "brand_name", "product_id", "network", "affiliate_search", "component_filters",
+  "sort", "limit", "offset",
+];
+
+function buildBrowserQS(filters: Filters): string {
+  const usp = filterParams(filters);
+  // filterParams always sets region; drop it when it's the default.
+  if (filters.region === "all") usp.delete("region");
+  if (filters.sort && filters.sort !== "recent") usp.set("sort", filters.sort);
+  if (filters.limit !== 50) usp.set("limit", String(filters.limit));
+  if (filters.offset) usp.set("offset", String(filters.offset));
+  return usp.toString();
+}
+
+function csvParam(sp: URLSearchParams, key: string): string[] {
+  const v = sp.get(key);
+  return v ? v.split(",").map((s) => s.trim()).filter(Boolean) : [];
+}
+
+function parseFilters(sp: URLSearchParams): Filters {
+  const region = (sp.get("region") || "all") as Region;
+  const limit = parseInt(sp.get("limit") || "", 10);
+  const offset = parseInt(sp.get("offset") || "", 10);
+  return {
+    search: sp.get("search") || undefined,
+    vertical: csvParam(sp, "vertical"),
+    primary_category: csvParam(sp, "primary_category"),
+    page_type_exclude: csvParam(sp, "page_type_exclude"),
+    region: REGIONS.includes(region) ? region : "all",
+    component_filters: csvParam(sp, "component_filters"),
+    brand_name: sp.get("brand_name") || undefined,
+    product_id: sp.get("product_id") || undefined,
+    network: sp.get("network") || undefined,
+    affiliate_search: sp.get("affiliate_search") || undefined,
+    sort: sp.get("sort") || "recent",
+    limit: Number.isFinite(limit) && limit > 0 ? limit : 50,
+    offset: Number.isFinite(offset) && offset >= 0 ? offset : 0,
+  };
+}
+
+// Coerce a saved-preferences blob (arbitrary JSON) back into a valid Filters.
+function normalizeSavedFilters(raw: unknown): Filters {
+  const r = (raw || {}) as Record<string, unknown>;
+  const arr = (v: unknown): string[] => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+  const region = r.region as Region;
+  return {
+    search: str(r.search),
+    vertical: arr(r.vertical),
+    primary_category: arr(r.primary_category),
+    page_type_exclude: arr(r.page_type_exclude),
+    region: REGIONS.includes(region) ? region : "all",
+    component_filters: arr(r.component_filters),
+    brand_name: str(r.brand_name),
+    product_id: str(r.product_id),
+    network: str(r.network),
+    affiliate_search: str(r.affiliate_search),
+    sort: str(r.sort) || "recent",
+    limit: typeof r.limit === "number" && r.limit > 0 ? r.limit : 50,
+    offset: 0,
+  };
+}
+
+function authConfig() {
+  const token = typeof window !== "undefined" ? window.localStorage.getItem("auth_token") : null;
+  return {
+    withCredentials: true,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  } as const;
+}
+
+type Me = { email: string | null; name: string | null; authorized: boolean; is_admin: boolean };
 
 // ─── main page ───────────────────────────────────────────────────────────────
 
-const DEFAULT_COMPONENTS = COMPONENT_OPTIONS.map((o) => o.value);
-
 export default function ContentBetaPagesPage() {
-  const [filters, setFilters] = React.useState<Filters>({
-    region: "all",
-    limit: 50,
-    offset: 0,
-    sort: "recent",
-    component_filters: DEFAULT_COMPONENTS,
-  });
+  // useSearchParams requires a Suspense boundary or the production build de-opts
+  // to client-side rendering / errors out.
+  return (
+    <React.Suspense fallback={null}>
+      <ContentBetaPagesInner />
+    </React.Suspense>
+  );
+}
+
+function ContentBetaPagesInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  // Hook-based message API: the static `message.*` can't read theme/context and
+  // logs a warning under React 19 + AntD v5. contextHolder is rendered below.
+  const [messageApi, contextHolder] = message.useMessage();
+
+  // Seed filter state from the URL once, so a back-navigation from a page report
+  // restores every selected filter (persistence). useState initializer runs once.
+  const [filters, setFilters] = React.useState<Filters>(() => parseFilters(searchParams));
+  // Whether the initial load carried any filters in the URL — decides whether we
+  // may auto-apply the user's saved default filters (we don't override a shared
+  // link that already encodes filters).
+  const hadUrlFiltersRef = React.useRef<boolean>(
+    FILTER_URL_KEYS.some((k) => searchParams.has(k)),
+  );
+
   const [pages, setPages] = React.useState<Page[]>([]);
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
+  const [me, setMe] = React.useState<Me | null>(null);
+  const [savedDefault, setSavedDefault] = React.useState<Filters | null>(null);
+  const [savingDefault, setSavingDefault] = React.useState(false);
+  const [copying, setCopying] = React.useState(false);
   // Filter facets (verticals / categories / page types / networks) come from
   // /pages/facets. They barely change, so seed the dropdowns instantly from the
   // last-cached copy (localStorage) to avoid the empty-flash on every load, then
@@ -511,47 +688,106 @@ export default function ContentBetaPagesPage() {
   }, []);
 
   const clearFilters = React.useCallback(() => {
-    setFilters((f) => ({
-      region: "all",
-      limit: f.limit,
-      offset: 0,
-      sort: "recent",
-      component_filters: DEFAULT_COMPONENTS,
-    }));
+    setFilters((f) => ({ ...DEFAULT_FILTERS, limit: f.limit }));
     setResetKey((k) => k + 1);
   }, []);
 
+  // Keep the browser URL in sync with the filters so back/forward + refresh
+  // preserve them, and page-report deep links round-trip.
+  React.useEffect(() => {
+    const qs = buildBrowserQS(filters);
+    const current = window.location.search.replace(/^\?/, "");
+    if (current !== qs) {
+      router.replace(qs ? `/content?${qs}` : "/content", { scroll: false });
+    }
+  }, [filters, router]);
+
+  // Identify the current user (so we know who's using the tool) and load their
+  // saved default filters. Auto-apply the defaults only on a cold load (no URL
+  // filters), and only once.
+  const prefsAppliedRef = React.useRef(false);
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [meRes, prefRes] = await Promise.all([
+          axios.get(`${API_BASE}/admin/me`, authConfig()).catch(() => null),
+          axios.get(`${API_BASE}/me/preferences`, authConfig()).catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (meRes) setMe(meRes.data as Me);
+        const df = prefRes?.data?.preferences?.default_filters;
+        if (df) {
+          const norm = normalizeSavedFilters(df);
+          setSavedDefault(norm);
+          if (!hadUrlFiltersRef.current && !prefsAppliedRef.current) {
+            prefsAppliedRef.current = true;
+            setFilters((f) => ({ ...norm, limit: f.limit }));
+            setResetKey((k) => k + 1);
+          }
+        }
+      } catch { /* non-fatal: tool still works without prefs */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const saveDefaults = React.useCallback(async () => {
+    setSavingDefault(true);
+    try {
+      const df: Filters = { ...filters, offset: 0 };
+      await axios.put(`${API_BASE}/me/preferences`, { preferences: { default_filters: df } }, authConfig());
+      setSavedDefault(df);
+      messageApi.success("Saved as your default filters");
+    } catch {
+      messageApi.error("Couldn't save default filters");
+    } finally {
+      setSavingDefault(false);
+    }
+  }, [filters]);
+
+  const copyUrls = React.useCallback(async () => {
+    setCopying(true);
+    try {
+      const res = await axios.get(buildUrlsUrl(filters));
+      const urls: string[] = res.data?.urls || [];
+      await navigator.clipboard.writeText(urls.join("\n"));
+      messageApi.success(`Copied ${urls.length} URL${urls.length === 1 ? "" : "s"} to clipboard`);
+    } catch {
+      messageApi.error("Couldn't copy URLs");
+    } finally {
+      setCopying(false);
+    }
+  }, [filters]);
+
   const activeFilterCount =
     (filters.search ? 1 : 0) +
-    (filters.vertical ? 1 : 0) +
-    (filters.primary_category ? 1 : 0) +
-    (filters.page_type ? 1 : 0) +
-    (filters.region && filters.region !== "all" ? 1 : 0) +
+    (filters.vertical.length ? 1 : 0) +
+    (filters.primary_category.length ? 1 : 0) +
+    (filters.page_type_exclude.length ? 1 : 0) +
+    (filters.region !== "all" ? 1 : 0) +
     (filters.brand_name ? 1 : 0) +
     (filters.product_id ? 1 : 0) +
     (filters.network ? 1 : 0) +
     (filters.affiliate_search ? 1 : 0) +
-    ((filters.component_filters || []).length !== DEFAULT_COMPONENTS.length ? 1 : 0);
+    (filters.component_filters.length ? 1 : 0);
 
-  // Removable chips summarising what's currently filtered. Removing a chip clears
-  // that one filter (and bumps resetKey so the matching uncontrolled input clears
-  // its text). Mirrors the at-a-glance filter summary on /sem.
+  // Removable chips summarising what's currently filtered.
   const REGION_LABELS: Record<Region, string> = {
     us: "US", uk: "UK", ca: "Canada", au: "Australia", all: "Worldwide",
   };
   const activeChips: { key: string; label: string; onClose: () => void }[] = [];
   if (filters.search) activeChips.push({ key: "search", label: `URL: ${filters.search}`, onClose: () => { setFilter({ search: undefined }); setResetKey((k) => k + 1); } });
-  if (filters.vertical) activeChips.push({ key: "vertical", label: `Vertical: ${filters.vertical}`, onClose: () => setFilter({ vertical: undefined }) });
-  if (filters.primary_category) activeChips.push({ key: "primary_category", label: `Category: ${filters.primary_category}`, onClose: () => setFilter({ primary_category: undefined }) });
-  if (filters.page_type) activeChips.push({ key: "page_type", label: `Page type: ${filters.page_type}`, onClose: () => setFilter({ page_type: undefined }) });
-  if (filters.region && filters.region !== "all") activeChips.push({ key: "region", label: `Region: ${REGION_LABELS[filters.region]}`, onClose: () => setFilter({ region: "all" }) });
+  if (filters.vertical.length) activeChips.push({ key: "vertical", label: `Vertical: ${filters.vertical.join(", ")}`, onClose: () => setFilter({ vertical: [] }) });
+  if (filters.primary_category.length) activeChips.push({ key: "primary_category", label: `Category: ${filters.primary_category.join(", ")}`, onClose: () => setFilter({ primary_category: [] }) });
+  if (filters.page_type_exclude.length) activeChips.push({ key: "page_type_exclude", label: `Page type ≠ ${filters.page_type_exclude.join(", ")}`, onClose: () => setFilter({ page_type_exclude: [] }) });
+  if (filters.region !== "all") activeChips.push({ key: "region", label: `Region: ${REGION_LABELS[filters.region]}`, onClose: () => setFilter({ region: "all" }) });
   if (filters.brand_name) activeChips.push({ key: "brand_name", label: `Brand: ${filters.brand_name}`, onClose: () => { setFilter({ brand_name: undefined }); setResetKey((k) => k + 1); } });
   if (filters.product_id) activeChips.push({ key: "product_id", label: `Product ID: ${filters.product_id}`, onClose: () => { setFilter({ product_id: undefined }); setResetKey((k) => k + 1); } });
   if (filters.network) activeChips.push({ key: "network", label: `Network: ${filters.network}`, onClose: () => setFilter({ network: undefined }) });
   if (filters.affiliate_search) activeChips.push({ key: "affiliate_search", label: `Affiliate link: ${filters.affiliate_search}`, onClose: () => { setFilter({ affiliate_search: undefined }); setResetKey((k) => k + 1); } });
-  if ((filters.component_filters || []).length !== DEFAULT_COMPONENTS.length) {
-    const excluded = DEFAULT_COMPONENTS.length - (filters.component_filters || []).length;
-    activeChips.push({ key: "component_filters", label: `Components: excluding ${excluded}`, onClose: () => setFilter({ component_filters: DEFAULT_COMPONENTS }) });
+  if (filters.component_filters.length) {
+    const names = filters.component_filters.map((t) => COMPONENT_LABELS[t] || t).join(", ");
+    activeChips.push({ key: "component_filters", label: `Components: ${names}`, onClose: () => setFilter({ component_filters: [] }) });
   }
 
   React.useEffect(() => {
@@ -579,16 +815,25 @@ export default function ContentBetaPagesPage() {
     }).catch(() => {});
   }, []);
 
-  // Category dropdown cascades off the selected Vertical: when a vertical is
-  // chosen, only the categories that appear within it are offered. With no
-  // vertical selected we fall back to the full category list.
+  // Category dropdown cascades off the selected Vertical(s): when verticals are
+  // chosen, only the categories that appear within them are offered (union). With
+  // no vertical selected we fall back to the full category list.
   const categoryOptions = React.useMemo(() => {
     const vc = facets.vertical_categories;
-    const list = filters.vertical && vc && vc[filters.vertical]
-      ? vc[filters.vertical]
-      : facets.primary_categories;
+    let list: string[];
+    if (filters.vertical.length && vc) {
+      const s = new Set<string>();
+      filters.vertical.forEach((v) => (vc[v] || []).forEach((c) => s.add(c)));
+      list = Array.from(s).sort((a, b) => a.localeCompare(b));
+    } else {
+      list = facets.primary_categories;
+    }
     return list.map((c) => ({ label: c, value: c }));
   }, [facets, filters.vertical]);
+
+  // Filters serialized for round-trip: passed as a `return` param on report
+  // links so the report page's back-link restores the exact filter state.
+  const returnQs = buildBrowserQS(filters);
 
   const columns: ColumnsType<Page> = [
     {
@@ -604,7 +849,7 @@ export default function ContentBetaPagesPage() {
                 <Image src={logoSrc} alt="" width={18} height={18} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
               </span>
             )}
-            <Link href={`/content/pages/${r.page_id}?url=${encodeURIComponent(r.url)}`} style={{ fontSize: 13, color: "#1d4ed8", fontWeight: 500 }}>
+            <Link href={`/content/pages/${r.page_id}?url=${encodeURIComponent(r.url)}${returnQs ? `&return=${encodeURIComponent(returnQs)}` : ""}`} style={{ fontSize: 13, color: "#1d4ed8", fontWeight: 500 }}>
               {urlLabel(u)}
             </Link>
           </Space>
@@ -722,6 +967,18 @@ export default function ContentBetaPagesPage() {
     },
     {
       title: "",
+      key: "open",
+      width: 44,
+      render: (_: unknown, r: Page) => (
+        <Tooltip title="Open live page in new tab">
+          <a href={r.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+            <Button size="small" type="text" icon={<ExportOutlined />} />
+          </a>
+        </Tooltip>
+      ),
+    },
+    {
+      title: "",
       key: "preview",
       width: 48,
       render: (_: any, r) => (
@@ -740,6 +997,7 @@ export default function ContentBetaPagesPage() {
   return (
     <ConfigProvider theme={{ token: { colorPrimary: "#1d4ed8", borderRadius: 10 } }}>
       <div className="cx-scope" style={{ maxWidth: 1400, margin: "0 auto", padding: "28px 24px 48px" }}>
+        {contextHolder}
         {/* Title + filters, merged into one header card */}
         <Card size="small" className="cx-card" style={{ marginBottom: 12 }} styles={{ body: { padding: "24px 20px" } }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap" }}>
@@ -750,6 +1008,13 @@ export default function ContentBetaPagesPage() {
               <Text style={{ color: "#64748b", fontSize: 13 }}>
                 Browse, filter and export every catalogued component across all pages.
               </Text>
+              {me?.email && (
+                <div style={{ marginTop: 4 }}>
+                  <Text style={{ color: "#94a3b8", fontSize: 12 }}>
+                    Signed in as {me.name ? `${me.name} · ` : ""}{me.email}
+                  </Text>
+                </div>
+              )}
             </div>
             <Space size={8} wrap>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -758,6 +1023,16 @@ export default function ContentBetaPagesPage() {
               <Button icon={<ClearOutlined />} size="small" disabled={activeFilterCount === 0} onClick={clearFilters}>
                 Clear{activeFilterCount ? ` (${activeFilterCount})` : ""}
               </Button>
+              <Tooltip title="Save your current filters as your personal default">
+                <Button icon={<StarOutlined />} size="small" loading={savingDefault} onClick={saveDefaults}>
+                  Save as default
+                </Button>
+              </Tooltip>
+              <Tooltip title="Copy every matching URL (all pages, not just this one) to your clipboard">
+                <Button icon={<CopyOutlined />} size="small" loading={copying} onClick={copyUrls}>
+                  Copy URLs
+                </Button>
+              </Tooltip>
               <a href={buildExportUrl(filters)} download>
                 <Button icon={<DownloadOutlined />} size="small">Export ({total})</Button>
               </a>
@@ -781,17 +1056,19 @@ export default function ContentBetaPagesPage() {
             </div>
             <div style={{ gridColumn: "span 3" }}>
               <Select
+                mode="multiple"
                 showSearch allowClear placeholder="Vertical"
+                maxTagCount="responsive"
                 style={{ width: "100%" }}
                 value={filters.vertical}
-                onChange={(v) => {
-                  const vert = v || undefined;
-                  const patch: Partial<Filters> = { vertical: vert };
-                  // Drop the selected category if it doesn't belong to the new
-                  // vertical, so the two filters never contradict each other.
-                  const allowed = vert ? facets.vertical_categories?.[vert] : undefined;
-                  if (filters.primary_category && allowed && !allowed.includes(filters.primary_category)) {
-                    patch.primary_category = undefined;
+                onChange={(vals: string[]) => {
+                  const patch: Partial<Filters> = { vertical: vals };
+                  // Drop any selected categories that don't belong to the new set
+                  // of verticals, so the two filters never contradict each other.
+                  if (vals.length && filters.primary_category.length && facets.vertical_categories) {
+                    const allowed = new Set<string>();
+                    vals.forEach((v) => (facets.vertical_categories![v] || []).forEach((c) => allowed.add(c)));
+                    patch.primary_category = filters.primary_category.filter((c) => allowed.has(c));
                   }
                   setFilter(patch);
                 }}
@@ -800,20 +1077,20 @@ export default function ContentBetaPagesPage() {
             </div>
             <div style={{ gridColumn: "span 3" }}>
               <Select
+                mode="multiple"
                 showSearch allowClear placeholder="Category"
+                maxTagCount="responsive"
                 style={{ width: "100%" }}
                 value={filters.primary_category}
-                onChange={(v) => setFilter({ primary_category: v || undefined })}
+                onChange={(vals: string[]) => setFilter({ primary_category: vals })}
                 options={categoryOptions}
               />
             </div>
             <div style={{ gridColumn: "span 2" }}>
-              <Select
-                showSearch allowClear placeholder="Page type"
-                style={{ width: "100%" }}
-                value={filters.page_type}
-                onChange={(v) => setFilter({ page_type: v || undefined })}
-                options={(facets.page_types || []).map((p) => ({ label: p, value: p }))}
+              <PageTypeFilter
+                options={facets.page_types || []}
+                excluded={filters.page_type_exclude}
+                onChange={(excluded) => setFilter({ page_type_exclude: excluded })}
               />
             </div>
             <div style={{ gridColumn: "span 3", display: "flex", gap: 4 }}>
@@ -821,20 +1098,47 @@ export default function ContentBetaPagesPage() {
                 const selected = filters.region === rb.value;
                 return (
                   <Tooltip key={rb.value} title={rb.title}>
-                    <Button
-                      style={{
-                        flex: 1, padding: 0, minWidth: 0,
-                        borderColor: selected ? "#1d4ed8" : undefined,
-                        background: selected ? "#eff6ff" : undefined,
-                        color: selected ? "#1d4ed8" : undefined,
-                        fontWeight: selected ? 700 : undefined,
-                      }}
+                    <button
+                      type="button"
+                      aria-label={rb.title}
+                      aria-pressed={selected}
                       onClick={() => setFilter({ region: rb.value })}
+                      style={{
+                        flex: 1, minWidth: 0, height: 34,
+                        display: "flex", alignItems: "center", justifyContent: "center",
+                        padding: 0, cursor: "pointer",
+                        border: "none", background: "transparent",
+                      }}
                     >
-                      {rb.value === "all"
-                        ? <GlobalOutlined style={{ fontSize: 15 }} />
-                        : <span style={{ fontSize: 15, lineHeight: 1 }}>{rb.flag}</span>}
-                    </Button>
+                      {/* Circular flag chip. objectFit:cover fills the circle, so
+                          every flag reads as a uniform round token regardless of
+                          its native aspect ratio; selected = blue ring + lift. */}
+                      <span
+                        style={{
+                          width: 24, height: 24, borderRadius: "50%", overflow: "hidden",
+                          display: "inline-flex", flexShrink: 0, background: "#eef2f7",
+                          boxShadow: selected
+                            ? "0 0 0 2px #1d4ed8, 0 1px 3px rgba(29,78,216,0.35)"
+                            : "0 0 0 1px rgba(15,23,42,0.12)",
+                          opacity: selected ? 1 : 0.7,
+                          transition: "opacity 120ms, box-shadow 120ms, transform 120ms",
+                          transform: selected ? "scale(1.06)" : "none",
+                        }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={
+                            rb.value === "all"
+                              ? "https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f30e.png"
+                              : `https://flagcdn.com/w80/${rb.code}.png`
+                          }
+                          alt={rb.title}
+                          width={24}
+                          height={24}
+                          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                        />
+                      </span>
+                    </button>
                   </Tooltip>
                 );
               })}
@@ -874,7 +1178,7 @@ export default function ContentBetaPagesPage() {
             </div>
             <div style={{ gridColumn: "span 3" }}>
               <ComponentFilter
-                value={filters.component_filters || []}
+                value={filters.component_filters}
                 onChange={(v) => setFilter({ component_filters: v })}
               />
             </div>
@@ -950,6 +1254,7 @@ export default function ContentBetaPagesPage() {
           url={preview?.url ?? null}
           open={preview != null}
           onClose={() => setPreview(null)}
+          returnQs={returnQs}
         />
       </div>
     </ConfigProvider>

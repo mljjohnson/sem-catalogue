@@ -64,6 +64,7 @@ def check_and_create_tables():
             "content_beta_runs",
             "content_exclusion_rules",
             "daily_tasks_control",
+            "user_preferences",
         }
         
         # Find missing tables
@@ -231,7 +232,15 @@ def create_app() -> FastAPI:
         # orphaned in-flight runs from a previous process, then drains pending
         # queued rows at a bounded per-engine rate. Must run inside the event
         # loop, hence here rather than at import time.
-        start_catalogue_dispatcher()
+        # Gated by CATALOGUE_DISPATCHER_ENABLED so a local dev backend pointed at
+        # the shared staging DB can opt out and not compete for staging's queue.
+        if settings.catalogue_dispatcher_enabled:
+            start_catalogue_dispatcher()
+        else:
+            logger.warning(
+                "⏸️  Catalogue dispatcher DISABLED (CATALOGUE_DISPATCHER_ENABLED=false) — "
+                "this process will NOT claim or process queued catalogue runs."
+            )
 
     return app
 
