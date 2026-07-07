@@ -1590,17 +1590,17 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
         # Dedup: same (item_id, widget_type) already seen → skip.  Handles
         # mobile/desktop duplicate renders of the same widget (e.g. two
         # sniper-widget-wrapper instances for the same Everlywell product).
-        # Normally only applies when item_id is a real identifier (non-empty,
-        # non-numeric-only) — a bare numeric id is a weak key for table/product
-        # contexts, which get their own downstream collapse/dedup passes.
-        # FPO widgets are the exception: Forbes renders the SAME Featured-Partner
-        # card twice (mobile + desktop containers), both carrying the identical
-        # numeric itemId, and no later card-level pass collapses them — so a
-        # numeric FPO key must dedup here or the card doubles in the catalogue.
-        _dedup_key_ok = bool(item_id) and (
-            not re.match(r"^\d+$", item_id) or widget_type == "fpo"
-        )
-        if _dedup_key_ok:
+        # Only applies when item_id is a real identifier (non-empty, non-numeric-only).
+        #
+        # NOTE: numeric-only item_ids are deliberately NOT deduped here. Forbes
+        # legitimately places the SAME Featured-Partner product in two separate
+        # visible widgets on one page (e.g. the innovation-credit-union review has
+        # two `right-rail-template` FPO blocks, both itemId 84422), and both should
+        # be catalogued. The duplicate renders are not reliably distinguishable
+        # from responsive mobile/desktop pairs (the only differing ancestor class,
+        # `hide-section-title`, hides the section heading, not the card), so we do
+        # NOT collapse numeric FPO ids — capturing every rendered card is correct.
+        if item_id and not re.match(r"^\d+$", item_id):
             _wkey = (item_id.lower(), widget_type)
             if _wkey in _seen_widget_keys:
                 continue
