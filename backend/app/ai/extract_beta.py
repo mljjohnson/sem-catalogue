@@ -1230,7 +1230,14 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
         if _is_footnote_node(el):
             continue
         # Skip nodes whose only links are same-page jump anchors (#section).
-        if _is_anchor_only_node(el):
+        # FPO cards are exempt: Forbes injects the Featured-Partner CTA href
+        # client-side, so the archived DOM frequently carries an empty href
+        # (`<a href="" class="get-estimate-cta">Learn More</a>`). That reads as a
+        # dead/jump-only link here and would silently drop a real Featured-Partner
+        # card — the whole widget vanishes from the catalogue. A structurally
+        # detected FPO (Forbes fp-wrapper / featured-partners markers) is always a
+        # real card, so keep it regardless of its placeholder anchor.
+        if _is_anchor_only_node(el) and not _is_fpo(el):
             continue
         # Skip inline in-content cross-links (Forbes `<div class="inline"
         # data-ecom-product>` shortcode in prose / table cells) — they carry
@@ -1583,8 +1590,17 @@ def gather_product_contexts(html: str) -> list[dict[str, Any]]:
         # Dedup: same (item_id, widget_type) already seen → skip.  Handles
         # mobile/desktop duplicate renders of the same widget (e.g. two
         # sniper-widget-wrapper instances for the same Everlywell product).
-        # Only applies when item_id is a real identifier (non-empty, non-numeric-only).
-        if item_id and not re.match(r"^\d+$", item_id):
+        # Normally only applies when item_id is a real identifier (non-empty,
+        # non-numeric-only) — a bare numeric id is a weak key for table/product
+        # contexts, which get their own downstream collapse/dedup passes.
+        # FPO widgets are the exception: Forbes renders the SAME Featured-Partner
+        # card twice (mobile + desktop containers), both carrying the identical
+        # numeric itemId, and no later card-level pass collapses them — so a
+        # numeric FPO key must dedup here or the card doubles in the catalogue.
+        _dedup_key_ok = bool(item_id) and (
+            not re.match(r"^\d+$", item_id) or widget_type == "fpo"
+        )
+        if _dedup_key_ok:
             _wkey = (item_id.lower(), widget_type)
             if _wkey in _seen_widget_keys:
                 continue
