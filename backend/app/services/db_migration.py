@@ -267,6 +267,7 @@ def _ensure_table_from_sqlalchemy(table: str, *, log: LogFn) -> bool:
     from app.models.tables import (
         AdminUser,
         Base,
+        BrandOverride,
         ContentBetaReviewPool,
         ContentBetaRun,
         ContentExclusionRule,
@@ -288,6 +289,7 @@ def _ensure_table_from_sqlalchemy(table: str, *, log: LogFn) -> bool:
             ContentReviewIssue,
             AdminUser,
             DailyTasksControl,
+            BrandOverride,
         )
     }
     model = model_map.get(table)
