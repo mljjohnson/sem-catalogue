@@ -102,3 +102,8 @@ backend/accounts_map.json
 /*.csv
 /*.html
 backend/out/
+
+# prune_old_runs.py backups — gzipped JSONL dumps of deleted content_beta_runs
+# rows, written to the repo root. Can be tens of MB; keep local (or move to S3).
+content_beta_runs_pruned_*.jsonl.gz
+/*.jsonl.gz
