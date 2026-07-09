@@ -97,10 +97,23 @@ SEM/Content split is obvious at a glance (addresses "make it very clear").
   + uncatalogued content URLs via `extract_deterministic` (the beta path →
   `content_beta_runs`), **not** the spreadsheet + legacy engine.
   *(Requirement #3.)*
-- **C2. Brand refresh** — `refresh_brands.py --since-hours <window> --apply` at
-  the tail, so the day's new/updated `brand==product` strings get normalised
-  same-day. Only unseen strings hit the fixer LLM (persistent `brand_overrides`
-  map).
+- **C2. Brand refresh** — normalise the day's new/updated `brand==product`
+  strings same-day. Only unseen strings hit the fixer LLM (persistent
+  `brand_overrides` map). **Importable entry point is ready** —
+  `run_brand_refresh()` in `scripts/database/refresh_brands.py` (the CLI
+  `main()` is a thin wrapper over it), so wire it in like the other tasks:
+
+  ```python
+  from scripts.database.refresh_brands import run_brand_refresh
+  # tail of Phase C, after C1 has written the day's content_beta_runs:
+  stats = run_brand_refresh(since_hours=48, apply=True)  # dry-run if apply=False
+  all_stats["brand_refresh"] = stats  # stats is a JSON-able dict for task_log
+  ```
+
+  `since_hours=48` scopes it to recently-catalogued URLs; `use_llm=False`
+  re-applies the existing map without any OpenAI call. It opens its own DB
+  session and ensures `brand_overrides` exists, so it's self-contained.
+  Equivalent CLI for manual runs: `refresh_brands.py --since-hours 48 --apply`.
 
 ---
 
