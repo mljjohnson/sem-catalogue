@@ -99,3 +99,8 @@ backend/accounts_map.json
 
 # Local editor / agent tooling
 .vibestar/
+
+# Stray scratch artifacts (scraped HTML, brand-clean dumps, one-off CSV exports)
+/*.csv
+/*.html
+backend/out/
