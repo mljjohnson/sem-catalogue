@@ -269,7 +269,7 @@ export default function AdminMigrationPage() {
         {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
 
         <Card
-          title="Prod gap — all missing tables (14)"
+          title="Prod gap — all missing tables (19)"
           extra={
             <Button icon={<ReloadOutlined />} onClick={loadProdGap} disabled={!token} />
           }
@@ -348,8 +348,12 @@ export default function AdminMigrationPage() {
                     label: "ops — admin users, task control (3)",
                   },
                   {
+                    value: "new",
+                    label: "new — brand_overrides, mentions, sem_engine_trials, user_preferences (5)",
+                  },
+                  {
                     value: "all",
-                    label: "all — per-scope folder (needs export)",
+                    label: "all — all 19 prod-gap tables",
                   },
                 ]}
                 style={{ width: 320 }}
