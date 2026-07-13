@@ -1,6 +1,6 @@
 {
   "scope": "content",
-  "generated_at": "2026-07-02T06:34:07.477112+00:00",
+  "generated_at": "2026-07-10T17:40:10.203772+00:00",
   "source_database": "sem_catalogue",
   "tables": [
     {
@@ -13,7 +13,7 @@
     },
     {
       "table": "content_beta_runs",
-      "rows": 30127,
+      "rows": 18495,
       "schema_file": "content_beta_runs.schema.sql",
       "data_files": [
         "content_beta_runs.data.001.sql",
@@ -32,8 +32,7 @@
         "content_beta_runs.data.014.sql",
         "content_beta_runs.data.015.sql",
         "content_beta_runs.data.016.sql",
-        "content_beta_runs.data.017.sql",
-        "content_beta_runs.data.018.sql"
+        "content_beta_runs.data.017.sql"
       ]
     },
     {
@@ -70,7 +69,7 @@
     },
     {
       "table": "content_review_issues",
-      "rows": 28,
+      "rows": 41,
       "schema_file": "content_review_issues.schema.sql",
       "data_files": [
         "content_review_issues.data.001.sql"

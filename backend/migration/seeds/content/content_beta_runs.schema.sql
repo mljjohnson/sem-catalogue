@@ -19,4 +19,4 @@ CREATE TABLE `content_beta_runs` (
   KEY `ix_content_beta_runs_engine` (`engine`),
   KEY `ix_content_beta_runs_engine_url` (`engine`,`url`(190)),
   KEY `ix_content_beta_runs_url` (`url`(190))
-) ENGINE=InnoDB AUTO_INCREMENT=30709 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=58984 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

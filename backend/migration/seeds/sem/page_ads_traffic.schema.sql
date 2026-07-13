@@ -11,4 +11,4 @@ CREATE TABLE `page_ads_traffic` (
   UNIQUE KEY `uq_page_ads_traffic_url_cid_date` (`url_normalized`,`customer_id`,`date`),
   KEY `ix_page_ads_traffic_url_date` (`url_normalized`,`date`),
   KEY `ix_page_ads_traffic_date` (`date`)
-) ENGINE=InnoDB AUTO_INCREMENT=356467 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=523218 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

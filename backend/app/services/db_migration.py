@@ -40,19 +40,42 @@ OPS_TABLES = [
     "alembic_version",
 ]
 
+NEW_TABLES = [
+    "brand_overrides",
+    "mention_runs",
+    "mentions",
+    "sem_engine_trials",
+    "user_preferences",
+]
+
 SHARED_COLUMN_DRIFT = {
     "pages_sem_inventory": ["department", "url_normalized"],
     "products": ["brand_id"],
+}
+
+# Physical seed folders (``all`` is a logical scope only — no seeds/all/ directory).
+_SEED_SCOPES = ("content", "sem", "ops", "new")
+
+# DDL fragments for column drift — only run when column missing (see apply_column_drift).
+COLUMN_DRIFT_DDL: dict[str, list[str]] = {
+    "pages_sem_inventory": [
+        "ALTER TABLE `pages_sem_inventory` ADD COLUMN `department` varchar(255) DEFAULT NULL",
+        "ALTER TABLE `pages_sem_inventory` ADD COLUMN `url_normalized` varchar(512) DEFAULT NULL",
+    ],
+    "products": [
+        "ALTER TABLE `products` ADD COLUMN `brand_id` varchar(64) DEFAULT NULL",
+    ],
 }
 
 SCOPES: dict[str, list[str]] = {
     "content": CONTENT_TABLES,
     "sem": SEM_FEATURE_TABLES,
     "ops": OPS_TABLES,
-    "all": CONTENT_TABLES + SEM_FEATURE_TABLES + OPS_TABLES,
+    "new": NEW_TABLES,
+    "all": CONTENT_TABLES + SEM_FEATURE_TABLES + OPS_TABLES + NEW_TABLES,
 }
 
-# Tables present on staging but missing from the prod DB dump (14 total).
+# Tables present on staging but missing from prod (19 total as of 2026-07-10).
 PROD_GAP_TABLES = SCOPES["all"]
 
 SCOPE_DESCRIPTIONS: dict[str, str] = {
@@ -67,7 +90,11 @@ SCOPE_DESCRIPTIONS: dict[str, str] = {
     "ops": (
         "Ops (3 tables): admin allow-list, daily-tasks kill switch, alembic version stamp."
     ),
-    "all": "All 14 prod-gap tables (content + sem + ops).",
+    "new": (
+        "New tables (5): brand_overrides, mention_runs, mentions, "
+        "sem_engine_trials, user_preferences."
+    ),
+    "all": "All 19 prod-gap tables (content + sem + ops + new).",
 }
 
 TABLE_TO_SCOPE: dict[str, str] = {
@@ -177,7 +204,7 @@ def seeds_dir(scope: str) -> Path:
 
 
 def _bundle_roots() -> list[Path]:
-    return [seeds_dir(s) for s in ("content", "sem", "ops", "all")]
+    return [seeds_dir(s) for s in _SEED_SCOPES]
 
 
 def find_table_bundle(table: str) -> dict:
@@ -187,7 +214,7 @@ def find_table_bundle(table: str) -> dict:
     rows: int | None = None
     seed_scope: str | None = None
 
-    for scope in ("content", "sem", "ops", "all"):
+    for scope in _SEED_SCOPES:
         root = seeds_dir(scope)
         if not root.exists():
             continue
@@ -422,6 +449,47 @@ def copy_table_data_from_staging(table: str, *, log: Optional[LogFn] = None) -> 
     return {"rows_copied": copied, "source": "staging"}
 
 
+def apply_column_drift(*, log: Optional[LogFn] = None) -> dict:
+    """Add missing columns to existing tables (skips columns already present)."""
+    _log = log or (lambda _m: None)
+    engine = target_engine()
+    results = []
+    for tbl, ddls in COLUMN_DRIFT_DDL.items():
+        if not inspect(engine).has_table(tbl):
+            _log(f"skip column drift {tbl}: table does not exist")
+            results.append({"table": tbl, "skipped": True})
+            continue
+        live_cols = {c["name"] for c in inspect(engine).get_columns(tbl)}
+        needed = [col for col in SHARED_COLUMN_DRIFT[tbl] if col not in live_cols]
+        if not needed:
+            _log(f"column drift {tbl}: already up to date")
+            results.append({"table": tbl, "added": []})
+            continue
+        added = []
+        errors = []
+        for ddl in ddls:
+            col_name = ddl.split("`")[3] if ddl.count("`") >= 4 else "?"
+            if col_name not in needed:
+                continue
+            _log(f"ALTER {tbl} ADD COLUMN {col_name}")
+            try:
+                execute_sql(ddl, log=_log)
+                added.append(col_name)
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+                # 1060 = duplicate column (race or partial prior run)
+                if "1060" in err or "Duplicate column" in err:
+                    _log(f"column drift {tbl}.{col_name}: already exists")
+                    continue
+                _log(f"!! column drift {tbl}.{col_name}: {err}")
+                errors.append({"column": col_name, "error": err})
+        results.append({"table": tbl, "added": added, "errors": errors or None})
+    return {
+        "ok": not any(r.get("errors") for r in results),
+        "column_drift": results,
+    }
+
+
 def list_prod_gap() -> dict:
     target = target_engine()
     insp = inspect(target)
@@ -440,6 +508,17 @@ def list_prod_gap() -> dict:
                 "target_rows": tgt_rows,
             }
         )
+
+    # Column drift status
+    drift_status = []
+    for tbl, cols in SHARED_COLUMN_DRIFT.items():
+        if insp.has_table(tbl):
+            live = {c["name"] for c in insp.get_columns(tbl)}
+            missing_cols = [c for c in cols if c not in live]
+        else:
+            missing_cols = cols
+        drift_status.append({"table": tbl, "missing_columns": missing_cols})
+
     staging_ok = staging_configured()
     return {
         "description": SCOPE_DESCRIPTIONS["all"],
@@ -452,6 +531,7 @@ def list_prod_gap() -> dict:
             if staging_ok
             else "bundled seed files only — set STAGING_MYSQL_* on the backend for live data copy"
         ),
+        "column_drift": drift_status,
     }
 
 
@@ -510,14 +590,22 @@ def apply_prod_gap(
             entry["error"] = str(e)
             results.append(entry)
 
+    # Apply column drift on existing tables
+    _log("=== applying column drift (ALTER TABLE) ===")
+    drift_result = apply_column_drift(log=_log)
+
     failed = [r["table"] for r in results if r.get("error")]
-    ok = not failed and all(
-        inspect(target).has_table(r["table"]) for r in results
+    drift_ok = drift_result.get("ok", True)
+    ok = (
+        not failed
+        and drift_ok
+        and all(inspect(target).has_table(r["table"]) for r in results)
     )
     return {
         "ok": ok,
         "failed_tables": failed,
         "tables": results,
+        "column_drift": drift_result,
         "staging_configured": staging_configured(),
     }
 
@@ -933,10 +1021,10 @@ def export_prod_gap_to_files(
     skip_existing: bool = True,
     log: Optional[LogFn] = None,
 ) -> dict:
-    """Export all 14 prod-gap tables into content/, sem/, and ops/ seed folders."""
+    """Export all prod-gap tables into content/, sem/, ops/, new/ seed folders."""
     _log = log or (lambda _m: None)
     manifests = {}
-    for scope in ("content", "sem", "ops"):
+    for scope in ("content", "sem", "ops", "new"):
         _log(f"=== export scope {scope} ===")
         manifests[scope] = export_scope_to_files(
             scope,

@@ -1,0 +1,47 @@
+{
+  "scope": "new",
+  "generated_at": "2026-07-10T14:22:00.195875+00:00",
+  "source_database": "sem_catalogue",
+  "tables": [
+    {
+      "table": "brand_overrides",
+      "rows": 21426,
+      "schema_file": "brand_overrides.schema.sql",
+      "data_files": [
+        "brand_overrides.data.001.sql"
+      ]
+    },
+    {
+      "table": "mention_runs",
+      "rows": 6,
+      "schema_file": "mention_runs.schema.sql",
+      "data_files": [
+        "mention_runs.data.001.sql"
+      ]
+    },
+    {
+      "table": "mentions",
+      "rows": 452,
+      "schema_file": "mentions.schema.sql",
+      "data_files": [
+        "mentions.data.001.sql"
+      ]
+    },
+    {
+      "table": "sem_engine_trials",
+      "rows": 0,
+      "schema_file": "sem_engine_trials.schema.sql",
+      "data_files": [
+        "sem_engine_trials.data.001.sql"
+      ]
+    },
+    {
+      "table": "user_preferences",
+      "rows": 1,
+      "schema_file": "user_preferences.schema.sql",
+      "data_files": [
+        "user_preferences.data.001.sql"
+      ]
+    }
+  ]
+}

@@ -269,7 +269,7 @@ export default function AdminMigrationPage() {
         {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
 
         <Card
-          title="Prod gap — all missing tables (14)"
+          title="Prod gap — all missing tables (19)"
           extra={
             <Button icon={<ReloadOutlined />} onClick={loadProdGap} disabled={!token} />
           }
@@ -282,7 +282,7 @@ export default function AdminMigrationPage() {
             {" "}<strong>sem</strong> = ads traffic + brand coverage;
             {" "}<strong>ops</strong> = admin users + task control.
             {" "}
-            One click creates all 14 tables and loads data from bundled seed files, or copies
+            One click creates all 19 tables and loads data from bundled seed files, or copies
             live from staging when <Text code>STAGING_MYSQL_*</Text> is set on the backend.
           </Paragraph>
           {prodGap ? (
@@ -299,7 +299,7 @@ export default function AdminMigrationPage() {
               message={
                 prodGap.missing_on_target
                   ? `${prodGap.missing_on_target} table(s) still missing on target DB`
-                  : "All 14 prod-gap tables exist on target"
+                  : "All 19 prod-gap tables exist on target"
               }
               description={
                 prodGap.data_strategy ||
@@ -348,8 +348,12 @@ export default function AdminMigrationPage() {
                     label: "ops — admin users, task control (3)",
                   },
                   {
+                    value: "new",
+                    label: "new — brand_overrides, mentions, sem_engine_trials, user_preferences (5)",
+                  },
+                  {
                     value: "all",
-                    label: "all — per-scope folder (needs export)",
+                    label: "all — all 19 prod-gap tables",
                   },
                 ]}
                 style={{ width: 320 }}

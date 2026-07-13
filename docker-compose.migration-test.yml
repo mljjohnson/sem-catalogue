@@ -1,0 +1,29 @@
+# Prod ECS limits (taskdef-prod.json): 512 MB RAM, 0.25 vCPU
+#
+# Run import test against MySQL on your Windows host (sem_cat_migration_test):
+#   docker compose -f docker-compose.migration-test.yml run --rm backend-migration-test
+#
+# Watch memory in another terminal: docker stats
+services:
+  backend-migration-test:
+    build:
+      context: ./backend
+      dockerfile: infra/Dockerfile
+    environment:
+      MYSQL_HOST: host.docker.internal
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: password
+      MYSQL_DATABASE: sem_cat_migration_test
+      PYTHONPATH: /app
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 512m
+    cpus: 0.25
+    volumes:
+      - ./backend:/app
+    working_dir: /app
+    command: >
+      python scripts/database/run_migration_import_test.py
+      --scope content
+      --tables content_beta_runs
