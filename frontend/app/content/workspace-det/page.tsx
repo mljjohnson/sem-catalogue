@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
-import { useRouter } from "next/navigation";
+import React, { Suspense } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import axios from "axios";
 import { Segmented, Spin, Empty, Tooltip, Input, Alert, Button, App, Space } from "antd";
 import { SearchOutlined, ThunderboltOutlined, ReloadOutlined, DownOutlined, RightOutlined } from "@ant-design/icons";
@@ -58,10 +59,10 @@ function CoverageRing({ pct }: { pct: number }) {
 }
 
 function SectionTile({
-  s, onOpen, onCatalogue, onRecatalogue, busyRemaining, busyRecat,
+  s, href, onCatalogue, onRecatalogue, busyRemaining, busyRecat,
 }: {
   s: SectionCard;
-  onOpen: () => void;
+  href: string;
   onCatalogue: () => void;
   onRecatalogue: () => void;
   busyRemaining: boolean;
@@ -71,35 +72,39 @@ function SectionTile({
   const remaining = groupCounts(s.status_counts).todo;
   return (
     <div
-      onClick={onOpen}
       style={{
         background: "#fff", border: "1px solid #e8ebf2", borderRadius: 14,
-        padding: 18, cursor: "pointer", transition: "box-shadow .15s, transform .15s, border-color .15s",
+        padding: 18, transition: "box-shadow .15s, transform .15s, border-color .15s",
         display: "flex", flexDirection: "column", gap: 14,
       }}
       onMouseEnter={(e) => { e.currentTarget.style.boxShadow = "0 8px 24px rgba(124,58,237,0.10)"; e.currentTarget.style.borderColor = "#ddd6fe"; e.currentTarget.style.transform = "translateY(-2px)"; }}
       onMouseLeave={(e) => { e.currentTarget.style.boxShadow = "none"; e.currentTarget.style.borderColor = "#e8ebf2"; e.currentTarget.style.transform = "none"; }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-        <CoverageRing pct={pct} />
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 15, fontWeight: 700, color: "#1e1b4b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {s.label}
+      {/* Real <a> so the tile supports middle-click / cmd-click / right-click
+          "open in new tab"; normal click still does SPA navigation. The action
+          buttons live OUTSIDE the link so they never trigger navigation. */}
+      <Link href={href} style={{ display: "flex", flexDirection: "column", gap: 14, color: "inherit", textDecoration: "none", cursor: "pointer" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <CoverageRing pct={pct} />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 15, fontWeight: 700, color: "#1e1b4b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {s.label}
+            </div>
+            <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 2 }}>
+              {s.total_pages} page{s.total_pages === 1 ? "" : "s"} · {covered} catalogued
+            </div>
+            <Tooltip title={`Cataloguing process: ${s.process.section_slug}`}>
+              <span style={{
+                display: "inline-block", marginTop: 8, fontSize: 10, fontWeight: 600,
+                color: "#7c3aed", background: "#f5f3ff", padding: "2px 8px", borderRadius: 6,
+              }}>
+                process: {s.process.section_slug}
+              </span>
+            </Tooltip>
           </div>
-          <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 2 }}>
-            {s.total_pages} page{s.total_pages === 1 ? "" : "s"} · {covered} catalogued
-          </div>
-          <Tooltip title={`Cataloguing process: ${s.process.section_slug}`}>
-            <span style={{
-              display: "inline-block", marginTop: 8, fontSize: 10, fontWeight: 600,
-              color: "#7c3aed", background: "#f5f3ff", padding: "2px 8px", borderRadius: 6,
-            }}>
-              process: {s.process.section_slug}
-            </span>
-          </Tooltip>
         </div>
-      </div>
-      <StatusFunnel counts={s.status_counts} total={s.total_pages} compact />
+        <StatusFunnel counts={s.status_counts} total={s.total_pages} compact />
+      </Link>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <Button
           size="small"
@@ -154,21 +159,26 @@ function ChipFilter({
   );
 }
 
-export default function DeterministicWorkspaceDashboard() {
+function DeterministicWorkspaceDashboardInner() {
   const router = useRouter();
+  const sp = useSearchParams();
   const { message, modal } = App.useApp();
-  // Default to "all" so UK/CA/AU pages are visible out of the box. They live in
-  // the inventory with full metadata but (unlike US) haven't been catalogued
+  // Filters are seeded from the URL query so that browser-back (and the section
+  // page's "← All sections" link, via the ?return= param) restore exactly what
+  // you were looking at instead of resetting to defaults.
+  //
+  // Default region "all" so UK/CA/AU pages are visible out of the box. They live
+  // in the inventory with full metadata but (unlike US) haven't been catalogued
   // yet; defaulting to US silently hid them behind the region toggle.
-  const [region, setRegion] = React.useState<Region>("all");
+  const [region, setRegion] = React.useState<Region>((sp.get("region") as Region) || "all");
   const [data, setData] = React.useState<SectionsResponse | null>(null);
   const [loading, setLoading] = React.useState(false);
-  const [q, setQ] = React.useState("");
-  const [vFilter, setVFilter] = React.useState<string | null>(null);
-  const [ptFilter, setPtFilter] = React.useState<string | null>(null);
+  const [q, setQ] = React.useState(sp.get("q") || "");
+  const [vFilter, setVFilter] = React.useState<string | null>(sp.get("v"));
+  const [ptFilter, setPtFilter] = React.useState<string | null>(sp.get("pt"));
   // "grouped" = sub-section tiles grouped under section (vertical) headers with
   // section-level catalogue actions; "flat" = the old single grid.
-  const [view, setView] = React.useState<"grouped" | "flat">("grouped");
+  const [view, setView] = React.useState<"grouped" | "flat">(sp.get("view") === "flat" ? "flat" : "grouped");
   const [collapsed, setCollapsed] = React.useState<Set<string>>(new Set());
   // Sections with fewer than this many pages are tucked under a collapsed "Other"
   // group so the long tail of tiny verticals doesn't dominate the page.
@@ -189,10 +199,36 @@ export default function DeterministicWorkspaceDashboard() {
 
   React.useEffect(() => { load(region); }, [region, load]);
 
-  const open = (s: SectionCard) => {
+  // The current filter state encoded as a query string (empty when everything is
+  // at its default). Drives both URL persistence and the ?return= param we hand
+  // to the section page so its back-link can restore these filters.
+  const filtersQuery = React.useCallback(() => {
+    const p = new URLSearchParams();
+    if (region !== "all") p.set("region", region);
+    if (q.trim()) p.set("q", q.trim());
+    if (vFilter) p.set("v", vFilter);
+    if (ptFilter) p.set("pt", ptFilter);
+    if (view !== "grouped") p.set("view", view);
+    return p.toString();
+  }, [region, q, vFilter, ptFilter, view]);
+
+  // Keep the URL in sync with the filters (replace, not push, so we don't spam
+  // history — but the current history entry's URL updates, so browser-back lands
+  // here with the filters intact).
+  React.useEffect(() => {
+    const qs = filtersQuery();
+    const current = typeof window !== "undefined" ? window.location.search.replace(/^\?/, "") : "";
+    if (current !== qs) {
+      router.replace(qs ? `/content/workspace-det?${qs}` : "/content/workspace-det", { scroll: false });
+    }
+  }, [filtersQuery, router]);
+
+  const sectionHref = React.useCallback((s: SectionCard) => {
     const params = new URLSearchParams({ v: s.vertical || "", pt: s.page_type || "", region });
-    router.push(`/content/workspace-det/section?${params.toString()}`);
-  };
+    const ret = filtersQuery();
+    if (ret) params.set("return", ret);
+    return `/content/workspace-det/section?${params.toString()}`;
+  }, [region, filtersQuery]);
 
   // Tracks which button is mid-request (its busyKey) so we can show a spinner on
   // just that one.
@@ -258,7 +294,15 @@ export default function DeterministicWorkspaceDashboard() {
   // A sub-section tile's scope (both vertical + page_type).
   const tileScope = (s: SectionCard) => ({ vertical: s.vertical || "", page_type: s.page_type || "" });
 
-  React.useEffect(() => { setVFilter(null); setPtFilter(null); }, [region]);
+  // Changing region clears the vertical/page-type chips (their options differ by
+  // region). Skip the very first run so filters restored from the URL survive
+  // the initial mount.
+  const firstRegionRun = React.useRef(true);
+  React.useEffect(() => {
+    if (firstRegionRun.current) { firstRegionRun.current = false; return; }
+    setVFilter(null);
+    setPtFilter(null);
+  }, [region]);
 
   const allSections = data?.sections || [];
 
@@ -382,7 +426,7 @@ export default function DeterministicWorkspaceDashboard() {
               <SectionTile
                 key={s.key}
                 s={s}
-                onOpen={() => open(s)}
+                href={sectionHref(s)}
                 onCatalogue={() => runCatalogue(tileScope(s), s.key, `${s.label} pages`, "remaining")}
                 onRecatalogue={() => runCatalogue(tileScope(s), `${s.key}:all`, `${s.label} pages`, "all")}
                 busyRemaining={catBusy === s.key}
@@ -486,7 +530,7 @@ export default function DeterministicWorkspaceDashboard() {
             <SectionTile
               key={s.key}
               s={s}
-              onOpen={() => open(s)}
+              href={sectionHref(s)}
               onCatalogue={() => runCatalogue(tileScope(s), s.key, `${s.label} pages`, "remaining")}
               onRecatalogue={() => runCatalogue(tileScope(s), `${s.key}:all`, `${s.label} pages`, "all")}
               busyRemaining={catBusy === s.key}
@@ -524,6 +568,14 @@ export default function DeterministicWorkspaceDashboard() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function DeterministicWorkspaceDashboard() {
+  return (
+    <Suspense fallback={<div style={{ textAlign: "center", padding: 80 }}><Spin /></div>}>
+      <DeterministicWorkspaceDashboardInner />
+    </Suspense>
   );
 }
 

@@ -18,6 +18,59 @@ Entry format:
 
 ---
 
+## 2026-07-01 — beta: recover WordPress "Ninja Tables" (footable) comparison tables
+- What: New `_synthesize_ninja_table_rows(html, contexts)` in `extract_beta.py`
+  (+ `_NINJA_TABLE_CLASS_RE`, `_ninja_clmn_key()` helper). Wired into `extract_beta`
+  right after `_synthesize_missing_table_rows`. Emits one `table_widget` context per
+  body `<tr>`.
+- Why: run #23875 (best-business-charge-cards UK) rendered its 3-row product table
+  with the WP Ninja Tables plugin (`ninja_footable`/`foo-table`/`ninja_table_pro`,
+  cells keyed by `ninja_clmn_nm_<key>`). This table has NO `data-ecom-product`
+  nodes and no `.product-cta`, so `_synthesize_missing_table_rows` bailed
+  (`_all_ecom_in_table` empty) and the whole table was silently dropped.
+- How it reads a row: name from the COMPANY/PRODUCT/NAME column, superlative from
+  the "BEST FOR" column (header-text map preferred over class — Forbes reuses US
+  template class names like `state_filing_fee` for the BEST-FOR column), star rating
+  from first `[class*='rating']` numeric 0-5, CTA from the external http anchor in
+  `td.ninja_clmn_nm_learn_more_cta_text`/`_learn_more` (deliberately ignores the
+  col-0 `#..._section` in-page jump anchor). `_dom_idx = ecom_seen - 1 + row*0.01`.
+- Over-fire guard: class + a name column alone is too loose (an informational
+  Ninja Table with an "Account Name"/"Provider Name" column would match via the
+  loose `NAME` substring / `ninja_clmn_nm_company` fallback). Table-level gate is
+  driven by VISIBLE header text (not class tokens — Forbes reuses US-template
+  keys): only synthesize if `<thead>` has a "LEARN MORE" header (affiliate CTA
+  column, the strongest signal), a "RATING" header ("Forbes Advisor Rating"), or
+  a "BEST FOR" column (weaker — not always present). "RATING" is specific enough
+  not to trip on "Interest Rate"/"Rate". A plain data grid has none of these, so
+  it's skipped whole.
+- Validation: verified 3 rows on #23875 — Lloyds (5.0 / Best for Business
+  cashback), Barclaycard (4.5 / Best for Partner Discounts), Co-operative (4.0 /
+  Best for Budget Control), all with external Learn-More CTA links. Fixture tests:
+  a product table WITHOUT a Best For column still captured (via Learn More/Rating
+  headers); an informational table (Account-Name col, no CTA/rating) → 0 rows; an
+  "Interest Rate" column does NOT trip the RATING gate; all correct when mixed on
+  one page. Module imports clean.
+- Wired into BOTH pipelines: `extract_beta` (llm engine) AND
+  `extract_deterministic` (deterministic engine imports the shared
+  `_synthesize_ninja_table_rows`, called right after `_recover_html_only_tables`).
+  IMPORTANT: the beta/`/content` path can run under EITHER engine — run #29251
+  (best-business-charge-cards, local) came back `engine=deterministic` with only
+  the 3 product_cards and no table because the fix was beta-only at first. Any
+  new context-synthesis pass generally needs adding to both. `_recover_html_only_
+  tables` (deterministic) needs `.mkpl-product-name` cells so it never fires on a
+  ninja table — no double-count.
+- Verified end-to-end on the real archived S3 HTML (675KB): deterministic engine
+  now yields 6 cards = 3 product_card + 3 table_widget (Lloyds 5.0 / Barclaycard
+  4.5 / Co-operative 4.0, all monetised, "Learn More" CTAs).
+- STILL LLM-ONLY (not yet in deterministic): the finder-iframe + finder-banner
+  synth passes (`_synthesize_finder_iframe_widgets`, `_synthesize_finder_banner_
+  widgets`) are wired only into `extract_beta`, so they do NOT fire for the
+  deterministic runs the user does. Port them into `_extract_deterministic_sync`
+  if those finder FPOs need to show in the deterministic workspace. (The
+  `_fpo_label` product-widget fix DOES apply — shared helper.)
+- Gotcha: header text > class for column identification on these UK tables (the
+  BEST FOR column carries the US-template class `ninja_clmn_nm_state_filing_fee`).
+
 ## 2026-06-29 — deterministic: drop transposed-only mkpl comparison grids (no product render)
 - What: Extended `_drop_transposed_mkpl_simple_tables` in `extract_deterministic.py`
   to detect a TRANSPOSED comparison grid even when it is the page's ONLY table.

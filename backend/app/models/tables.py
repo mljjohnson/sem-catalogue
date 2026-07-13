@@ -352,3 +352,26 @@ class AdminUser(Base):
         default=datetime.utcnow,
         onupdate=datetime.utcnow,
     )
+
+
+class UserPreference(Base):
+    """Per-user UI preferences (email-keyed), e.g. saved default filters.
+
+    Deliberately schema-light: a single JSON blob keyed by email so the
+    frontend can persist whatever preference shape it needs (saved default
+    filters today) without a migration each time. No PII beyond the work email
+    that already identifies the user via SSO.
+    """
+
+    __tablename__ = "user_preferences"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    preferences = Column(JSON, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(
+        DateTime,
+        nullable=False,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )
