@@ -10,7 +10,7 @@ import {
   SearchOutlined,
   WarningOutlined,
 } from "@ant-design/icons";
-import { CBASE } from "../../workspace/shared";
+import { getCBase } from "../../workspace/shared";
 
 const { Text } = Typography;
 
@@ -101,7 +101,7 @@ function ComponentsInner() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${CBASE}/component-signals`, {
+      const r = await axios.get(`${getCBase()}/component-signals`, {
         params: { engine: "deterministic" },
       });
       setOverview(r.data);

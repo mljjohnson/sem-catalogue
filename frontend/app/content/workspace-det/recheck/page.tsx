@@ -5,7 +5,7 @@ import Link from "next/link";
 import axios from "axios";
 import { Button, Spin, Empty, App, Typography, Tag, Alert, Collapse, Statistic } from "antd";
 import { SafetyOutlined, ExportOutlined } from "@ant-design/icons";
-import { CBASE, urlLabel } from "../../workspace/shared";
+import { getCBase, urlLabel } from "../../workspace/shared";
 
 const { Text } = Typography;
 
@@ -65,7 +65,7 @@ function RecheckInner() {
   const run = async () => {
     setRunning(true);
     try {
-      const r = await axios.post(`${CBASE}/recheck-approved`, { engine: "deterministic" });
+      const r = await axios.post(`${getCBase()}/recheck-approved`, { engine: "deterministic" });
       setResp(r.data);
       const n = r.data?.changed ?? 0;
       if (n === 0) message.success("All approved pages still match — nothing changed");

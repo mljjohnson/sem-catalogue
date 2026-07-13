@@ -17,7 +17,7 @@ import {
   SearchOutlined, StarFilled, ArrowLeftOutlined,
 } from "@ant-design/icons";
 import {
-  IBASE, WBASE, ImproveJob, ImproveTarget, ImproveRound, ImprovePersist,
+  getIBase, getWBase, ImproveJob, ImproveTarget, ImproveRound, ImprovePersist,
   SectionCard, SectionPreviewPage, PageStatus, StatusChip, StatusBar,
   urlLabel, verdictTag,
 } from "../shared";
@@ -552,7 +552,7 @@ function ImproveInner() {
   React.useEffect(() => {
     let mounted = true;
     setSectionsLoading(true);
-    axios.get(`${WBASE}/sections`, { params: { region } })
+    axios.get(`${getWBase()}/sections`, { params: { region } })
       .then((r) => {
         if (!mounted) return;
         const list: SectionCard[] = r.data?.sections || r.data || [];
@@ -573,7 +573,7 @@ function ImproveInner() {
     if (!selected || jobId) return;
     let mounted = true;
     setPreviewLoading(true);
-    axios.get(`${IBASE}/section-preview`, {
+    axios.get(`${getIBase()}/section-preview`, {
       params: {
         vertical: selected.vertical, page_type: selected.page_type, region,
         target_count: count, ...(onlyStatus ? { only_status: onlyStatus } : {}),
@@ -587,7 +587,7 @@ function ImproveInner() {
 
   const load = React.useCallback(async (id: string) => {
     try {
-      const r = await axios.get(`${IBASE}/campaign/${id}`);
+      const r = await axios.get(`${getIBase()}/campaign/${id}`);
       setJob(r.data);
       return r.data as ImproveJob;
     } catch { return null; }
@@ -612,7 +612,7 @@ function ImproveInner() {
   const launchSection = React.useCallback(async (sec: SectionCard, n: number) => {
     setLaunching(true);
     try {
-      const r = await axios.post(`${IBASE}/section-campaign`, {
+      const r = await axios.post(`${getIBase()}/section-campaign`, {
         vertical: sec.vertical, page_type: sec.page_type, region, target_count: n, max_rounds: 3,
         ...(onlyStatus ? { only_status: onlyStatus } : {}),
       });
@@ -643,7 +643,7 @@ function ImproveInner() {
     if (!urls.length) { message.warning("Enter at least one target URL"); return; }
     setLaunching(true);
     try {
-      const r = await axios.post(`${IBASE}/campaign`, { target_urls: urls, max_rounds: 3 });
+      const r = await axios.post(`${getIBase()}/campaign`, { target_urls: urls, max_rounds: 3 });
       setJobId(r.data.job_id);
       setJob(null);
       message.success(`Campaign launched — ${r.data.n_targets} target(s), drift sample of ${r.data.sample_urls.length}`);
@@ -657,7 +657,7 @@ function ImproveInner() {
   const stop = async () => {
     if (!jobId) return;
     try {
-      await axios.post(`${IBASE}/campaign/${jobId}/stop`);
+      await axios.post(`${getIBase()}/campaign/${jobId}/stop`);
       message.info("Stop requested — finishing the current step");
     } catch { message.error("Failed to stop"); }
   };

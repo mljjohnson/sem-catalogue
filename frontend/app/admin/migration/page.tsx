@@ -8,9 +8,9 @@ import {
 import type { UploadFile } from "antd/es/upload";
 import { CloudUploadOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title, Text, Paragraph } = Typography;
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 const TOKEN_KEY = "admin_api_token";
 
 type BundledTable = {
@@ -93,7 +93,7 @@ export default function AdminMigrationPage() {
     setError(null);
     try {
       const res = await axios.get<BundledResponse>(
-        `${API_BASE}/admin/migration/bundled?scope=${scope}`,
+        `${getApiBase()}/admin/migration/bundled?scope=${scope}`,
         { headers: adminHeaders() },
       );
       setBundled(res.data);
@@ -110,7 +110,7 @@ export default function AdminMigrationPage() {
   const loadProdGap = React.useCallback(async () => {
     try {
       const res = await axios.get<ProdGapResponse>(
-        `${API_BASE}/admin/migration/prod-gap`,
+        `${getApiBase()}/admin/migration/prod-gap`,
         { headers: adminHeaders() },
       );
       setProdGap(res.data);
@@ -133,7 +133,7 @@ export default function AdminMigrationPage() {
     const poll = async () => {
       try {
         const res = await axios.get<RunPoll>(
-          `${API_BASE}/admin/migration/runs/${runId}?since=${offsetRef.current}`,
+          `${getApiBase()}/admin/migration/runs/${runId}?since=${offsetRef.current}`,
           { headers: adminHeaders() },
         );
         if (!active) return;
@@ -167,19 +167,19 @@ export default function AdminMigrationPage() {
       let res;
       if (kind === "apply") {
         res = await axios.post(
-          `${API_BASE}/admin/migration/apply-bundled`,
+          `${getApiBase()}/admin/migration/apply-bundled`,
           { scope, tables: selectedTables.length ? selectedTables : null },
           { headers: { ...adminHeaders(), "Content-Type": "application/json" } },
         );
       } else if (kind === "prod-gap") {
         res = await axios.post(
-          `${API_BASE}/admin/migration/apply-prod-gap`,
+          `${getApiBase()}/admin/migration/apply-prod-gap`,
           {},
           { headers: { ...adminHeaders(), "Content-Type": "application/json" } },
         );
       } else {
         res = await axios.post(
-          `${API_BASE}/admin/migration/upload-sql${uploadTable ? `?table=${encodeURIComponent(uploadTable)}` : ""}`,
+          `${getApiBase()}/admin/migration/upload-sql${uploadTable ? `?table=${encodeURIComponent(uploadTable)}` : ""}`,
           body,
           { headers: { ...adminHeaders(), "Content-Type": "multipart/form-data" } },
         );

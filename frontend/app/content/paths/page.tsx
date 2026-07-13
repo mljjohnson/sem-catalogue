@@ -7,10 +7,10 @@ import { Card, Typography, Table, Tag, Space, Button, Tooltip, Input, message } 
 import type { ColumnsType } from "antd/es/table";
 import { ArrowRightOutlined, SearchOutlined } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type PathStatus = "untested" | "in_progress" | "done" | "needs_work";
 
@@ -67,8 +67,8 @@ export default function PathsMatrixPage() {
     setLoading(true);
     try {
       const [combRes, statusRes] = await Promise.all([
-        fetch(`${API_BASE}/content-api/paths/known`).then((r) => r.json()),
-        fetch(`${API_BASE}/content-api/prompts/path-status`).then((r) => r.json()),
+        fetch(`${getApiBase()}/content-api/paths/known`).then((r) => r.json()),
+        fetch(`${getApiBase()}/content-api/prompts/path-status`).then((r) => r.json()),
       ]);
       setCombinations(combRes.combinations || []);
       setStatuses(statusRes.statuses || []);

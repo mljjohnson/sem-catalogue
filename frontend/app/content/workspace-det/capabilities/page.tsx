@@ -5,7 +5,7 @@ import Link from "next/link";
 import axios from "axios";
 import { Segmented, Spin, Empty, Tag, Tooltip, Alert, Typography } from "antd";
 import { AppstoreOutlined, TableOutlined, CreditCardOutlined } from "@ant-design/icons";
-import { WBASE } from "../../workspace/shared";
+import { getWBase } from "../../workspace/shared";
 
 const { Text } = Typography;
 
@@ -108,7 +108,7 @@ export default function CapabilityMapPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${WBASE}/capabilities`, { params: { engine, region } });
+      const r = await axios.get(`${getWBase()}/capabilities`, { params: { engine, region } });
       setData(r.data);
     } catch {
       setData(null);

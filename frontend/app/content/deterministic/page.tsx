@@ -26,11 +26,10 @@ import {
 } from "@ant-design/icons";
 import { GroupedCards, cardsByType, type Card_ } from "../cardsTable";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title, Paragraph } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const BETA = `${API_BASE}/content-api`;
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -159,7 +158,7 @@ export default function DeterministicPage() {
     if (st.status === "complete" && !fetchedFull.current.has(st.id)) {
       fetchedFull.current.add(st.id);
       try {
-        const r = await axios.get<FullRun>(`${BETA}/runs/${st.id}`);
+        const r = await axios.get<FullRun>(`${getApiBase()}/content-api/runs/${st.id}`);
         setFullRuns((m) => ({ ...m, [st.id]: r.data }));
       } catch {
         fetchedFull.current.delete(st.id);
@@ -168,7 +167,7 @@ export default function DeterministicPage() {
     if (TERMINAL.has(st.status) && !fetchedLlm.current.has(st.url)) {
       fetchedLlm.current.add(st.url);
       try {
-        const r = await axios.get<FullRun>(`${BETA}/runs/by-url`, {
+        const r = await axios.get<FullRun>(`${getApiBase()}/content-api/runs/by-url`, {
           params: { url: st.url, engine: "llm" },
         });
         setLlmRuns((m) => ({ ...m, [st.url]: r.data }));
@@ -182,7 +181,7 @@ export default function DeterministicPage() {
   const poll = React.useCallback(async (ids: number[]) => {
     if (ids.length === 0) return;
     try {
-      const r = await axios.get<{ runs: RunStatus[] }>(`${BETA}/runs/by-ids`, {
+      const r = await axios.get<{ runs: RunStatus[] }>(`${getApiBase()}/content-api/runs/by-ids`, {
         params: { ids: ids.join(",") },
       });
       const next: Record<number, RunStatus> = {};
@@ -219,7 +218,7 @@ export default function DeterministicPage() {
     fetchedLlm.current = new Set();
     try {
       const r = await axios.post<{ queued: number; runs: { id: number; url: string }[] }>(
-        `${BETA}/todo/catalogue`,
+        `${getApiBase()}/content-api/todo/catalogue`,
         { urls, engine: "deterministic", concurrency: 10 },
       );
       const ids = (r.data.runs || []).map((x: { id: number; url: string }) => x.id);

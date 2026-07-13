@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import axios from "axios";
 import { Card, Typography, Tag, Table, Skeleton, Space, Tooltip } from "antd";
 import { ExportOutlined } from "@ant-design/icons";
-import { CONTENT_API_BASE } from "../../../src/lib/api_content";
+import { getContentApiBase } from "../../../src/lib/api_content";
 import { formatListingPositionText } from "../../../src/lib/content_listing";
 import type { ContentPage, ListingDetail, StandalonePromotion } from "../../../src/types_content";
 
@@ -93,7 +93,7 @@ export default function ContentPageDetail() {
   React.useEffect(() => {
     async function load() {
       try {
-        const res = await axios.get<ContentPageResponse>(`${CONTENT_API_BASE}/pages/${pageId}`);
+        const res = await axios.get<ContentPageResponse>(`${getContentApiBase()}/pages/${pageId}`);
         if (res.data?.error) {
           setError(res.data.error);
         }

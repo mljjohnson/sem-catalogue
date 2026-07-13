@@ -19,11 +19,10 @@ import {
 import { ArrowLeftOutlined, ExportOutlined, DownloadOutlined } from "@ant-design/icons";
 import axios from "axios";
 import { GroupedCards, type Card_ } from "../../cardsTable";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const BETA = `${API_BASE}/content-api`;
 
 type PageReport = {
   page_id: string;
@@ -103,7 +102,7 @@ function ContentPageReportInner({
       setError(false);
       try {
         const qs = urlParam ? `?url=${encodeURIComponent(urlParam)}` : "";
-        const res = await axios.get<PageReport>(`${BETA}/pages/${encodeURIComponent(page_id)}${qs}`);
+        const res = await axios.get<PageReport>(`${getApiBase()}/content-api/pages/${encodeURIComponent(page_id)}${qs}`);
         if (!cancelled) setData(res.data);
       } catch (err) {
         if (cancelled) return;

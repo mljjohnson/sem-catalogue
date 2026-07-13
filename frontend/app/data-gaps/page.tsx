@@ -6,8 +6,8 @@ import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface GapURL {
   url: string;
@@ -49,7 +49,7 @@ export default function DataGapsPage() {
   const fetchDataGaps = async () => {
     setLoading(true);
     try {
-      const res = await axios.get<DataGapsResponse>(`${API_BASE}/data-gaps`);
+      const res = await axios.get<DataGapsResponse>(`${getApiBase()}/data-gaps`);
       setData(res.data);
     } catch (error) {
       console.error("Failed to fetch data gaps:", error);

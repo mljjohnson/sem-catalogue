@@ -4,10 +4,10 @@ import "@ant-design/v5-patch-for-react-19";
 import React from "react";
 import { Card, Typography, Tag, Space, Tabs, Collapse, Empty, message, Spin } from "antd";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title, Paragraph } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type PathAddendum = {
   page_type: string;
@@ -130,7 +130,7 @@ export default function PromptsInspectorPage() {
   const [loading, setLoading] = React.useState(true);
 
   React.useEffect(() => {
-    fetch(`${API_BASE}/content-api/prompts/structure`)
+    fetch(`${getApiBase()}/content-api/prompts/structure`)
       .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
       .then(setData)
       .catch((e) => {

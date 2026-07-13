@@ -6,7 +6,7 @@ import { Alert, Badge, Button, Card, Col, DatePicker, Descriptions, Input, messa
 import { ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import dayjs, { Dayjs } from "dayjs";
-import { API_BASE } from "@/src/lib/api";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title, Text } = Typography;
 const LABEL_COL_WIDTH = 360; // keep all stats tables aligned
@@ -134,7 +134,7 @@ export default function DailyTasksDashboard() {
   const fetchMetrics = async (d: Dayjs) => {
     setLoading(true);
     try {
-      const res = await axios.get<DailyMetricsResponse>(`${API_BASE}/metrics/daily`, {
+      const res = await axios.get<DailyMetricsResponse>(`${getApiBase()}/metrics/daily`, {
         params: { d: d.format("YYYY-MM-DD") },
       });
       setData(res.data);
@@ -150,7 +150,7 @@ export default function DailyTasksDashboard() {
   const fetchBigqueryStatus = async () => {
     setBigqueryLoading(true);
     try {
-      const res = await axios.get<BigQueryStatusResponse>(`${API_BASE}/metrics/bigquery-status`);
+      const res = await axios.get<BigQueryStatusResponse>(`${getApiBase()}/metrics/bigquery-status`);
       setBigqueryStatus(res.data);
     } catch (err) {
       setBigqueryStatus({
@@ -172,7 +172,7 @@ export default function DailyTasksDashboard() {
     setKillSwitchLoading(true);
     setKillSwitchError(null);
     try {
-      const res = await axios.get<DailyTasksKillSwitchState>(`${API_BASE}/metrics/daily-tasks-control`);
+      const res = await axios.get<DailyTasksKillSwitchState>(`${getApiBase()}/metrics/daily-tasks-control`);
       setKillSwitch(res.data);
     } catch (e) {
       console.error(e);
@@ -196,7 +196,7 @@ export default function DailyTasksDashboard() {
   const postRequestStop = async (note: string | null) => {
     setKillSwitchLoading(true);
     try {
-      await axios.post(`${API_BASE}/metrics/daily-tasks-control/request-stop`, { note: note || null });
+      await axios.post(`${getApiBase()}/metrics/daily-tasks-control/request-stop`, { note: note || null });
       message.success("Stop requested. The next database commit in the running job will abort.");
       setKillRequestModal(false);
       setKillActionNote("");
@@ -211,7 +211,7 @@ export default function DailyTasksDashboard() {
   const postClearStop = async () => {
     setKillSwitchLoading(true);
     try {
-      await axios.post(`${API_BASE}/metrics/daily-tasks-control/clear`, {});
+      await axios.post(`${getApiBase()}/metrics/daily-tasks-control/clear`, {});
       message.success("Stop flag cleared.");
       await fetchKillSwitch();
     } catch (e: any) {
@@ -245,7 +245,7 @@ export default function DailyTasksDashboard() {
   const fetchUrlsNotInBq = async () => {
     setNaBqModal({ open: true, loading: true, data: null });
     try {
-      const res = await axios.get<UrlsNotInBqResponse>(`${API_BASE}/metrics/urls-not-in-bq`);
+      const res = await axios.get<UrlsNotInBqResponse>(`${getApiBase()}/metrics/urls-not-in-bq`);
       setNaBqModal({ open: true, loading: false, data: res.data });
     } catch (e) {
       console.error("Failed to fetch URLs not in BQ:", e);
@@ -260,7 +260,7 @@ export default function DailyTasksDashboard() {
       if (statusCode !== null) {
         params.status_code = statusCode;
       }
-      const res = await axios.get<ZeroBrandsResponse>(`${API_BASE}/metrics/zero-brands-urls`, { params });
+      const res = await axios.get<ZeroBrandsResponse>(`${getApiBase()}/metrics/zero-brands-urls`, { params });
       setZeroBrandsModal({ open: true, loading: false, data: res.data, statusFilter: statusCode });
     } catch (error) {
       console.error("Failed to fetch zero brands URLs:", error);

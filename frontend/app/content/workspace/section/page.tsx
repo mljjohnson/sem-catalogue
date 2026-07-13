@@ -15,7 +15,7 @@ import {
   DownOutlined,
 } from "@ant-design/icons";
 import {
-  WBASE, CBASE, RBASE, IBASE, INVBASE, PageRow, PageStatus, StatusChip, StatusFunnel, STATUS_META,
+  getWBase, getCBase, getRBase, getIBase, getInvBase, PageRow, PageStatus, StatusChip, StatusFunnel, STATUS_META,
   STATUS_GROUPS, StatusGroupKey, statusGroupOf, groupCounts,
   urlLabel, ValidationReview, RunFull, verdictTag,
 } from "../shared";
@@ -106,7 +106,7 @@ function SectionViewInner() {
   const load = React.useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const r = await axios.get(`${WBASE}/sections/detail`, { params });
+      const r = await axios.get(`${getWBase()}/sections/detail`, { params });
       setDetail(r.data);
       return r.data as Detail;
     } catch {
@@ -199,14 +199,14 @@ function SectionViewInner() {
 
   const bulkCatalogue = () => runAction("catalogue", async () => {
     if (!selUrls.length) return;
-    await axios.post(`${CBASE}/todo/catalogue`, { urls: selUrls });
+    await axios.post(`${getCBase()}/todo/catalogue`, { urls: selUrls });
     message.success(`Queued ${selUrls.length} for cataloguing`);
     setTimeout(() => load(true), 1500);
   });
 
   const bulkValidate = () => runAction("validate", async () => {
     if (!selRunIds.length) { message.warning("Selected pages have no catalogued run to validate"); return; }
-    const r = await axios.post(`${WBASE}/validate-dual`, { run_ids: selRunIds });
+    const r = await axios.post(`${getWBase()}/validate-dual`, { run_ids: selRunIds });
     message.success(`Queued ${r.data.queued} dual validation(s)`);
     setTimeout(() => load(true), 800);
   });
@@ -214,7 +214,7 @@ function SectionViewInner() {
   const bulkApprove = () => runAction("approve", async () => {
     if (!selRunIds.length) { message.warning("No catalogued runs selected"); return; }
     await Promise.all(selRunIds.map((id) =>
-      axios.post(`${CBASE}/review/runs/${id}/human-review`, { status: "pass", reviewer: REVIEWER })));
+      axios.post(`${getCBase()}/review/runs/${id}/human-review`, { status: "pass", reviewer: REVIEWER })));
     message.success(`Approved ${selRunIds.length} run(s)`);
     await load(true);
   });
@@ -223,7 +223,7 @@ function SectionViewInner() {
   // skipped by cataloguing + heal. Reversible from the URL inventory page.
   const bulkBlock = () => runAction("block", async () => {
     if (!selUrls.length) return;
-    const r = await axios.post(`${INVBASE}/block`, { urls: selUrls, reason: "blocked from section view" });
+    const r = await axios.post(`${getInvBase()}/block`, { urls: selUrls, reason: "blocked from section view" });
     message.success(`Blocked ${r.data.blocked} URL(s)`);
     setSelected([]);
     await load(true);
@@ -232,7 +232,7 @@ function SectionViewInner() {
   const bulkFreeze = () => runAction("freeze", async () => {
     if (!selRunIds.length) { message.warning("No catalogued runs selected"); return; }
     const results = await Promise.allSettled(selRunIds.map((id) =>
-      axios.post(`${RBASE}/fixtures/capture`, { run_id: id, allow_unapproved: true })));
+      axios.post(`${getRBase()}/fixtures/capture`, { run_id: id, allow_unapproved: true })));
     const ok = results.filter((r) => r.status === "fulfilled").length;
     const failed = results.length - ok;
     if (ok) message.success(`Froze ${ok} golden${ok === 1 ? "" : "s"}`);
@@ -468,7 +468,7 @@ function PageDrawer({ runId, onClose, onChanged }: { runId: number | null; onClo
   const fetchRun = React.useCallback(async (id: number, silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const r = await axios.get(`${CBASE}/runs/${id}`);
+      const r = await axios.get(`${getCBase()}/runs/${id}`);
       setRun(r.data);
       return r.data as RunFull;
     } finally {
@@ -498,24 +498,24 @@ function PageDrawer({ runId, onClose, onChanged }: { runId: number | null; onClo
   };
 
   const validate = () => runId && act("validate", async () => {
-    await axios.post(`${CBASE}/runs/${runId}/validate-dual`, {});
+    await axios.post(`${getCBase()}/runs/${runId}/validate-dual`, {});
     await fetchRun(runId, true);
     message.info("Dual validation queued");
   });
   const approve = () => runId && act("approve", async () => {
-    await axios.post(`${CBASE}/review/runs/${runId}/human-review`, { status: "pass", reviewer: REVIEWER });
+    await axios.post(`${getCBase()}/review/runs/${runId}/human-review`, { status: "pass", reviewer: REVIEWER });
     await fetchRun(runId, true);
     message.success("Approved");
   });
   const freeze = () => runId && act("freeze", async () => {
-    await axios.post(`${RBASE}/fixtures/capture`, { run_id: runId, allow_unapproved: true });
+    await axios.post(`${getRBase()}/fixtures/capture`, { run_id: runId, allow_unapproved: true });
     await fetchRun(runId, true);
     message.success("Frozen as golden");
   });
   // Spot-check fix: heal just this page via a single-target manual campaign,
   // then jump to the improve view to watch the agent work.
   const fix = () => run && act("fix", async () => {
-    const r = await axios.post(`${IBASE}/campaign`, { target_urls: [run.url], max_rounds: 3 });
+    const r = await axios.post(`${getIBase()}/campaign`, { target_urls: [run.url], max_rounds: 3 });
     const newJob = r.data?.job_id;
     if (newJob) {
       message.success("Fix campaign launched — opening the heal view");

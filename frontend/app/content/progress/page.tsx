@@ -14,10 +14,10 @@ import {
   SwapOutlined, StopOutlined, ReloadOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type RunStatus =
   | "pending" | "running"
@@ -92,7 +92,7 @@ function ProgressPageInner() {
   const poll = React.useCallback(async () => {
     if (stoppedRef.current || !ids.length) return;
     try {
-      const res = await axios.get(`${API_BASE}/content-api/runs/by-ids`, {
+      const res = await axios.get(`${getApiBase()}/content-api/runs/by-ids`, {
         params: { ids: ids.join(",") },
         // Backend is under load while extractions are running — give it room.
         timeout: 30_000,

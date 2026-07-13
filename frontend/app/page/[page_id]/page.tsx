@@ -5,8 +5,8 @@ import "@ant-design/v5-patch-for-react-19";
 import { useParams, useSearchParams } from "next/navigation";
 import axios from "axios";
 import { Card, Typography, Tag, Table, Skeleton, Space, Select } from "antd";
+import { getApiBase } from "@/src/lib/api";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type HistoryItem = { extract_id: number; created_at: string; url: string };
 
@@ -28,7 +28,7 @@ export default function PageDetail() {
     async function loadHistory() {
       try {
         const res = await axios.get<{ items: HistoryItem[] }>(
-          `${API_BASE}/ai/extracts/${pageId}/history`
+          `${getApiBase()}/ai/extracts/${pageId}/history`
         );
         setHistory(res.data.items || []);
       } catch (err) {
@@ -47,8 +47,8 @@ export default function PageDetail() {
       try {
         const url =
           selectedExtractId !== undefined
-            ? `${API_BASE}/ai/extracts/${pageId}?extract_id=${selectedExtractId}`
-            : `${API_BASE}/ai/extracts/${pageId}`;
+            ? `${getApiBase()}/ai/extracts/${pageId}?extract_id=${selectedExtractId}`
+            : `${getApiBase()}/ai/extracts/${pageId}`;
         const res = await axios.get(url);
         if (res.data.error) {
           setError(res.data.message || res.data.error);

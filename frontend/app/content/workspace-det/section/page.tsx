@@ -14,7 +14,7 @@ import {
   AppstoreOutlined, StopOutlined, ExperimentOutlined, ClearOutlined,
 } from "@ant-design/icons";
 import {
-  WBASE, CBASE, INVBASE, PageRow, PageStatus, StatusChip, StatusFunnel, STATUS_META,
+  getWBase, getCBase, getInvBase, PageRow, PageStatus, StatusChip, StatusFunnel, STATUS_META,
   STATUS_GROUPS, StatusGroupKey, statusGroupOf, groupCounts,
   urlLabel,
 } from "../../workspace/shared";
@@ -157,7 +157,7 @@ function SectionViewInner() {
   const load = React.useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const r = await axios.get(`${WBASE}/sections/detail`, { params });
+      const r = await axios.get(`${getWBase()}/sections/detail`, { params });
       setDetail(r.data);
       return r.data as Detail;
     } catch {
@@ -174,7 +174,7 @@ function SectionViewInner() {
   // clears everything in-progress now (manual button after an abort); the silent
   // mount call uses a safe age so it never kills a genuinely-fresh run.
   const reapStale = React.useCallback(async (allNow: boolean) => {
-    const r = await axios.post(`${CBASE}/runs/reap-stale`, {
+    const r = await axios.post(`${getCBase()}/runs/reap-stale`, {
       older_than_minutes: allNow ? 0 : 15, engine: "deterministic",
     });
     return (r.data?.reaped as number) ?? 0;
@@ -269,7 +269,7 @@ function SectionViewInner() {
     if (!(await confirmLargeCatalogue(urls.length))) return 0;
     const CHUNK = 200;
     for (let i = 0; i < urls.length; i += CHUNK) {
-      await axios.post(`${CBASE}/todo/catalogue`, {
+      await axios.post(`${getCBase()}/todo/catalogue`, {
         urls: urls.slice(i, i + CHUNK), engine: "deterministic", concurrency: 20,
       });
     }
@@ -316,7 +316,7 @@ function SectionViewInner() {
 
   const bulkBlock = () => runAction("block", async () => {
     if (!selUrls.length) return;
-    const r = await axios.post(`${INVBASE}/block`, { urls: selUrls, reason: "blocked from deterministic section view" });
+    const r = await axios.post(`${getInvBase()}/block`, { urls: selUrls, reason: "blocked from deterministic section view" });
     message.success(`Blocked ${r.data.blocked} URL(s)`);
     setSelected([]);
     await load(true);

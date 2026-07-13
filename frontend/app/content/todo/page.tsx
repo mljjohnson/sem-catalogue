@@ -14,10 +14,10 @@ import {
   PlayCircleFilled, ExperimentOutlined, ThunderboltOutlined, CheckCircleFilled, CloseCircleFilled,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type Region = "us" | "uk" | "ca" | "au" | "all";
 
@@ -92,7 +92,7 @@ export default function TodoPage() {
   };
 
   React.useEffect(() => {
-    axios.get(`${API_BASE}/content-api/pages/facets`).then((r) => {
+    axios.get(`${getApiBase()}/content-api/pages/facets`).then((r) => {
       setVerticals(r.data.verticals || []);
       setCategories(r.data.primary_categories || []);
       setCategoriesByVertical(r.data.vertical_categories || {});
@@ -111,7 +111,7 @@ export default function TodoPage() {
       if (pageType) params.set("page_type", pageType);
       params.set("limit", String(pageSize));
       params.set("offset", String((page - 1) * pageSize));
-      const res = await axios.get(`${API_BASE}/content-api/todo?${params.toString()}`);
+      const res = await axios.get(`${getApiBase()}/content-api/todo?${params.toString()}`);
       setItems(res.data.items);
       setTotal(res.data.total);
     } catch (e) {
@@ -146,7 +146,7 @@ export default function TodoPage() {
     setSampleOpen(false);
     setLoading(true);
     try {
-      const res = await axios.post(`${API_BASE}/content-api/todo/sample`, {
+      const res = await axios.post(`${getApiBase()}/content-api/todo/sample`, {
         n: sampleN,
         region: sampleRegion,
         bucket: sampleBucket,
@@ -184,7 +184,7 @@ export default function TodoPage() {
       0, // sticky — we dismiss it manually
     );
     try {
-      const res = await axios.post(`${API_BASE}/content-api/todo/catalogue`, { urls });
+      const res = await axios.post(`${getApiBase()}/content-api/todo/catalogue`, { urls });
       const ids = (res.data.runs || []).map((r: { id: number }) => r.id).filter(Boolean);
       hide();
       message.success(`Queued ${res.data.queued} extractions — opening progress…`);
