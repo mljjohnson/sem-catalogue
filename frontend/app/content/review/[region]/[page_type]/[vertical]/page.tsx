@@ -35,10 +35,10 @@ import {
   FileSearchOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../../../../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title, Paragraph } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 // Module-level constants and poll helpers — kept outside React components so
 // they are never re-created during renders and cannot cause infinite loops.
@@ -57,7 +57,7 @@ function pollUntilDone(runIds: number[], onDone: () => void): void {
     attempts++;
     try {
       const res = await fetch(
-        `${API_BASE}/content-api/runs/by-ids?ids=${runIds.join(",")}`,
+        `${getApiBase()}/content-api/runs/by-ids?ids=${runIds.join(",")}`,
       );
       const data = await res.json();
       const runs: Array<{ id: number; status: string }> = data.runs || [];
@@ -83,7 +83,7 @@ function pollValidationDone(runIds: number[], onDone: () => void): void {
     attempts++;
     try {
       const res = await fetch(
-        `${API_BASE}/content-api/runs/by-ids?ids=${runIds.join(",")}`,
+        `${getApiBase()}/content-api/runs/by-ids?ids=${runIds.join(",")}`,
       );
       const data = await res.json();
       const runs: Array<{ id: number; validation_status: string | null }> = data.runs || [];
@@ -357,7 +357,7 @@ export default function ReviewPathDetailPage() {
     setLoading(true);
     try {
       const res = await fetch(
-        `${API_BASE}/content-api/review/paths/${pathBase}`,
+        `${getApiBase()}/content-api/review/paths/${pathBase}`,
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = (await res.json()) as PathDetail;
@@ -390,7 +390,7 @@ export default function ReviewPathDetailPage() {
     setWorking(true);
     try {
       const res = await fetch(
-        `${API_BASE}/content-api/review/paths/${pathBase}/seed`,
+        `${getApiBase()}/content-api/review/paths/${pathBase}/seed`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -416,7 +416,7 @@ export default function ReviewPathDetailPage() {
     setWorking(true);
     try {
       const res = await fetch(
-        `${API_BASE}/content-api/review/paths/${pathBase}/url`,
+        `${getApiBase()}/content-api/review/paths/${pathBase}/url`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -457,7 +457,7 @@ export default function ReviewPathDetailPage() {
       onOk: async () => {
         try {
           const res = await fetch(
-            `${API_BASE}/content-api/review/paths/${pathBase}/url?url=${encodeURIComponent(item.url)}`,
+            `${getApiBase()}/content-api/review/paths/${pathBase}/url?url=${encodeURIComponent(item.url)}`,
             { method: "DELETE" },
           );
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -473,7 +473,7 @@ export default function ReviewPathDetailPage() {
 
   const handleCatalogue = async (item: StageItem) => {
     try {
-      const res = await fetch(`${API_BASE}/content-api/runs/extract`, {
+      const res = await fetch(`${getApiBase()}/content-api/runs/extract`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -503,7 +503,7 @@ export default function ReviewPathDetailPage() {
       return;
     }
     try {
-      const res = await fetch(`${API_BASE}/content-api/runs/${item.latest_run_id}/validate`, {
+      const res = await fetch(`${getApiBase()}/content-api/runs/${item.latest_run_id}/validate`, {
         method: "POST",
       });
       if (!res.ok) {
@@ -539,7 +539,7 @@ export default function ReviewPathDetailPage() {
     try {
       const results = await Promise.allSettled(
         reviewable.map((t) =>
-          fetch(`${API_BASE}/content-api/review/runs/${t.latest_run_id}/human-review`, {
+          fetch(`${getApiBase()}/content-api/review/runs/${t.latest_run_id}/human-review`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status: formStatus, reviewer: formReviewer, notes: formNotes || null }),
@@ -585,7 +585,7 @@ export default function ReviewPathDetailPage() {
     try {
       const results = await Promise.allSettled(
         targets.map((t) =>
-          fetch(`${API_BASE}/content-api/runs/extract`, {
+          fetch(`${getApiBase()}/content-api/runs/extract`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ url: t.url, model, page_type, vertical }),
@@ -618,7 +618,7 @@ export default function ReviewPathDetailPage() {
     try {
       const results = await Promise.allSettled(
         targets.map((t) =>
-          fetch(`${API_BASE}/content-api/runs/${t.latest_run_id}/validate`, {
+          fetch(`${getApiBase()}/content-api/runs/${t.latest_run_id}/validate`, {
             method: "POST",
           }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); }),
         ),
@@ -667,7 +667,7 @@ export default function ReviewPathDetailPage() {
           const results = await Promise.allSettled(
             selectedItems.map((t) =>
               fetch(
-                `${API_BASE}/content-api/review/paths/${pathBase}/url?url=${encodeURIComponent(t.url)}`,
+                `${getApiBase()}/content-api/review/paths/${pathBase}/url?url=${encodeURIComponent(t.url)}`,
                 { method: "DELETE" },
               ).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); }),
             ),
@@ -688,7 +688,7 @@ export default function ReviewPathDetailPage() {
 
   const handlePathStatusSave = async () => {
     try {
-      const res = await fetch(`${API_BASE}/content-api/prompts/path-status`, {
+      const res = await fetch(`${getApiBase()}/content-api/prompts/path-status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

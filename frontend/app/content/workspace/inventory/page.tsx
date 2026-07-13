@@ -11,7 +11,7 @@ import {
   ReloadOutlined, StopOutlined, CheckCircleOutlined, ExportOutlined,
   SettingOutlined, DeleteOutlined, SearchOutlined, FilterOutlined,
 } from "@ant-design/icons";
-import { INVBASE, urlLabel } from "../shared";
+import { getInvBase, urlLabel } from "../shared";
 
 const { Text } = Typography;
 
@@ -87,7 +87,7 @@ function InventoryInner() {
 
   const loadOverview = React.useCallback(async (rg: Region) => {
     try {
-      const r = await axios.get(`${INVBASE}/overview`, { params: { region: rg } });
+      const r = await axios.get(`${getInvBase()}/overview`, { params: { region: rg } });
       setOverview(r.data);
     } catch { setOverview(null); }
   }, []);
@@ -95,7 +95,7 @@ function InventoryInner() {
   const loadPages = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${INVBASE}/pages`, {
+      const r = await axios.get(`${getInvBase()}/pages`, {
         params: {
           region,
           vertical: vertical ?? undefined,
@@ -137,7 +137,7 @@ function InventoryInner() {
 
   const blockSelected = () => runAction("block", async () => {
     if (!selUrls.length) return;
-    const r = await axios.post(`${INVBASE}/block`, { urls: selUrls, reason: "manually blocked" });
+    const r = await axios.post(`${getInvBase()}/block`, { urls: selUrls, reason: "manually blocked" });
     message.success(`Blocked ${r.data.blocked} URL(s)`);
     setSelected([]);
     refresh();
@@ -145,19 +145,19 @@ function InventoryInner() {
 
   const unblockSelected = () => runAction("unblock", async () => {
     if (!selUrls.length) return;
-    const r = await axios.post(`${INVBASE}/unblock`, { urls: selUrls });
+    const r = await axios.post(`${getInvBase()}/unblock`, { urls: selUrls });
     message.success(`Unblocked ${r.data.unblocked} URL(s)`);
     setSelected([]);
     refresh();
   });
 
   const blockOne = (p: InvPage) => runAction(`block-${p.page_id}`, async () => {
-    await axios.post(`${INVBASE}/block`, { page_ids: [p.page_id], reason: "manually blocked" });
+    await axios.post(`${getInvBase()}/block`, { page_ids: [p.page_id], reason: "manually blocked" });
     message.success("Blocked");
     refresh();
   });
   const unblockOne = (p: InvPage) => runAction(`unblock-${p.page_id}`, async () => {
-    await axios.post(`${INVBASE}/unblock`, { page_ids: [p.page_id] });
+    await axios.post(`${getInvBase()}/unblock`, { page_ids: [p.page_id] });
     message.success("Unblocked");
     refresh();
   });
@@ -407,7 +407,7 @@ function RulesDrawer({ open, onClose, onChanged }: { open: boolean; onClose: () 
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${INVBASE}/rules`);
+      const r = await axios.get(`${getInvBase()}/rules`);
       setRules(r.data.rules || []);
     } catch {
       message.error("Failed to load rules");
@@ -425,7 +425,7 @@ function RulesDrawer({ open, onClose, onChanged }: { open: boolean; onClose: () 
     if (!value.trim()) { message.warning("Enter a value"); return; }
     setBusy("create");
     try {
-      const r = await axios.post(`${INVBASE}/rules`, { field, value: value.trim(), reason: reason.trim() || undefined });
+      const r = await axios.post(`${getInvBase()}/rules`, { field, value: value.trim(), reason: reason.trim() || undefined });
       message.success(r.data.created ? "Rule created" : "Rule already existed");
       setAddOpen(false);
       resetForm();
@@ -441,7 +441,7 @@ function RulesDrawer({ open, onClose, onChanged }: { open: boolean; onClose: () 
   const remove = (id: number) => async () => {
     setBusy(`del-${id}`);
     try {
-      await axios.delete(`${INVBASE}/rules/${id}`);
+      await axios.delete(`${getInvBase()}/rules/${id}`);
       message.success("Rule deleted");
       await load();
       onChanged();

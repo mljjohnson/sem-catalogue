@@ -6,8 +6,8 @@ import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
 import { SettingOutlined, ExperimentOutlined, AppstoreOutlined } from "@ant-design/icons";
 import WhatsNewButton from "./WhatsNew";
+import { getApiBase } from "@/src/lib/api";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type AdminMeResponse = {
   authorized?: boolean;
@@ -23,7 +23,7 @@ export default function HeaderNav() {
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = token;
 
-    fetch(`${API_BASE}/admin/me`, {
+    fetch(`${getApiBase()}/admin/me`, {
       method: "GET",
       headers,
       credentials: "include",

@@ -10,7 +10,7 @@ import {
   FlagOutlined, CopyOutlined, CheckCircleOutlined, DeleteOutlined,
   ReloadOutlined, ExportOutlined, RedoOutlined,
 } from "@ant-design/icons";
-import { WBASE, urlLabel } from "../../workspace/shared";
+import { getWBase, urlLabel } from "../../workspace/shared";
 
 const { Text } = Typography;
 
@@ -93,7 +93,7 @@ export default function IssueBucketPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${WBASE}/issues`, { params: { status, engine: "deterministic" } });
+      const r = await axios.get(`${getWBase()}/issues`, { params: { status, engine: "deterministic" } });
       setData(r.data);
     } catch {
       setData(null);
@@ -115,7 +115,7 @@ export default function IssueBucketPage() {
 
   const resolve = async (id: number, next: string) => {
     try {
-      await axios.patch(`${WBASE}/issues/${id}`, { status: next });
+      await axios.patch(`${getWBase()}/issues/${id}`, { status: next });
       load();
     } catch {
       message.error("Update failed");
@@ -124,7 +124,7 @@ export default function IssueBucketPage() {
 
   const remove = async (id: number) => {
     try {
-      await axios.delete(`${WBASE}/issues/${id}`);
+      await axios.delete(`${getWBase()}/issues/${id}`);
       load();
     } catch {
       message.error("Delete failed");

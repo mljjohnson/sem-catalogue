@@ -7,6 +7,7 @@ import "@ant-design/v5-patch-for-react-19";
 import { Table, Card, Space, Spin, Tag, Tooltip, Typography, Modal, Button, Steps, Input, message, Popconfirm, Dropdown, Checkbox } from "antd";
 import type { MenuProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { getApiBase } from "@/src/lib/api";
 import {
   ExperimentOutlined,
   LinkOutlined,
@@ -40,8 +41,6 @@ import {
 
 const { Text } = Typography;
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 // Models available for cataloguing. Kept in sync with the review page's list —
 // if/when these diverge, hoist to a shared module under `frontend/lib/`.
@@ -1117,7 +1116,7 @@ function DetailView({
               <LinkOutlined /> Open page
             </a>
             <a
-              href={`${API_BASE}/content-api/runs/${run.id}/s3-html`}
+              href={`${getApiBase()}/content-api/runs/${run.id}/s3-html`}
               target="_blank" rel="noreferrer"
               title="Live-pulls the archived HTML from S3 (no local copy stored)"
               style={{
@@ -1406,7 +1405,7 @@ function PipelineModal({ open, onClose }: { open: boolean; onClose: () => void }
 
   useEffect(() => {
     if (!open || data) return;
-    fetch(`${API_BASE}/content-api/pipeline`)
+    fetch(`${getApiBase()}/content-api/pipeline`)
       .then((r) => r.json())
       .then(setData)
       .catch(console.error);
@@ -1625,7 +1624,7 @@ function EvalsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   useEffect(() => {
     if (!open) return;
     setLoading(true);
-    fetch(`${API_BASE}/content-api/evals`)
+    fetch(`${getApiBase()}/content-api/evals`)
       .then((r) => r.json())
       .then((d) => { setData(d); setLoading(false); })
       .catch(() => setLoading(false));
@@ -1846,7 +1845,7 @@ function ContentBetaPageInner() {
     }
     if (runs.length === 0 && loading) return; // wait for list
     // Fetch the run directly if it's not in the list
-    fetch(`${API_BASE}/content-api/runs/${id}`)
+    fetch(`${getApiBase()}/content-api/runs/${id}`)
       .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Run>; })
       .then((run) => setSelected({ run, index: 0 }))
       .catch(() => message.error(`Run #${id} not found`));
@@ -1865,7 +1864,7 @@ function ContentBetaPageInner() {
     if (!url) return;
     if (historyByUrl[url] !== undefined) return; // cached
     setHistoryLoadingUrl(url);
-    fetch(`${API_BASE}/content-api/runs?url=${encodeURIComponent(url)}&limit=50`)
+    fetch(`${getApiBase()}/content-api/runs?url=${encodeURIComponent(url)}&limit=50`)
       .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Run[]>; })
       .then((rows) => setHistoryByUrl((prev) => ({ ...prev, [url]: rows })))
       .catch(() => setHistoryByUrl((prev) => ({ ...prev, [url]: [] })))
@@ -1923,7 +1922,7 @@ function ContentBetaPageInner() {
 
   const loadRunsList = React.useCallback(() => {
     setLoading(true);
-    fetch(`${API_BASE}/content-api/runs?limit=20`)
+    fetch(`${getApiBase()}/content-api/runs?limit=20`)
       .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Run[]>; })
       // API returns newest-first; preserve that so new runs and DB order both appear at the top.
       .then((data) => {
@@ -1949,7 +1948,7 @@ function ContentBetaPageInner() {
       const id = Number(targetId);
       if (!Number.isNaN(id)) {
         setLoading(true);
-        fetch(`${API_BASE}/content-api/runs/${id}`)
+        fetch(`${getApiBase()}/content-api/runs/${id}`)
           .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Run>; })
           .then((run) => {
             // Seed the runs array with just this one so the detail view's
@@ -2002,7 +2001,7 @@ function ContentBetaPageInner() {
     const tick = async () => {
       if (stopped) return;
       try {
-        const r = await fetch(`${API_BASE}/content-api/runs/${runId}`);
+        const r = await fetch(`${getApiBase()}/content-api/runs/${runId}`);
         if (!r.ok) return;
         const updated = (await r.json()) as Run;
         const status = (updated.debug as { status?: string } | undefined)?.status;
@@ -2056,7 +2055,7 @@ function ContentBetaPageInner() {
         init.headers = { "Content-Type": "application/json" };
         init.body = JSON.stringify({ model: modelOverride });
       }
-      const r = await fetch(`${API_BASE}/content-api/runs/${runId}/validate`, init);
+      const r = await fetch(`${getApiBase()}/content-api/runs/${runId}/validate`, init);
       if (!r.ok) {
         const detail = await r.json().catch(() => ({}));
         throw new Error(detail.detail || `HTTP ${r.status}`);
@@ -2075,7 +2074,7 @@ function ContentBetaPageInner() {
       const tick = async () => {
         if (stopped) return;
         try {
-          const res = await fetch(`${API_BASE}/content-api/runs/${runId}`);
+          const res = await fetch(`${getApiBase()}/content-api/runs/${runId}`);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const updated = (await res.json()) as Run;
           const status = updated.validation?.status;
@@ -2109,7 +2108,7 @@ function ContentBetaPageInner() {
 
   const handleDelete = async (runId: number) => {
     try {
-      const r = await fetch(`${API_BASE}/content-api/runs/${runId}`, { method: "DELETE" });
+      const r = await fetch(`${getApiBase()}/content-api/runs/${runId}`, { method: "DELETE" });
       if (!r.ok) {
         const detail = await r.json().catch(() => ({}));
         throw new Error(detail.detail || `HTTP ${r.status}`);
@@ -2135,7 +2134,7 @@ function ContentBetaPageInner() {
   const handleRecatalogue = async (run: Run, modelOverride?: string, forceLive?: boolean) => {
     const model = modelOverride || run.model_name;
     try {
-      const r = await fetch(`${API_BASE}/content-api/runs/extract`, {
+      const r = await fetch(`${getApiBase()}/content-api/runs/extract`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: run.url, model, force_live: forceLive ?? false }),
@@ -2184,7 +2183,7 @@ function ContentBetaPageInner() {
     setRunning(true);
     await requestNotifPermission();
     try {
-      const r = await fetch(`${API_BASE}/content-api/runs/extract`, {
+      const r = await fetch(`${getApiBase()}/content-api/runs/extract`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),

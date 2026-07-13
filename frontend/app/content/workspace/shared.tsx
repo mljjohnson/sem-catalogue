@@ -10,13 +10,29 @@ import {
 
 const { Text, Paragraph } = Typography;
 
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-export const CBASE = `${API_BASE}/content-api`;
-export const WBASE = `${API_BASE}/workspace-api`;
-export const RBASE = `${API_BASE}/regression-api`;
-export const IBASE = `${API_BASE}/improve-api`;
-export const INVBASE = `${API_BASE}/inventory-api`;
+import { getApiBase } from "@/src/lib/api";
+
+export { getApiBase };
+
+export function getCBase(): string {
+  return `${getApiBase()}/content-api`;
+}
+
+export function getWBase(): string {
+  return `${getApiBase()}/workspace-api`;
+}
+
+export function getRBase(): string {
+  return `${getApiBase()}/regression-api`;
+}
+
+export function getIBase(): string {
+  return `${getApiBase()}/improve-api`;
+}
+
+export function getInvBase(): string {
+  return `${getApiBase()}/inventory-api`;
+}
 
 // ─── status model (mirrors routes_workspace.STATUS_ORDER) ───────────────────────
 

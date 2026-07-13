@@ -9,6 +9,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 import {
   SearchOutlined, DownloadOutlined, ArrowLeftOutlined,
   FileTextOutlined, ShoppingOutlined, RightOutlined,
@@ -16,7 +17,6 @@ import {
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -98,7 +98,7 @@ function scopeParams(scope: Scope): Record<string, string> | null {
 function buildExportUrl(params: Record<string, string>): string {
   const usp = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => { if (v) usp.set(k, v); });
-  return `${API_BASE}/content-api/pid-report/export.csv?${usp.toString()}`;
+  return `${getApiBase()}/content-api/pid-report/export.csv?${usp.toString()}`;
 }
 
 // ─── overview (card navigation) ─────────────────────────────────────────────────
@@ -219,7 +219,7 @@ function Overview({
     let cancelled = false;
     setLoading(true);
     axios
-      .get(`${API_BASE}/content-api/pid-report/overview?region=${region}`)
+      .get(`${getApiBase()}/content-api/pid-report/overview?region=${region}`)
       .then((res) => {
         if (cancelled) return;
         setData(res.data.verticals || []);
@@ -490,7 +490,7 @@ function Detail({
   const sp = scopeParams(scope);
 
   React.useEffect(() => {
-    axios.get(`${API_BASE}/content-api/pages/facets`).then((r) => setNetworks(r.data.networks || [])).catch(() => {});
+    axios.get(`${getApiBase()}/content-api/pages/facets`).then((r) => setNetworks(r.data.networks || [])).catch(() => {});
   }, []);
 
   React.useEffect(() => { setPage(1); }, [view, component, network, region]);
@@ -512,7 +512,7 @@ function Detail({
     setError(null);
     const endpoint = view === "pages" ? "pages" : "products";
     axios
-      .get(`${API_BASE}/content-api/pid-report/${endpoint}?${buildParams({ limit: pageSize, offset: (page - 1) * pageSize })}`)
+      .get(`${getApiBase()}/content-api/pid-report/${endpoint}?${buildParams({ limit: pageSize, offset: (page - 1) * pageSize })}`)
       .then((res) => {
         if (cancelled) return;
         if (view === "pages") setPageRows(res.data.items || []);
@@ -529,7 +529,7 @@ function Detail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, component, network, region, page, pageSize, scope.sub_vertical, scope.vertical]);
 
-  const exportUrl = `${API_BASE}/content-api/pid-report/export.csv?${buildParams()}`;
+  const exportUrl = `${getApiBase()}/content-api/pid-report/export.csv?${buildParams()}`;
 
   const pageColumns: ColumnsType<PageRow> = [
     {

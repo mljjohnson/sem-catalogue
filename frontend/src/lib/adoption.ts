@@ -1,5 +1,5 @@
 import axios from "axios";
-import { API_BASE } from "./api";
+import { getApiBase } from "./api";
 
 export type Granularity = "daily" | "weekly" | "monthly";
 
@@ -41,7 +41,7 @@ export async function fetchAdoptionData(params: {
     searchParams.set("exclude_dev_users", "true");
   }
 
-  const url = `${API_BASE}/adoption/data?${searchParams.toString()}`;
+  const url = `${getApiBase()}/adoption/data?${searchParams.toString()}`;
   const { data } = await axios.get<AdoptionResponse>(url);
   return data;
 }

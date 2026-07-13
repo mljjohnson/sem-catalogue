@@ -9,6 +9,7 @@ import { CopyOutlined, ExportOutlined, LinkOutlined, SearchOutlined, BarcodeOutl
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
 import Image from "next/image";
+import { getApiBase } from "@/src/lib/api";
 
 // Logo mapping for different domains
 const DOMAIN_LOGOS: Record<string, string> = {
@@ -106,7 +107,6 @@ type Filters = {
   sort?: string;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 export default function HomePage() {
   const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null, page_status: "Active" });
@@ -146,7 +146,7 @@ export default function HomePage() {
         sort: filters.sort || "last_seen:desc",
       }
     );
-    const res = await axios.get<PagesResponse>(`${API_BASE}/pages?${query}`);
+    const res = await axios.get<PagesResponse>(`${getApiBase()}/pages?${query}`);
     setData(res.data);
     setLoading(false);
   }, [filters]);
@@ -159,7 +159,7 @@ export default function HomePage() {
   React.useEffect(() => {
     const trackDashboardView = async () => {
       try {
-        await axios.post(`${API_BASE}/track/dashboard`, {}, {
+        await axios.post(`${getApiBase()}/track/dashboard`, {}, {
           headers: {
             'Authorization': typeof window !== 'undefined' ? localStorage.getItem('auth_token') || '' : ''
           }
@@ -177,8 +177,8 @@ export default function HomePage() {
     (async () => {
       try {
         const [facetsRes, groupsRes] = await Promise.all([
-          axios.get(`${API_BASE}/facets`),
-          axios.get(`${API_BASE}/page-groups`)
+          axios.get(`${getApiBase()}/facets`),
+          axios.get(`${getApiBase()}/page-groups`)
         ]);
         setFacets({
           brands: facetsRes.data?.brands || [],
@@ -543,7 +543,7 @@ export default function HomePage() {
         sort: filters.sort || "last_seen:desc",
       }
     );
-    return `${API_BASE}/pages/export.csv?${query}`;
+    return `${getApiBase()}/pages/export.csv?${query}`;
   })();
 
   const exportFullUrl = (() => {
@@ -566,7 +566,7 @@ export default function HomePage() {
         sort: filters.sort || "last_seen:desc",
       }
     );
-    return `${API_BASE}/pages/export-full.csv?${query}`;
+    return `${getApiBase()}/pages/export-full.csv?${query}`;
   })();
 
   return (

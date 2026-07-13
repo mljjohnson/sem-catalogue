@@ -13,7 +13,7 @@ import {
   ThunderboltOutlined, DownOutlined, RobotOutlined, DownloadOutlined,
 } from "@ant-design/icons";
 import {
-  CBASE, RBASE, IBASE, DualValidation, ValidationReview, verdictTag, urlLabel,
+  getCBase, getRBase, getIBase, DualValidation, ValidationReview, verdictTag, urlLabel,
 } from "../shared";
 import { GroupedCards, Card_ } from "../../cardsTable";
 
@@ -82,7 +82,7 @@ function RunDetailInner() {
     if (!id) return null;
     if (!silent) setLoading(true);
     try {
-      const r = await axios.get(`${CBASE}/runs/${id}`);
+      const r = await axios.get(`${getCBase()}/runs/${id}`);
       setRun(r.data);
       return r.data as RunDetail;
     } catch {
@@ -102,7 +102,7 @@ function RunDetailInner() {
     if (!url) return;
     setHistoryLoading(true);
     try {
-      const r = await axios.get(`${CBASE}/runs`, { params: { url, limit: 50, slim: 1 } });
+      const r = await axios.get(`${getCBase()}/runs`, { params: { url, limit: 50, slim: 1 } });
       const rows: RunSummary[] = (r.data || []).slice().sort(
         (a: RunSummary, b: RunSummary) => (b.run_at || "").localeCompare(a.run_at || ""),
       );
@@ -144,7 +144,7 @@ function RunDetailInner() {
 
   const recatalogue = (forceLive: boolean) => act("recatalogue", async () => {
     if (!run) return;
-    const r = await axios.post(`${CBASE}/runs/extract`, {
+    const r = await axios.post(`${getCBase()}/runs/extract`, {
       url: run.url, model: run.model_name, force_live: forceLive,
     });
     const newId = r.data?.id;
@@ -160,17 +160,17 @@ function RunDetailInner() {
     }
   });
   const validate = (forceLive: boolean) => act("validate", async () => {
-    await axios.post(`${CBASE}/runs/${id}/validate-dual`, { force_live: forceLive });
+    await axios.post(`${getCBase()}/runs/${id}/validate-dual`, { force_live: forceLive });
     await fetchRun(true);
     message.info(forceLive ? "Dual validation queued (live ScrapingBee)" : "Dual validation queued");
   });
   const approve = () => act("approve", async () => {
-    await axios.post(`${CBASE}/review/runs/${id}/human-review`, { status: "pass", reviewer: REVIEWER });
+    await axios.post(`${getCBase()}/review/runs/${id}/human-review`, { status: "pass", reviewer: REVIEWER });
     await fetchRun(true);
     message.success("Approved");
   });
   const freeze = () => act("freeze", async () => {
-    await axios.post(`${RBASE}/fixtures/capture`, { run_id: Number(id), allow_unapproved: true });
+    await axios.post(`${getRBase()}/fixtures/capture`, { run_id: Number(id), allow_unapproved: true });
     await fetchRun(true);
     message.success("Frozen as golden");
   });
@@ -179,7 +179,7 @@ function RunDetailInner() {
   // campaign). Jump to the improve view to watch it diagnose + edit.
   const fix = () => act("fix", async () => {
     if (!run) return;
-    const r = await axios.post(`${IBASE}/campaign`, {
+    const r = await axios.post(`${getIBase()}/campaign`, {
       target_urls: [run.url], model: run.model_name, max_rounds: 3,
     });
     const newJob = r.data?.job_id;
@@ -396,10 +396,10 @@ function RunDetailInner() {
         }
         extra={
           <Space size="middle">
-            <a href={`${CBASE}/runs/${run.id}/s3-html?download=1`} style={{ fontSize: 12 }}>
+            <a href={`${getCBase()}/runs/${run.id}/s3-html?download=1`} style={{ fontSize: 12 }}>
               <DownloadOutlined style={{ fontSize: 11 }} /> Download HTML
             </a>
-            <a href={`${CBASE}/runs/${run.id}/s3-html`} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+            <a href={`${getCBase()}/runs/${run.id}/s3-html`} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
               Open in new tab <ExportOutlined style={{ fontSize: 11 }} />
             </a>
           </Space>
@@ -410,7 +410,7 @@ function RunDetailInner() {
         {htmlOpen && (
           <iframe
             title={`s3-html-${run.id}`}
-            src={`${CBASE}/runs/${run.id}/s3-html`}
+            src={`${getCBase()}/runs/${run.id}/s3-html`}
             style={{ width: "100%", height: "100%", border: "none" }}
             sandbox="allow-same-origin allow-popups"
           />

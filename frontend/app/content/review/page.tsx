@@ -26,10 +26,10 @@ import {
   ClockCircleOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type PathStatus = "untested" | "in_progress" | "done" | "needs_work";
 
@@ -142,7 +142,7 @@ export default function ReviewMatrixPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/content-api/review/paths`).then((r) => r.json());
+      const res = await fetch(`${getApiBase()}/content-api/review/paths`).then((r) => r.json());
       setCombos(res.combinations || []);
     } catch (e) {
       console.error("Failed to load review matrix", e);

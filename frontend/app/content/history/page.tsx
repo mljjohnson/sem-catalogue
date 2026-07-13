@@ -12,10 +12,10 @@ import {
   LinkOutlined, ExperimentOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type Verdict = "pass" | "issues_found" | "fail" | null;
 
@@ -102,7 +102,7 @@ export default function ValidationHistoryPage() {
   const fetchData = React.useCallback(async () => {
     setLoading(true);
     try {
-      const data = await fetchJSON(`${API_BASE}/content-api/runs/validated?limit=500`);
+      const data = await fetchJSON(`${getApiBase()}/content-api/runs/validated?limit=500`);
       setItems((data || []).map(runToHistoryRow));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

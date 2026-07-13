@@ -14,11 +14,10 @@ import {
   WarningOutlined, SafetyCertificateOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title, Paragraph } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const CBASE = `${API_BASE}/content-api`;
 
 // ─── types (mirror dual_validate.py output) ─────────────────────────────────────
 
@@ -309,7 +308,7 @@ export default function DualQaPage() {
 
   const fetchRun = React.useCallback(async (id: number): Promise<RunDict | null> => {
     try {
-      const r = await axios.get(`${CBASE}/runs/${id}`);
+      const r = await axios.get(`${getApiBase()}/content-api/runs/${id}`);
       return r.data as RunDict;
     } catch {
       return null;
@@ -349,7 +348,7 @@ export default function DualQaPage() {
     if (!id) { message.warning("Enter a run ID"); return; }
     setStarting(true);
     try {
-      const r = await axios.post(`${CBASE}/runs/${id}/validate-dual`, model ? { model } : {});
+      const r = await axios.post(`${getApiBase()}/content-api/runs/${id}/validate-dual`, model ? { model } : {});
       setRun(r.data as RunDict);
       startPolling(id);
       message.info("Dual validation queued — running screenshot + HTML checkers");
