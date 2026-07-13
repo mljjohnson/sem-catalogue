@@ -365,14 +365,24 @@ async def adoption_mi_export(
     range: Literal["7d", "30d", "90d", "365d", "all"] = Query("30d"),
     granularity: Literal["daily", "weekly", "monthly"] = Query("daily"),
     hideDevUsers: bool = Query(True, alias="hideDevUsers"),
+    route_prefix: Optional[str] = Query(
+        None,
+        description="Limit to app routes under this path, e.g. /sem or /content",
+    ),
+    slug: Optional[str] = Query(
+        None,
+        description="Tool slug echoed in the response (default: sem-catalogue)",
+    ),
 ):
     """Return sem-catalogue adoption data in the ToolAdoption shape.
 
     Aggregates rows from `page_views`, with per-period totals (events,
     unique users, hours saved) and a leaderboard of the top 25 users in the
-    selected window.
+    selected window. Pass route_prefix to scope to SEM (/sem) or content
+    (/content) surfaces within the catalogue app.
     """
     cutoff = _mi_range_to_from(range)
+    export_slug = slug.strip() if slug and slug.strip() else _MI_SLUG
 
     with get_session() as session:
         q = select(PageView.viewed_at, PageView.user_name, PageView.user_email)
@@ -383,6 +393,14 @@ async def adoption_mi_export(
                 PageView.user_name.is_(None),
                 ~PageView.user_name.in_(DEV_USERS),
             ))
+        q = _apply_common_filters(
+            q,
+            start_dt=None,
+            end_dt=None,
+            user_name=None,
+            exclude_dev_users=False,
+            route_prefix=route_prefix,
+        )
         rows = session.execute(q).fetchall()
 
     # Bucket the raw rows in Python so granularity logic stays in one place
@@ -442,7 +460,7 @@ async def adoption_mi_export(
         r["lastSeenAt"] = r["lastEventAt"]
 
     return {
-        "slug":         _MI_SLUG,
+        "slug":         export_slug,
         "range":        range,
         "granularity":  granularity,
         "hideDevUsers": hideDevUsers,
