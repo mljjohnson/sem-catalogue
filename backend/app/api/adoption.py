@@ -22,7 +22,9 @@ HOURS_PER_VIEW = 0.167
 ROUTE_LABELS: dict[str, str] = {
     "/": "Catalogue home",
     "/sem": "SEM Catalogue",
+    "/sem-catalogue": "SEM Catalogue (legacy)",
     "/content": "Catalogued content",
+    "/content-beta": "Catalogued content (legacy)",
     "/content/workspace-det": "Cataloguing workspace",
     "/content/workspace": "Cataloguing workspace (LLM)",
     "/page-views": "Page views dashboard",
@@ -39,13 +41,63 @@ ROUTE_LABELS: dict[str, str] = {
 def _page_label(route_path: str | None, page_id: str) -> str:
     """Human-readable page label for adoption tables."""
     if route_path:
-        return ROUTE_LABELS.get(route_path, route_path)
+        if route_path in ROUTE_LABELS:
+            return ROUTE_LABELS[route_path]
+        if route_path.startswith("/sem-catalogue"):
+            return ROUTE_LABELS["/sem-catalogue"]
+        if route_path.startswith("/content-beta"):
+            return ROUTE_LABELS["/content-beta"]
+        return route_path
     if page_id == "dashboard":
         return ROUTE_LABELS["/sem"]
     if page_id.startswith("route:"):
         path = page_id.removeprefix("route:")
-        return ROUTE_LABELS.get(path, path)
+        if path in ROUTE_LABELS:
+            return ROUTE_LABELS[path]
+        if path.startswith("/sem-catalogue"):
+            return ROUTE_LABELS["/sem-catalogue"]
+        if path.startswith("/content-beta"):
+            return ROUTE_LABELS["/content-beta"]
+        return path
     return f"SEM page ({page_id[:12]}…)" if len(page_id) > 12 else f"SEM page ({page_id})"
+
+
+def _catalogue_surface(route_path: str | None, page_id: str) -> str:
+    """Classify a page view as sem, content, or other (e.g. per-page SEM detail)."""
+    if route_path:
+        if route_path.startswith("/content") or route_path.startswith("/content-beta"):
+            return "content"
+        if route_path.startswith("/sem") or route_path.startswith("/sem-catalogue"):
+            return "sem"
+    if page_id == "dashboard":
+        return "sem"
+    pid = page_id or ""
+    if pid.startswith("route:/content") or pid.startswith("route:/content-beta"):
+        return "content"
+    if pid.startswith("route:/sem") or pid.startswith("route:/sem-catalogue"):
+        return "sem"
+    return "other"
+
+
+def _route_prefix_clauses(prefix: str) -> list:
+    """SQL OR clauses for catalogue surface filters (/sem includes legacy paths)."""
+    prefix = prefix.rstrip("/") or "/"
+    if prefix == "/sem":
+        return [
+            PageView.route_path.like("/sem%"),
+            PageView.route_path.like("/sem-catalogue%"),
+            PageView.page_id == "dashboard",
+            PageView.page_id.like("route:/sem%"),
+            PageView.page_id.like("route:/sem-catalogue%"),
+        ]
+    if prefix == "/content":
+        return [
+            PageView.route_path.like("/content%"),
+            PageView.route_path.like("/content-beta%"),
+            PageView.page_id.like("route:/content%"),
+            PageView.page_id.like("route:/content-beta%"),
+        ]
+    return [PageView.route_path.like(f"{prefix}%")]
 
 
 def _apply_common_filters(
@@ -69,10 +121,7 @@ def _apply_common_filters(
             ~PageView.user_name.in_(DEV_USERS),
         ))
     if route_prefix and route_prefix.strip():
-        prefix = route_prefix.strip().rstrip("/") or "/"
-        clauses = [PageView.route_path.like(f"{prefix}%")]
-        if prefix == "/sem":
-            clauses.append(PageView.page_id == "dashboard")
+        clauses = _route_prefix_clauses(route_prefix.strip())
         q = q.where(or_(*clauses))
     return q
 
@@ -106,35 +155,27 @@ async def get_adoption_data(
     date_range: Literal["7d", "month", "3m", "6m", "year", "all"] = Query("3m"),
     user_name: Optional[str] = Query(None, description="Filter by specific user"),
     exclude_dev_users: bool = Query(False, description="Exclude development users"),
+    route_prefix: Optional[str] = Query(
+        None,
+        description="Filter by catalogue surface: /sem or /content",
+    ),
 ):
     """
     Get adoption tracking data aggregated by time period.
     Returns time series + summary stats + unique users list.
     """
+    start_dt, end_dt = _date_range_filter(date_range)
+
     with get_session() as session:
-        # Base query
         base = select(PageView.viewed_at, PageView.user_name).select_from(PageView)
-
-        # Date range
-        start_dt, end_dt = _date_range_filter(date_range)
-        if start_dt is not None:
-            base = base.where(PageView.viewed_at >= start_dt)
-        if end_dt is not None:
-            base = base.where(PageView.viewed_at <= end_dt)
-
-        # User filter
-        if user_name and user_name.strip():
-            base = base.where(PageView.user_name == user_name.strip())
-
-        # Exclude dev users
-        if exclude_dev_users and DEV_USERS:
-            base = base.where(
-                or_(
-                    PageView.user_name.is_(None),
-                    ~PageView.user_name.in_(DEV_USERS),
-                )
-            )
-
+        base = _apply_common_filters(
+            base,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            user_name=user_name,
+            exclude_dev_users=exclude_dev_users,
+            route_prefix=route_prefix,
+        )
         rows = session.execute(base).fetchall()
 
     # Aggregate in Python for portability
@@ -191,15 +232,17 @@ async def get_adoption_data(
     num_periods = len(period_data) or 1
     avg_per_period = round(total_pages / num_periods, 1) if num_periods else 0
 
-    # Unique users list (for dropdown) - use same date range and exclude_dev, but not user filter
+    # Unique users list (for dropdown) - same window/surface, no user filter
     with get_session() as session:
         users_q = select(PageView.user_name).where(PageView.user_name.isnot(None)).distinct()
-        if start_dt:
-            users_q = users_q.where(PageView.viewed_at >= start_dt)
-        if end_dt:
-            users_q = users_q.where(PageView.viewed_at <= end_dt)
-        if exclude_dev_users and DEV_USERS:
-            users_q = users_q.where(~PageView.user_name.in_(DEV_USERS))
+        users_q = _apply_common_filters(
+            users_q,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            user_name=None,
+            exclude_dev_users=exclude_dev_users,
+            route_prefix=route_prefix,
+        )
         user_rows = session.execute(users_q).fetchall()
     unique_users_list = sorted({str(r[0]).strip() for r in user_rows if r[0] and str(r[0]).strip()})
 
@@ -261,6 +304,7 @@ async def get_adoption_events(
             "routePath": row.route_path,
             "pageId": row.page_id,
             "pageLabel": _page_label(row.route_path, row.page_id),
+            "surface": _catalogue_surface(row.route_path, row.page_id),
         }
         for row in rows
     ]

@@ -2995,6 +2995,12 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
 - **All frontend API callers** migrated from hardcoded `NEXT_PUBLIC_API_URL` constants to `getApiBase()` (or workspace getters `getCBase()`, `getWBase()`, etc. in `workspace/shared.tsx`).
 - **Why:** Prod users on `www.marketplaceinnovate.co` hit cross-origin requests to bare `marketplaceinnovate.co/sem-api` → ALB auth redirect with no CORS headers. Same-origin fixes both hostnames without env churn.
 
+## 2026-07-14 — page-views SEM vs Content filter
+
+- **`frontend/app/page-views/page.tsx`** — Catalogue segmented filter (All / SEM / Content); passes `route_prefix` to chart, events, and breakdown APIs; Surface column on recent activity.
+- **`backend/app/api/adoption.py`** — `GET /adoption/data` accepts `route_prefix`; SEM filter includes legacy `/sem-catalogue` paths and `page_id=dashboard`; `_catalogue_surface()` on events for display tags.
+- **Why:** User wanted to split adoption on `/catalogue/page-views` without losing pre-migration `/sem-catalogue` traffic.
+
 ## 2026-07-01 — prod-gap one-click migration
 
   - **`apply_prod_gap()`** now loads data from bundled seeds **or** live staging copy (`STAGING_MYSQL_*` on backend). Skips tables that already have rows. Export all: `export_migration_files.py --scope all`.
