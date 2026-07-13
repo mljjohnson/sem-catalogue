@@ -37,8 +37,12 @@ import {
 
 import {
   fetchAdoptionData,
+  fetchAdoptionEvents,
+  fetchAdoptionPageBreakdown,
   type AdoptionTimePoint,
   type AdoptionResponse,
+  type AdoptionEvent,
+  type AdoptionPageBreakdown,
   type Granularity,
   type DateRange,
 } from "@/src/lib/adoption";
@@ -78,6 +82,12 @@ function formatNumber(value: number): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
 }
 
+function formatDateTime(value: string | null): string {
+  if (!value) return "—";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+}
+
 export default function PageViewsDashboard() {
   const [granularity, setGranularity] = React.useState<Granularity>("weekly");
   const [dateRange, setDateRange] = React.useState<DateRange>("3m");
@@ -87,8 +97,14 @@ export default function PageViewsDashboard() {
     React.useState<ActiveMetric>("pagesViewed");
 
   const [data, setData] = React.useState<AdoptionResponse | null>(null);
+  const [events, setEvents] = React.useState<AdoptionEvent[]>([]);
+  const [eventsTotal, setEventsTotal] = React.useState(0);
+  const [eventsPage, setEventsPage] = React.useState(1);
+  const [pageBreakdown, setPageBreakdown] = React.useState<AdoptionPageBreakdown[]>([]);
   const [loading, setLoading] = React.useState<boolean>(true);
   const [error, setError] = React.useState<string | null>(null);
+
+  const eventsPageSize = 25;
 
   const hasActiveFilters =
     selectedUser !== null ||
@@ -100,33 +116,125 @@ export default function PageViewsDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const resp = await fetchAdoptionData({
-        granularity,
+      const filterParams = {
         dateRange,
         userName: selectedUser ?? undefined,
         excludeDevUsers,
-      });
+      };
+      const [resp, eventsResp, breakdownResp] = await Promise.all([
+        fetchAdoptionData({
+          granularity,
+          ...filterParams,
+        }),
+        fetchAdoptionEvents({
+          ...filterParams,
+          limit: eventsPageSize,
+          offset: (eventsPage - 1) * eventsPageSize,
+        }),
+        fetchAdoptionPageBreakdown({
+          ...filterParams,
+          limit: 30,
+        }),
+      ]);
       setData(resp);
+      setEvents(eventsResp.items);
+      setEventsTotal(eventsResp.total);
+      setPageBreakdown(breakdownResp.items);
     } catch (e: unknown) {
       const message =
         e instanceof Error ? e.message : "Failed to load adoption data.";
       setError(message);
       setData(null);
+      setEvents([]);
+      setEventsTotal(0);
+      setPageBreakdown([]);
     } finally {
       setLoading(false);
     }
-  }, [granularity, dateRange, selectedUser, excludeDevUsers]);
+  }, [granularity, dateRange, selectedUser, excludeDevUsers, eventsPage]);
 
   React.useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  React.useEffect(() => {
+    setEventsPage(1);
+  }, [dateRange, selectedUser, excludeDevUsers, granularity]);
 
   const handleClearFilters = () => {
     setGranularity("weekly");
     setDateRange("3m");
     setSelectedUser(null);
     setExcludeDevUsers(false);
+    setEventsPage(1);
   };
+
+  const eventColumns: ColumnsType<AdoptionEvent> = [
+    {
+      title: "When",
+      dataIndex: "viewedAt",
+      key: "viewedAt",
+      width: 180,
+      render: (v: string | null) => formatDateTime(v),
+    },
+    {
+      title: "User",
+      key: "user",
+      render: (_: unknown, row: AdoptionEvent) => (
+        <div>
+          <div>{row.userName || "Unknown"}</div>
+          {row.userEmail ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>{row.userEmail}</Text>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      title: "Page viewed",
+      dataIndex: "pageLabel",
+      key: "pageLabel",
+      render: (label: string, row: AdoptionEvent) => (
+        <div>
+          <div>{label}</div>
+          {row.routePath ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>/catalogue{row.routePath}</Text>
+          ) : null}
+        </div>
+      ),
+    },
+  ];
+
+  const breakdownColumns: ColumnsType<AdoptionPageBreakdown> = [
+    {
+      title: "Page",
+      dataIndex: "pageLabel",
+      key: "pageLabel",
+      render: (label: string, row: AdoptionPageBreakdown) => (
+        <div>
+          <div>{label}</div>
+          {row.routePath ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>/catalogue{row.routePath}</Text>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      title: "Views",
+      dataIndex: "views",
+      key: "views",
+      align: "right",
+      width: 90,
+      render: (v: number) => formatNumber(v),
+    },
+    {
+      title: "Unique users",
+      dataIndex: "uniqueUsers",
+      key: "uniqueUsers",
+      align: "right",
+      width: 110,
+      render: (v: number) => formatNumber(v),
+    },
+  ];
 
   const columns: ColumnsType<AdoptionTimePoint> = [
     { title: "Period", dataIndex: "period", key: "period" },
@@ -559,6 +667,45 @@ export default function PageViewsDashboard() {
               />
             )}
           </Card>
+
+          <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+            <Col xs={24} lg={14}>
+              <Card className="elevate fade-in" size="small" title="Recent activity">
+                {events.length === 0 ? (
+                  <Empty description="No page views recorded in this window." />
+                ) : (
+                  <Table<AdoptionEvent>
+                    size="small"
+                    columns={eventColumns}
+                    dataSource={events}
+                    rowKey="id"
+                    pagination={{
+                      current: eventsPage,
+                      pageSize: eventsPageSize,
+                      total: eventsTotal,
+                      showSizeChanger: false,
+                      onChange: (page) => setEventsPage(page),
+                    }}
+                  />
+                )}
+              </Card>
+            </Col>
+            <Col xs={24} lg={10}>
+              <Card className="elevate fade-in" size="small" title="Top pages">
+                {pageBreakdown.length === 0 ? (
+                  <Empty description="No page views recorded in this window." />
+                ) : (
+                  <Table<AdoptionPageBreakdown>
+                    size="small"
+                    columns={breakdownColumns}
+                    dataSource={pageBreakdown}
+                    rowKey={(row) => `${row.pageId}:${row.routePath || ""}`}
+                    pagination={false}
+                  />
+                )}
+              </Card>
+            </Col>
+          </Row>
         </>
       )}
     </div>

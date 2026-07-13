@@ -5,6 +5,7 @@ import "../src/header.css";
 import StagingBanner from "../src/components/StagingBanner";
 import SlackHelpButton from "../src/components/SlackHelpButton";
 import HeaderNav from "../src/components/HeaderNav";
+import PageViewTracker from "../src/components/PageViewTracker";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -46,6 +47,7 @@ export default function RootLayout({
             </div>
           </div>
           <StagingBanner />
+          <PageViewTracker />
           <main style={{ background: "transparent" }}>
             {children}
           </main>
