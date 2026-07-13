@@ -53,14 +53,17 @@ SHARED_COLUMN_DRIFT = {
     "products": ["brand_id"],
 }
 
-# DDL fragments for column drift — applied as ALTER TABLE ADD COLUMN (idempotent).
+# Physical seed folders (``all`` is a logical scope only — no seeds/all/ directory).
+_SEED_SCOPES = ("content", "sem", "ops", "new")
+
+# DDL fragments for column drift — only run when column missing (see apply_column_drift).
 COLUMN_DRIFT_DDL: dict[str, list[str]] = {
     "pages_sem_inventory": [
-        "ALTER TABLE `pages_sem_inventory` ADD COLUMN IF NOT EXISTS `department` varchar(255) DEFAULT NULL",
-        "ALTER TABLE `pages_sem_inventory` ADD COLUMN IF NOT EXISTS `url_normalized` varchar(512) DEFAULT NULL",
+        "ALTER TABLE `pages_sem_inventory` ADD COLUMN `department` varchar(255) DEFAULT NULL",
+        "ALTER TABLE `pages_sem_inventory` ADD COLUMN `url_normalized` varchar(512) DEFAULT NULL",
     ],
     "products": [
-        "ALTER TABLE `products` ADD COLUMN IF NOT EXISTS `brand_id` varchar(64) DEFAULT NULL",
+        "ALTER TABLE `products` ADD COLUMN `brand_id` varchar(64) DEFAULT NULL",
     ],
 }
 
@@ -201,7 +204,7 @@ def seeds_dir(scope: str) -> Path:
 
 
 def _bundle_roots() -> list[Path]:
-    return [seeds_dir(s) for s in ("content", "sem", "ops", "all")]
+    return [seeds_dir(s) for s in _SEED_SCOPES]
 
 
 def find_table_bundle(table: str) -> dict:
@@ -211,7 +214,7 @@ def find_table_bundle(table: str) -> dict:
     rows: int | None = None
     seed_scope: str | None = None
 
-    for scope in ("content", "sem", "ops", "all"):
+    for scope in _SEED_SCOPES:
         root = seeds_dir(scope)
         if not root.exists():
             continue
@@ -447,7 +450,7 @@ def copy_table_data_from_staging(table: str, *, log: Optional[LogFn] = None) -> 
 
 
 def apply_column_drift(*, log: Optional[LogFn] = None) -> dict:
-    """Add missing columns to existing tables (idempotent ALTER TABLE IF NOT EXISTS)."""
+    """Add missing columns to existing tables (skips columns already present)."""
     _log = log or (lambda _m: None)
     engine = target_engine()
     results = []
@@ -463,15 +466,28 @@ def apply_column_drift(*, log: Optional[LogFn] = None) -> dict:
             results.append({"table": tbl, "added": []})
             continue
         added = []
+        errors = []
         for ddl in ddls:
             col_name = ddl.split("`")[3] if ddl.count("`") >= 4 else "?"
             if col_name not in needed:
                 continue
             _log(f"ALTER {tbl} ADD COLUMN {col_name}")
-            execute_sql(ddl, log=_log)
-            added.append(col_name)
-        results.append({"table": tbl, "added": added})
-    return {"ok": True, "column_drift": results}
+            try:
+                execute_sql(ddl, log=_log)
+                added.append(col_name)
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+                # 1060 = duplicate column (race or partial prior run)
+                if "1060" in err or "Duplicate column" in err:
+                    _log(f"column drift {tbl}.{col_name}: already exists")
+                    continue
+                _log(f"!! column drift {tbl}.{col_name}: {err}")
+                errors.append({"column": col_name, "error": err})
+        results.append({"table": tbl, "added": added, "errors": errors or None})
+    return {
+        "ok": not any(r.get("errors") for r in results),
+        "column_drift": results,
+    }
 
 
 def list_prod_gap() -> dict:
@@ -579,8 +595,11 @@ def apply_prod_gap(
     drift_result = apply_column_drift(log=_log)
 
     failed = [r["table"] for r in results if r.get("error")]
-    ok = not failed and all(
-        inspect(target).has_table(r["table"]) for r in results
+    drift_ok = drift_result.get("ok", True)
+    ok = (
+        not failed
+        and drift_ok
+        and all(inspect(target).has_table(r["table"]) for r in results)
     )
     return {
         "ok": ok,
@@ -1002,10 +1021,10 @@ def export_prod_gap_to_files(
     skip_existing: bool = True,
     log: Optional[LogFn] = None,
 ) -> dict:
-    """Export all 14 prod-gap tables into content/, sem/, and ops/ seed folders."""
+    """Export all prod-gap tables into content/, sem/, ops/, new/ seed folders."""
     _log = log or (lambda _m: None)
     manifests = {}
-    for scope in ("content", "sem", "ops"):
+    for scope in ("content", "sem", "ops", "new"):
         _log(f"=== export scope {scope} ===")
         manifests[scope] = export_scope_to_files(
             scope,

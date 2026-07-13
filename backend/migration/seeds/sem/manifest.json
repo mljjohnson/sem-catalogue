@@ -1,19 +1,20 @@
 {
   "scope": "sem",
-  "generated_at": "2026-07-02T06:42:32.107777+00:00",
+  "generated_at": "2026-07-10T16:29:04.392760+00:00",
   "source_database": "sem_catalogue",
   "tables": [
     {
       "table": "page_ads_traffic",
-      "rows": 216022,
+      "rows": 231967,
       "schema_file": "page_ads_traffic.schema.sql",
       "data_files": [
-        "page_ads_traffic.data.001.sql"
+        "page_ads_traffic.data.001.sql",
+        "page_ads_traffic.data.002.sql"
       ]
     },
     {
       "table": "page_publish_status",
-      "rows": 5506,
+      "rows": 5824,
       "schema_file": "page_publish_status.schema.sql",
       "data_files": [
         "page_publish_status.data.001.sql"

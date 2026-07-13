@@ -186,7 +186,7 @@ def ensure_content_beta_columns():
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ACE-SEM API",
-        version="3.3.0",
+        version="3.4.0",
         docs_url="/sem-api/docs",
         redoc_url="/sem-api/redoc",
         openapi_url="/sem-api/openapi.json",

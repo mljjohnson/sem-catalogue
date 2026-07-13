@@ -2928,3 +2928,10 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
   Three finder/synth passes are now disjoint (no double-count): external-widget
   (`data-ecom-external-widget`), finder-iframe (`<iframe>` with `/network/` src),
   finder-banner (`finder_network_frbs_bnnr` class).
+
+## 2026-07-01 — prod-gap one-click migration
+
+  - **`apply_prod_gap()`** now loads data from bundled seeds **or** live staging copy (`STAGING_MYSQL_*` on backend). Skips tables that already have rows. Export all: `export_migration_files.py --scope all`.
+- **`backend/app/api/routes_migration.py`** — `GET /admin/migration/prod-gap`, `POST /admin/migration/apply-prod-gap`.
+- **`frontend/app/admin/migration/page.tsx`** — "Create all missing tables (one click)" card with scope labels (content / sem / ops explained).
+- **Why:** User ran content scope apply but only `content_beta_runs` had seeds; `/catalogue/content` 500'd because `content_pages` etc. were still missing. Column drift on existing tables stays a later step.

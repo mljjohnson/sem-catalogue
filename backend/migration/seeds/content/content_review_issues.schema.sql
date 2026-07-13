@@ -17,4 +17,4 @@ CREATE TABLE `content_review_issues` (
   PRIMARY KEY (`id`),
   KEY `ix_content_review_issues_run_id` (`run_id`),
   KEY `ix_content_review_issues_status` (`status`)
-) ENGINE=InnoDB AUTO_INCREMENT=31 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=44 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
