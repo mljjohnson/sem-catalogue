@@ -25,6 +25,8 @@ export interface AdoptionResponse {
   uniqueUsersList: string[];
 }
 
+export type CatalogueSurface = "all" | "sem" | "content";
+
 export interface AdoptionEvent {
   id: number;
   viewedAt: string | null;
@@ -33,6 +35,7 @@ export interface AdoptionEvent {
   routePath: string | null;
   pageId: string;
   pageLabel: string;
+  surface?: "sem" | "content" | "other";
 }
 
 export interface AdoptionEventsResponse {
@@ -81,6 +84,7 @@ export async function fetchAdoptionData(params: {
   dateRange: DateRange;
   userName?: string | null;
   excludeDevUsers?: boolean;
+  routePrefix?: string | null;
 }): Promise<AdoptionResponse> {
   const searchParams = buildFilterParams(params);
   searchParams.set("granularity", params.granularity);

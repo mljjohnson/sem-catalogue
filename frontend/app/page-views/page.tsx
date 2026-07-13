@@ -16,6 +16,7 @@ import {
   Alert,
   Empty,
   Table,
+  Tag,
 } from "antd";
 import {
   FileTextOutlined,
@@ -45,7 +46,26 @@ import {
   type AdoptionPageBreakdown,
   type Granularity,
   type DateRange,
+  type CatalogueSurface,
 } from "@/src/lib/adoption";
+
+const CATALOGUE_SURFACE_OPTIONS: { label: string; value: CatalogueSurface }[] = [
+  { label: "All", value: "all" },
+  { label: "SEM Catalogue", value: "sem" },
+  { label: "Content Catalogue", value: "content" },
+];
+
+const SURFACE_TAG: Record<string, { color: string; label: string }> = {
+  sem: { color: "orange", label: "SEM" },
+  content: { color: "blue", label: "Content" },
+  other: { color: "default", label: "Other" },
+};
+
+function catalogueSurfaceToRoutePrefix(surface: CatalogueSurface): string | undefined {
+  if (surface === "sem") return "/sem";
+  if (surface === "content") return "/content";
+  return undefined;
+}
 
 const { Title, Text } = Typography;
 
@@ -93,6 +113,7 @@ export default function PageViewsDashboard() {
   const [dateRange, setDateRange] = React.useState<DateRange>("3m");
   const [selectedUser, setSelectedUser] = React.useState<string | null>(null);
   const [excludeDevUsers, setExcludeDevUsers] = React.useState(false);
+  const [catalogueSurface, setCatalogueSurface] = React.useState<CatalogueSurface>("all");
   const [activeMetric, setActiveMetric] =
     React.useState<ActiveMetric>("pagesViewed");
 
@@ -110,16 +131,19 @@ export default function PageViewsDashboard() {
     selectedUser !== null ||
     dateRange !== "3m" ||
     granularity !== "weekly" ||
-    excludeDevUsers;
+    excludeDevUsers ||
+    catalogueSurface !== "all";
 
   const loadData = React.useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
+      const routePrefix = catalogueSurfaceToRoutePrefix(catalogueSurface);
       const filterParams = {
         dateRange,
         userName: selectedUser ?? undefined,
         excludeDevUsers,
+        routePrefix,
       };
       const [resp, eventsResp, breakdownResp] = await Promise.all([
         fetchAdoptionData({
@@ -151,7 +175,7 @@ export default function PageViewsDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [granularity, dateRange, selectedUser, excludeDevUsers, eventsPage]);
+  }, [granularity, dateRange, selectedUser, excludeDevUsers, catalogueSurface, eventsPage]);
 
   React.useEffect(() => {
     void loadData();
@@ -159,13 +183,14 @@ export default function PageViewsDashboard() {
 
   React.useEffect(() => {
     setEventsPage(1);
-  }, [dateRange, selectedUser, excludeDevUsers, granularity]);
+  }, [dateRange, selectedUser, excludeDevUsers, granularity, catalogueSurface]);
 
   const handleClearFilters = () => {
     setGranularity("weekly");
     setDateRange("3m");
     setSelectedUser(null);
     setExcludeDevUsers(false);
+    setCatalogueSurface("all");
     setEventsPage(1);
   };
 
@@ -188,6 +213,16 @@ export default function PageViewsDashboard() {
           ) : null}
         </div>
       ),
+    },
+    {
+      title: "Catalogue",
+      dataIndex: "surface",
+      key: "surface",
+      width: 100,
+      render: (surface: AdoptionEvent["surface"]) => {
+        const tag = SURFACE_TAG[surface || "other"] ?? SURFACE_TAG.other;
+        return <Tag color={tag.color}>{tag.label}</Tag>;
+      },
     },
     {
       title: "Page viewed",
@@ -271,7 +306,7 @@ export default function PageViewsDashboard() {
           Page Views
         </Title>
         <Text type="secondary">
-          Understand how teams are engaging with the SEM Catalogue over time.
+          Track engagement across SEM Catalogue and Content Catalogue (includes legacy /sem-catalogue paths).
         </Text>
       </div>
 
@@ -299,6 +334,20 @@ export default function PageViewsDashboard() {
         }
       >
         <Row gutter={[16, 12]} align="middle">
+          <Col xs={24}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              Catalogue
+            </Text>
+            <div style={{ marginTop: 4 }}>
+              <Segmented
+                size="middle"
+                value={catalogueSurface}
+                onChange={(v) => setCatalogueSurface(v as CatalogueSurface)}
+                options={CATALOGUE_SURFACE_OPTIONS}
+              />
+            </div>
+          </Col>
+
           <Col xs={24} sm={12} md={8}>
             <Text type="secondary" style={{ fontSize: 12 }}>
               Date range
