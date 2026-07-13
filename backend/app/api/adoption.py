@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional, Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select, or_
+from sqlalchemy import func, select, or_, desc
 
 from app.models.db import get_session
 from app.models.tables import PageView
@@ -17,6 +17,64 @@ DEV_USERS = ["Marcus Johnson", "Siddharthan Sembiyan", "Caitlin Hathaway"]
 
 # Hours saved per page view: 10 min = 0.167 hours
 HOURS_PER_VIEW = 0.167
+
+# Friendly labels for known app routes (Next.js pathname, without /catalogue basePath).
+ROUTE_LABELS: dict[str, str] = {
+    "/": "Catalogue home",
+    "/sem": "SEM Catalogue",
+    "/content": "Catalogued content",
+    "/content/workspace-det": "Cataloguing workspace",
+    "/content/workspace": "Cataloguing workspace (LLM)",
+    "/page-views": "Page views dashboard",
+    "/daily-tasks": "Daily tasks",
+    "/admin": "Admin",
+    "/admin/scripts": "Script runner",
+    "/admin/migration": "DB migration",
+    "/data-gaps": "Data gaps",
+    "/task-logs": "Task logs",
+    "/reports/brand-coverage": "Brand coverage report",
+}
+
+
+def _page_label(route_path: str | None, page_id: str) -> str:
+    """Human-readable page label for adoption tables."""
+    if route_path:
+        return ROUTE_LABELS.get(route_path, route_path)
+    if page_id == "dashboard":
+        return ROUTE_LABELS["/sem"]
+    if page_id.startswith("route:"):
+        path = page_id.removeprefix("route:")
+        return ROUTE_LABELS.get(path, path)
+    return f"SEM page ({page_id[:12]}…)" if len(page_id) > 12 else f"SEM page ({page_id})"
+
+
+def _apply_common_filters(
+    q,
+    *,
+    start_dt: datetime | None,
+    end_dt: datetime | None,
+    user_name: str | None,
+    exclude_dev_users: bool,
+    route_prefix: str | None = None,
+):
+    if start_dt is not None:
+        q = q.where(PageView.viewed_at >= start_dt)
+    if end_dt is not None:
+        q = q.where(PageView.viewed_at <= end_dt)
+    if user_name and user_name.strip():
+        q = q.where(PageView.user_name == user_name.strip())
+    if exclude_dev_users and DEV_USERS:
+        q = q.where(or_(
+            PageView.user_name.is_(None),
+            ~PageView.user_name.in_(DEV_USERS),
+        ))
+    if route_prefix and route_prefix.strip():
+        prefix = route_prefix.strip().rstrip("/") or "/"
+        clauses = [PageView.route_path.like(f"{prefix}%")]
+        if prefix == "/sem":
+            clauses.append(PageView.page_id == "dashboard")
+        q = q.where(or_(*clauses))
+    return q
 
 
 def _date_range_filter(date_range: str):
@@ -155,6 +213,102 @@ async def get_adoption_data(
         },
         "uniqueUsersList": unique_users_list,
     }
+
+
+@router.get("/events")
+async def get_adoption_events(
+    date_range: Literal["7d", "month", "3m", "6m", "year", "all"] = Query("3m"),
+    user_name: Optional[str] = Query(None, description="Filter by specific user"),
+    exclude_dev_users: bool = Query(False, description="Exclude development users"),
+    route_prefix: Optional[str] = Query(None, description="Filter routes starting with this path, e.g. /content"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """Recent page-view events with user and page/route for the adoption dashboard."""
+    start_dt, end_dt = _date_range_filter(date_range)
+
+    with get_session() as session:
+        count_q = select(func.count(PageView.id))
+        count_q = _apply_common_filters(
+            count_q,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            user_name=user_name,
+            exclude_dev_users=exclude_dev_users,
+            route_prefix=route_prefix,
+        )
+        total = int(session.execute(count_q).scalar() or 0)
+
+        rows_q = select(PageView)
+        rows_q = _apply_common_filters(
+            rows_q,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            user_name=user_name,
+            exclude_dev_users=exclude_dev_users,
+            route_prefix=route_prefix,
+        )
+        rows = session.execute(
+            rows_q.order_by(desc(PageView.viewed_at)).limit(limit).offset(offset)
+        ).scalars().all()
+
+    items = [
+        {
+            "id": row.id,
+            "viewedAt": row.viewed_at.isoformat() if row.viewed_at else None,
+            "userName": row.user_name,
+            "userEmail": row.user_email,
+            "routePath": row.route_path,
+            "pageId": row.page_id,
+            "pageLabel": _page_label(row.route_path, row.page_id),
+        }
+        for row in rows
+    ]
+
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/page-breakdown")
+async def get_adoption_page_breakdown(
+    date_range: Literal["7d", "month", "3m", "6m", "year", "all"] = Query("3m"),
+    user_name: Optional[str] = Query(None),
+    exclude_dev_users: bool = Query(False),
+    route_prefix: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """Top viewed pages/routes in the selected window."""
+    start_dt, end_dt = _date_range_filter(date_range)
+
+    with get_session() as session:
+        q = select(
+            PageView.route_path,
+            PageView.page_id,
+            func.count(PageView.id).label("views"),
+            func.count(func.distinct(PageView.user_email)).label("unique_users"),
+        ).select_from(PageView)
+        q = _apply_common_filters(
+            q,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            user_name=user_name,
+            exclude_dev_users=exclude_dev_users,
+            route_prefix=route_prefix,
+        )
+        q = q.group_by(PageView.route_path, PageView.page_id)
+        q = q.order_by(desc("views")).limit(limit)
+        rows = session.execute(q).all()
+
+    items = [
+        {
+            "routePath": route_path,
+            "pageId": page_id,
+            "pageLabel": _page_label(route_path, page_id),
+            "views": int(views or 0),
+            "uniqueUsers": int(unique_users or 0),
+        }
+        for route_path, page_id, views, unique_users in rows
+    ]
+    return {"items": items}
 
 
 # ─── Cross-tool export (mi-homepage /adoption dashboard) ─────────────────────

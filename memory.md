@@ -2982,6 +2982,13 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
   (`data-ecom-external-widget`), finder-iframe (`<iframe>` with `/network/` src),
   finder-banner (`finder_network_frbs_bnnr` class).
 
+## 2026-07-13 — adoption tracking for /catalogue routes
+
+- **`PageView.route_path`** column + `POST /track/page-view` records in-app navigations (`/sem`, `/content`, workspace, etc.).
+- **`PageViewTracker`** in root layout fires on every route change; removed duplicate tracker from `/sem` page.
+- **`GET /adoption/events`** and **`/adoption/page-breakdown`** — page-views dashboard now shows recent user + page activity and top pages.
+- **`ensure_page_views_columns()`** in `main.py` — startup auto-adds `route_path` on existing DBs (same pattern as `content_pages`); no manual alembic step required for deploy.
+
 ## 2026-07-13 — same-origin API base (www + non-www CORS fix)
 
 - **`frontend/src/lib/api.ts`** — `getApiBase()` returns `window.location.origin + '/sem-api'` in the browser on deployed hosts; localhost/SSR still uses `NEXT_PUBLIC_API_URL`.

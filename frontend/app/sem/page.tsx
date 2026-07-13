@@ -155,23 +155,6 @@ export default function HomePage() {
     fetchPages();
   }, [fetchPages]);
 
-  // Track dashboard view
-  React.useEffect(() => {
-    const trackDashboardView = async () => {
-      try {
-        await axios.post(`${getApiBase()}/track/dashboard`, {}, {
-          headers: {
-            'Authorization': typeof window !== 'undefined' ? localStorage.getItem('auth_token') || '' : ''
-          }
-        });
-      } catch (err) {
-        // Silently fail - tracking is non-critical
-        console.debug('Dashboard tracking failed:', err);
-      }
-    };
-    trackDashboardView();
-  }, []);
-
   // Load global facets so filters search across all rows, not just the current page
   React.useEffect(() => {
     (async () => {
