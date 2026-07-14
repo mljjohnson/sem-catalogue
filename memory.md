@@ -2995,6 +2995,13 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
 - **All frontend API callers** migrated from hardcoded `NEXT_PUBLIC_API_URL` constants to `getApiBase()` (or workspace getters `getCBase()`, `getWBase()`, etc. in `workspace/shared.tsx`).
 - **Why:** Prod users on `www.marketplaceinnovate.co` hit cross-origin requests to bare `marketplaceinnovate.co/sem-api` → ALB auth redirect with no CORS headers. Same-origin fixes both hostnames without env churn.
 
+## 2026-07-14 — remove migration seeds from repo
+
+- Deleted `backend/migration/seeds/{content,sem,ops,new}/` (~0.84 GB SQL) after prod-gap migration completed.
+- **`backend/migration/seeds/README.md`** — documents staging copy / upload / local re-export paths.
+- **`db_migration.py` + admin UI** — prod-gap and upload still work; bundled apply only when local export exists.
+- **`.gitignore`** — ignores seed SQL under `migration/seeds/` (README kept).
+
 ## 2026-07-14 — page-views SEM vs Content filter
 
 - **`frontend/app/page-views/page.tsx`** — Catalogue segmented filter (All / SEM / Content); passes `route_prefix` to chart, events, and breakdown APIs; Surface column on recent activity.

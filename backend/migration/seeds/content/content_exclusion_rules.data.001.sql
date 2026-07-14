@@ -1,1 +1,0 @@
-INSERT INTO `content_exclusion_rules` (`id`, `field`, `value`, `reason`, `created_at`, `created_by`) VALUES (1, 'url', '/advisory-board/', NULL, '2026-06-15 09:55:10', NULL), (2, 'page_type', 'calculator', NULL, '2026-06-15 09:57:50', NULL), (3, 'page_type', 'methodology', NULL, '2026-06-15 10:45:13', NULL);

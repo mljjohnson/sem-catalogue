@@ -208,8 +208,8 @@ export default function AdminMigrationPage() {
       key: "seed",
       render: (_: unknown, r: ProdGapTable) =>
         r.data_present
-          ? `${r.rows != null ? r.rows.toLocaleString() : "?"} rows in repo`
-          : "schema only",
+          ? `${r.rows != null ? r.rows.toLocaleString() : "?"} rows (local export)`
+          : "upload or staging",
     },
     {
       title: "Target",
@@ -250,8 +250,9 @@ export default function AdminMigrationPage() {
       <div style={{ maxWidth: 960, margin: "0 auto", padding: "24px 16px" }}>
         <Title level={3}>DB migration</Title>
         <Paragraph type="secondary">
-          Bring staging tables into a prod DB that is missing them. Column drift on existing
-          tables (e.g. <Text code>pages_sem_inventory.department</Text>) is a separate step later.
+          Schema and column drift for prod-gap tables. Data loads via staging copy
+          (<Text code>STAGING_MYSQL_*</Text>) or SQL upload — bundled seed files are
+          no longer stored in git.
         </Paragraph>
 
         <Card title="Admin token" style={{ marginBottom: 16 }} size="small">
@@ -282,8 +283,9 @@ export default function AdminMigrationPage() {
             {" "}<strong>sem</strong> = ads traffic + brand coverage;
             {" "}<strong>ops</strong> = admin users + task control.
             {" "}
-            One click creates all 19 tables and loads data from bundled seed files, or copies
-            live from staging when <Text code>STAGING_MYSQL_*</Text> is set on the backend.
+            One click creates missing tables (SQLAlchemy / staging DDL), applies column
+            drift, and loads row data when staging credentials or local seed files are
+            available.
           </Paragraph>
           {prodGap ? (
             <Alert
@@ -328,7 +330,7 @@ export default function AdminMigrationPage() {
         </Card>
 
         <Card
-          title="Bundled seeds (repo)"
+          title="Local seed files (optional export)"
           extra={
             <Space>
               <Select
@@ -363,6 +365,11 @@ export default function AdminMigrationPage() {
           }
           style={{ marginBottom: 16 }}
         >
+          <Paragraph type="secondary" style={{ marginBottom: 12, fontSize: 12 }}>
+            Prod migration seeds were removed from git. Export with{" "}
+            <Text code>export_migration_files.py</Text> on a machine that can reach staging,
+            then apply here — or use SQL upload below.
+          </Paragraph>
           <Table
             size="small"
             rowKey="table"
@@ -382,7 +389,7 @@ export default function AdminMigrationPage() {
             onClick={() => startRun("apply")}
             disabled={!token}
           >
-            Apply selected bundled tables
+            Apply selected tables (local seeds only)
           </Button>
         </Card>
 
@@ -394,7 +401,10 @@ export default function AdminMigrationPage() {
               style={{ width: 280 }}
               value={uploadTable}
               onChange={setUploadTable}
-              options={(bundled?.tables || []).map((t) => ({ value: t.table, label: t.table }))}
+              options={(prodGap?.tables || bundled?.tables || []).map((t) => ({
+                value: t.table,
+                label: t.table,
+              }))}
             />
             <Upload
               beforeUpload={(file) => {
@@ -421,7 +431,7 @@ export default function AdminMigrationPage() {
               Upload and execute
             </Button>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              Use for large tables (e.g. content_beta_runs ~1GB) not committed to git.
+              Use for large tables (e.g. content_beta_runs) or one-off data restores.
             </Text>
           </Space>
         </Card>
