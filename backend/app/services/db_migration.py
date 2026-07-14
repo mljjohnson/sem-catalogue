@@ -1,4 +1,4 @@
-"""File-based DB migration: export from staging, import via upload or bundled seeds."""
+"""File-based DB migration: staging export, SQL upload, optional local seed files."""
 from __future__ import annotations
 
 import gzip
@@ -520,17 +520,26 @@ def list_prod_gap() -> dict:
         drift_status.append({"table": tbl, "missing_columns": missing_cols})
 
     staging_ok = staging_configured()
+    bundled_count = sum(1 for t in tables if t["data_present"])
+    if staging_ok:
+        data_strategy = (
+            "live copy from staging when STAGING_MYSQL_* is set"
+            + ("; bundled seed files also available locally" if bundled_count else "")
+        )
+    elif bundled_count:
+        data_strategy = "bundled seed files in backend/migration/seeds/ (local export only)"
+    else:
+        data_strategy = (
+            "no bundled seeds in repo — set STAGING_MYSQL_* for data copy, "
+            "or upload .sql via /admin/migration"
+        )
     return {
         "description": SCOPE_DESCRIPTIONS["all"],
         "tables": tables,
         "missing_on_target": missing_count,
-        "bundled_data_tables": sum(1 for t in tables if t["data_present"]),
+        "bundled_data_tables": bundled_count,
         "staging_configured": staging_ok,
-        "data_strategy": (
-            "bundled seed files, else live copy from staging when STAGING_MYSQL_* is set"
-            if staging_ok
-            else "bundled seed files only — set STAGING_MYSQL_* on the backend for live data copy"
-        ),
+        "data_strategy": data_strategy,
         "column_drift": drift_status,
     }
 
@@ -773,51 +782,34 @@ def execute_sql_bytes(raw: bytes, *, filename: str = "", log: Optional[LogFn] = 
 
 
 def list_bundled(scope: str) -> dict:
-    root = seeds_dir(scope)
-    manifest_path = root / "manifest.json"
-    manifest = None
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    tables = []
-    if manifest and manifest.get("tables"):
-        for entry in manifest["tables"]:
-            tbl = entry["table"]
-            schema_path = root / entry.get("schema_file", f"{tbl}{_SCHEMA_SUFFIX}")
-            data_files = entry.get("data_files") or []
-            tables.append(
-                {
-                    "table": tbl,
-                    "rows": entry.get("rows"),
-                    "schema_present": schema_path.exists(),
-                    "data_files": data_files,
-                    "data_present": all((root / f).exists() for f in data_files) if data_files else False,
-                }
-            )
-    elif root.exists():
-        for schema_path in sorted(root.glob(f"*{_SCHEMA_SUFFIX}")):
-            tbl = schema_path.name[: -len(_SCHEMA_SUFFIX)]
-            data_files = sorted(p.name for p in root.glob(f"{tbl}.data*.sql*"))
-            tables.append(
-                {
-                    "table": tbl,
-                    "rows": None,
-                    "schema_present": True,
-                    "data_files": data_files,
-                    "data_present": bool(data_files),
-                }
-            )
+    if scope not in SCOPES:
+        raise ValueError(f"Unknown scope {scope!r}; choose from {sorted(SCOPES)}")
+    table_names = resolve_tables(scope)
+    root = SEEDS_DIR if scope == "all" else seeds_dir(scope)
 
     target = target_engine()
-    for t in tables:
-        tbl = t["table"]
-        t["target_exists"] = inspect(target).has_table(tbl)
-        t["target_rows"] = _row_count(target, tbl) if t["target_exists"] else 0
+    tables = []
+    for tbl in table_names:
+        bundle = find_table_bundle(tbl)
+        entry = {
+            "table": tbl,
+            "rows": bundle.get("rows"),
+            "schema_present": bundle["schema_present"],
+            "data_files": bundle["data_files"],
+            "data_present": bundle["data_present"],
+            "target_exists": inspect(target).has_table(tbl),
+            "target_rows": _row_count(target, tbl) if inspect(target).has_table(tbl) else 0,
+        }
+        tables.append(entry)
+
+    manifest_present = any(
+        (seeds_dir(s) / "manifest.json").exists() for s in _SEED_SCOPES
+    )
 
     return {
         "scope": scope,
         "seeds_dir": str(root),
-        "manifest_present": manifest_path.exists(),
+        "manifest_present": manifest_present,
         "tables": tables,
     }
 
@@ -833,34 +825,45 @@ def apply_bundled(
     _log = log or (lambda _m: None)
     bundled = list_bundled(scope)
     selected = {t["table"]: t for t in bundled["tables"]}
+    if not selected:
+        raise ValueError(f"No tables in scope {scope!r}")
+
+    has_any_data = any(t["data_present"] for t in selected.values())
+    has_any_schema = any(t["schema_present"] for t in selected.values())
+    if schema_only and not has_any_schema:
+        raise ValueError("No bundled schema files — export seeds locally or use prod-gap apply for DDL.")
+    if not schema_only and not data_only and not has_any_schema and not has_any_data:
+        raise ValueError(
+            "No bundled seed files in repo. Export with export_migration_files.py, "
+            "upload .sql via /admin/migration, or use apply-prod-gap with STAGING_MYSQL_*."
+        )
+
     if tables:
         missing = [t for t in tables if t not in selected]
         if missing:
-            raise ValueError(f"No bundled files for: {', '.join(missing)}")
+            raise ValueError(f"Unknown or out-of-scope table(s): {', '.join(missing)}")
         order = tables
     else:
         order = [t["table"] for t in bundled["tables"]]
 
-    root = seeds_dir(scope)
     target = target_engine()
     results = []
     for tbl in order:
         entry = selected[tbl]
+        bundle = find_table_bundle(tbl)
         if not schema_only:
             if not entry["schema_present"] and not data_only:
                 raise ValueError(f"Missing schema file for {tbl}")
         if schema_only or (not data_only and entry["schema_present"]):
-            schema_file = root / f"{tbl}{_SCHEMA_SUFFIX}"
-            if entry.get("schema_file"):
-                schema_file = root / entry["schema_file"]
-            if schema_file.exists():
-                _log(f"apply schema {tbl} <- {schema_file.name}")
-                execute_sql_file(schema_file, log=_log)
+            schema_path = bundle.get("schema_path")
+            if schema_path and Path(schema_path).exists():
+                _log(f"apply schema {tbl} <- {Path(schema_path).name}")
+                execute_sql_file(Path(schema_path), log=_log)
         if data_only or not schema_only:
             for df in entry["data_files"]:
-                data_path = root / df
-                if not data_path.exists():
-                    raise ValueError(f"Missing data file {data_path}")
+                data_path = _resolve_data_path(df)
+                if not data_path or not data_path.exists():
+                    raise ValueError(f"Missing data file {df} for {tbl}")
                 _log(f"apply data {tbl} <- {data_path.name}")
                 execute_sql_file(data_path, log=_log)
         tgt_rows = _row_count(target, tbl) if inspect(target).has_table(tbl) else 0

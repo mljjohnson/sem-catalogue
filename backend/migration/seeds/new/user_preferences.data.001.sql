@@ -1,1 +1,0 @@
-INSERT INTO `user_preferences` (`id`, `email`, `preferences`, `created_at`, `updated_at`) VALUES (1, 'dev@example.com', '{\"default_filters\": {\"sort\": \"recent\", \"limit\": 50, \"offset\": 0, \"region\": \"us\", \"vertical\": [], \"primary_category\": [], \"component_filters\": [\"has_fpo\"], \"page_type_exclude\": []}}', '2026-07-06 11:20:05', '2026-07-06 11:20:05');

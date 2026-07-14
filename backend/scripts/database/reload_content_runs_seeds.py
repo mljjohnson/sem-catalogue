@@ -1,4 +1,11 @@
-"""Reload content_beta_runs + content_listings from bundled seeds (truncate first)."""
+"""Reload content_beta_runs + content_listings from local seed files (truncate first).
+
+Bundled seeds are no longer in git. Export locally first::
+
+    cd backend && PYTHONPATH=. python scripts/database/export_migration_files.py --scope content
+
+Or upload .sql via /admin/migration.
+"""
 from __future__ import annotations
 
 import sys
@@ -11,7 +18,10 @@ def main() -> None:
     for tbl in tables:
         bundle = mig.find_table_bundle(tbl)
         if not bundle["data_files"]:
-            print(f"skip {tbl}: no bundled data")
+            print(
+                f"skip {tbl}: no local seed files — run export_migration_files.py "
+                "or upload .sql via /admin/migration",
+            )
             continue
         print(f"truncate {tbl}")
         mig.execute_sql(f"TRUNCATE TABLE `{tbl}`", log=print)

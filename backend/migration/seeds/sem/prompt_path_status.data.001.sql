@@ -1,1 +1,0 @@
-INSERT INTO `prompt_path_status` (`id`, `page_type`, `vertical`, `status`, `notes`, `last_tested_at`, `last_tested_by`, `updated_at`) VALUES (1, 'Best', 'Finserv', 'done', '', '2026-05-22 10:30:29', NULL, '2026-05-22 10:30:29');
