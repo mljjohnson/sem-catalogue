@@ -77,6 +77,7 @@ type PageItem = {
   sessions?: number | null;
   page_groups?: string[];
   item_ids?: string[];
+  inventory_source?: "airtable" | "manual";
 };
 
 type PagesResponse = {
@@ -105,11 +106,20 @@ type Filters = {
   limit?: number;
   offset?: number;
   sort?: string;
+  inventory_scope?: "all" | "airtable" | "manual";
 };
 
 
 export default function HomePage() {
-  const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null, page_status: "Active" });
+  const [filters, setFilters] = React.useState<Filters>({
+    limit: 50,
+    offset: 0,
+    status: 200,
+    promotions: null,
+    coupons: null,
+    page_status: "Active",
+    inventory_scope: "all",
+  });
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
   const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; departments: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], departments: [], page_groups: [] });
@@ -141,6 +151,7 @@ export default function HomePage() {
         status: filters.status,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        inventory_scope: filters.inventory_scope || "all",
         limit: filters.limit ?? 50,
         offset: filters.offset ?? 0,
         sort: filters.sort || "last_seen:desc",
@@ -261,7 +272,7 @@ export default function HomePage() {
                 {display}
               </a>
             </div>
-            {r.airtable_id && (
+            {r.airtable_id ? (
               <Tooltip title="In Airtable">
                 <div style={{
                   width: 6,
@@ -271,7 +282,17 @@ export default function HomePage() {
                   flexShrink: 0
                 }} />
               </Tooltip>
-            )}
+            ) : r.inventory_source === "manual" ? (
+              <Tooltip title="Direct-add SEM page (not in Airtable)">
+                <div style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  backgroundColor: "#3b82f6",
+                  flexShrink: 0
+                }} />
+              </Tooltip>
+            ) : null}
           </div>
         );
       },
@@ -523,6 +544,7 @@ export default function HomePage() {
         item_id: filters.item_id || undefined,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        inventory_scope: filters.inventory_scope || "all",
         sort: filters.sort || "last_seen:desc",
       }
     );
@@ -546,6 +568,7 @@ export default function HomePage() {
         item_id: filters.item_id || undefined,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        inventory_scope: filters.inventory_scope || "all",
         sort: filters.sort || "last_seen:desc",
       }
     );
@@ -719,6 +742,19 @@ export default function HomePage() {
 
             {/* Row 3: Toggles */}
             <div className="filters-row-2" style={{ marginTop: 4 }}>
+              <Space align="center" size={6} style={{ gridColumn: "span 4", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 50 }}>Source</Typography.Text>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Airtable", value: "airtable" },
+                    { label: "Direct add", value: "manual" },
+                  ]}
+                  value={filters.inventory_scope || "all"}
+                  onChange={(v) => setFilters((f) => ({ ...f, inventory_scope: v as Filters["inventory_scope"], offset: 0 }))}
+                />
+              </Space>
               <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
                 <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 50 }}>HTTP</Typography.Text>
                 <Segmented
