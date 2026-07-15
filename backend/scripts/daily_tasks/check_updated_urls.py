@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
 Check for updated URLs from Crawler GraphQL and Partner Hub list-pages APIs.
-Marks URLs that exist in our DB (Airtable-linked) for recataloguing.
+Marks URLs that exist in our SEM inventory for recataloguing.
+
+Eligible rows: Airtable-linked pages OR catalogued direct-add pages (no airtable_id).
+Uncatalogued non-Airtable rows are excluded so half-added junk does not enter the loop.
 
 - Deduplicates by canonical normalize_url; uses the DB's stored URL string for INSERT/WHERE.
 - Tracks whether each URL was flagged by crawler, partner_hub, or both (in stats + logs).
@@ -106,7 +109,8 @@ def check_updated_urls(days: int = 1):
                 """
                 SELECT url, last_seen
                 FROM pages_sem_inventory
-                WHERE airtable_id IS NOT NULL AND url IS NOT NULL AND url != ''
+                WHERE (airtable_id IS NOT NULL OR catalogued = 1)
+                  AND url IS NOT NULL AND url != ''
                 """
             )
         ).fetchall()
@@ -129,7 +133,10 @@ def check_updated_urls(days: int = 1):
             norm_to_last_seen[n] = ls
 
     db_norms = set(norm_to_db_url.keys())
-    logger.info(f"Found {len(db_norms)} unique normalized URLs in database (Airtable-linked)")
+    logger.info(
+        f"Found {len(db_norms)} unique normalized URLs in SEM inventory "
+        f"(Airtable-linked or catalogued direct-add)"
+    )
 
     # --- Map normalized URL -> which API(s) flagged it (in DB) ---
     sources_by_norm: dict[str, set] = defaultdict(set)
