@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
 Check for updated URLs from Crawler GraphQL and Partner Hub list-pages APIs.
-Marks URLs that exist in our DB (Airtable-linked) for recataloguing.
+Marks URLs that exist in our SEM inventory for recataloguing.
+
+Eligible rows: Airtable-linked pages OR catalogued direct-add pages (no airtable_id).
+Uncatalogued non-Airtable rows are excluded so half-added junk does not enter the loop.
 
 - Deduplicates by canonical normalize_url; uses the DB's stored URL string for INSERT/WHERE.
 - Tracks whether each URL was flagged by crawler, partner_hub, or both (in stats + logs).
@@ -106,7 +109,8 @@ def check_updated_urls(days: int = 1):
                 """
                 SELECT url, last_seen
                 FROM pages_sem_inventory
-                WHERE airtable_id IS NOT NULL AND url IS NOT NULL AND url != ''
+                WHERE (airtable_id IS NOT NULL OR catalogued = 1)
+                  AND url IS NOT NULL AND url != ''
                 """
             )
         ).fetchall()
@@ -129,7 +133,10 @@ def check_updated_urls(days: int = 1):
             norm_to_last_seen[n] = ls
 
     db_norms = set(norm_to_db_url.keys())
-    logger.info(f"Found {len(db_norms)} unique normalized URLs in database (Airtable-linked)")
+    logger.info(
+        f"Found {len(db_norms)} unique normalized URLs in SEM inventory "
+        f"(Airtable-linked or catalogued direct-add)"
+    )
 
     # --- Map normalized URL -> which API(s) flagged it (in DB) ---
     sources_by_norm: dict[str, set] = defaultdict(set)
@@ -222,6 +229,8 @@ def check_updated_urls(days: int = 1):
             "not_found_in_db_crawler": len(urls_not_in_db_crawler),
             "not_found_in_db_partner_hub": len(urls_not_in_db_ph),
             "marked_for_recatalogue": 0,
+            "marked_direct_add": 0,
+            "marked_direct_add_urls": [],
             "marked_normal": 0,
             "marked_cms_variant": 0,
             "marked_from_crawler_only": 0,
@@ -234,6 +243,7 @@ def check_updated_urls(days: int = 1):
 
     # --- Mark for recatalogue (same INSERT logic; URL is DB-canonical) ---
     marked_count = 0
+    marked_direct_add_urls: list[str] = []
     marked_normal_urls = []
     marked_cms_variant_urls = []
     marked_from_crawler = 0
@@ -325,6 +335,8 @@ def check_updated_urls(days: int = 1):
                     },
                 )
                 marked_count += 1
+                if not airtable_id:
+                    marked_direct_add_urls.append(db_url)
                 if "?check=b" in db_url:
                     marked_cms_variant_urls.append(db_url)
                 else:
@@ -359,6 +371,7 @@ def check_updated_urls(days: int = 1):
     print(f"   • Crawler updates NOT in DB: {len(urls_not_in_db_crawler)}")
     print(f"   • Partner Hub updates NOT in DB: {len(urls_not_in_db_ph)}")
     print(f"   • URLs marked for recataloguing (new rows): {marked_count}")
+    print(f"      - Direct add (no Airtable): {len(marked_direct_add_urls)}")
     print(f"      - Normal: {len(marked_normal_urls)} | CMS variant: {len(marked_cms_variant_urls)}")
     print(f"      - Marked (source=crawler only): {marked_from_crawler}")
     print(f"      - Marked (source=partner_hub only): {marked_from_partner_hub}")
@@ -390,6 +403,8 @@ def check_updated_urls(days: int = 1):
         "not_found_in_db_normal": len(normal_not_db_cr) + len(normal_not_db_ph),
         "not_found_in_db_cms_variant": len(cms_not_db_cr) + len(cms_not_db_ph),
         "marked_for_recatalogue": marked_count,
+        "marked_direct_add": len(marked_direct_add_urls),
+        "marked_direct_add_urls": marked_direct_add_urls,
         "marked_normal": len(marked_normal_urls),
         "marked_cms_variant": len(marked_cms_variant_urls),
         "marked_from_crawler_only": marked_from_crawler,
