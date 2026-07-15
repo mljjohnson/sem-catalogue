@@ -18,6 +18,13 @@ Entry format:
 
 ---
 
+## 2026-07-15 — daily tasks: direct-add recatalogue in inventory summary
+- What: `check_updated_urls` tracks `marked_direct_add` + URLs; `process_uncatalogued` splits `from_direct_add` (no `airtable_id`, crawler refresh) from `from_crawler`; `metrics/daily` exposes counts + URL lists; `/daily-tasks` Inventory card shows clickable "Direct add marked" / "Direct add recatalogued" with URL modal.
+- Why: User wanted non-Airtable SEM pages picked up by the crawler recatalogue loop visible in the overall daily summary, not buried in task stats.
+- Gotcha: Direct-add recatalogue only shows for runs **after** deploy; historical task_logs lack the new fields.
+
+---
+
 ## 2026-07-01 — beta: recover WordPress "Ninja Tables" (footable) comparison tables
 - What: New `_synthesize_ninja_table_rows(html, contexts)` in `extract_beta.py`
   (+ `_NINJA_TABLE_CLASS_RE`, `_ninja_clmn_key()` helper). Wired into `extract_beta`

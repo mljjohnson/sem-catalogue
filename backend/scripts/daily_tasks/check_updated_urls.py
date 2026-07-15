@@ -229,6 +229,8 @@ def check_updated_urls(days: int = 1):
             "not_found_in_db_crawler": len(urls_not_in_db_crawler),
             "not_found_in_db_partner_hub": len(urls_not_in_db_ph),
             "marked_for_recatalogue": 0,
+            "marked_direct_add": 0,
+            "marked_direct_add_urls": [],
             "marked_normal": 0,
             "marked_cms_variant": 0,
             "marked_from_crawler_only": 0,
@@ -241,6 +243,7 @@ def check_updated_urls(days: int = 1):
 
     # --- Mark for recatalogue (same INSERT logic; URL is DB-canonical) ---
     marked_count = 0
+    marked_direct_add_urls: list[str] = []
     marked_normal_urls = []
     marked_cms_variant_urls = []
     marked_from_crawler = 0
@@ -332,6 +335,8 @@ def check_updated_urls(days: int = 1):
                     },
                 )
                 marked_count += 1
+                if not airtable_id:
+                    marked_direct_add_urls.append(db_url)
                 if "?check=b" in db_url:
                     marked_cms_variant_urls.append(db_url)
                 else:
@@ -366,6 +371,7 @@ def check_updated_urls(days: int = 1):
     print(f"   • Crawler updates NOT in DB: {len(urls_not_in_db_crawler)}")
     print(f"   • Partner Hub updates NOT in DB: {len(urls_not_in_db_ph)}")
     print(f"   • URLs marked for recataloguing (new rows): {marked_count}")
+    print(f"      - Direct add (no Airtable): {len(marked_direct_add_urls)}")
     print(f"      - Normal: {len(marked_normal_urls)} | CMS variant: {len(marked_cms_variant_urls)}")
     print(f"      - Marked (source=crawler only): {marked_from_crawler}")
     print(f"      - Marked (source=partner_hub only): {marked_from_partner_hub}")
@@ -397,6 +403,8 @@ def check_updated_urls(days: int = 1):
         "not_found_in_db_normal": len(normal_not_db_cr) + len(normal_not_db_ph),
         "not_found_in_db_cms_variant": len(cms_not_db_cr) + len(cms_not_db_ph),
         "marked_for_recatalogue": marked_count,
+        "marked_direct_add": len(marked_direct_add_urls),
+        "marked_direct_add_urls": marked_direct_add_urls,
         "marked_normal": len(marked_normal_urls),
         "marked_cms_variant": len(marked_cms_variant_urls),
         "marked_from_crawler_only": marked_from_crawler,

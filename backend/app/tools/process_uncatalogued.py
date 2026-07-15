@@ -79,7 +79,17 @@ async def _process_uncatalogued_inner(
     
     if not records:
         print("No uncatalogued URLs found!")
-        stats = {"total_urls": 0, "processed": 0, "skipped": 0, "failed": 0, "from_airtable": 0, "from_crawler": 0, "from_backlog": 0}
+        stats = {
+            "total_urls": 0,
+            "processed": 0,
+            "skipped": 0,
+            "failed": 0,
+            "from_airtable": 0,
+            "from_crawler": 0,
+            "from_direct_add": 0,
+            "from_direct_add_urls": [],
+            "from_backlog": 0,
+        }
         if task_log:
             task_log.update_stats(stats)
         return stats
@@ -102,7 +112,9 @@ async def _process_uncatalogued_inner(
     
     today = date.today()
     from_airtable = 0  # New URLs added in THIS run by Airtable sync
-    from_crawler = 0   # URLs marked for recataloguing today by crawler check
+    from_crawler = 0   # Airtable-linked URLs marked for recataloguing today by crawler check
+    from_direct_add = 0  # Direct-add URLs (no airtable_id) marked for recataloguing today
+    from_direct_add_urls: list[str] = []
     from_backlog = 0   # URLs from before today or from previous runs today
     
     # Build lookups to identify URLs with existing records
@@ -169,8 +181,12 @@ async def _process_uncatalogued_inner(
             # URL was added/marked today
             # Check if there are other records for this URL
             if url in existing_catalogued_urls:
-                # Has existing catalogued record → definitely from crawler (marked for recatalogue)
-                from_crawler += 1
+                # Has existing catalogued record -> from crawler refresh
+                if airtable_id:
+                    from_crawler += 1
+                else:
+                    from_direct_add += 1
+                    from_direct_add_urls.append(url)
             elif url in urls_with_earlier_records:
                 # Has records with earlier first_seen → from backlog
                 from_backlog += 1
@@ -193,12 +209,15 @@ async def _process_uncatalogued_inner(
     print(f"Found {len(records)} uncatalogued URLs to process")
     print(f"  • From Airtable (new today): {from_airtable}")
     print(f"  • From crawler (marked today): {from_crawler}")
+    print(f"  • From direct add (marked today): {from_direct_add}")
     print(f"  • From backlog (previous): {from_backlog}")
     if task_log:
         task_log.update_stats({
             "total_urls": len(records), 
             "from_airtable": from_airtable, 
             "from_crawler": from_crawler,
+            "from_direct_add": from_direct_add,
+            "from_direct_add_urls": from_direct_add_urls,
             "from_backlog": from_backlog
         })
     
@@ -226,6 +245,8 @@ async def _process_uncatalogued_inner(
             "total_urls": len(records),
             "from_airtable": from_airtable,
             "from_crawler": from_crawler,
+            "from_direct_add": from_direct_add,
+            "from_direct_add_urls": from_direct_add_urls,
             "from_backlog": from_backlog,
             "concurrency": concurrency,
             "output_file": str(out_file)
