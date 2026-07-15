@@ -107,8 +107,39 @@
         {
           "name": "PROD_CAT",
           "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:PROD_CAT::"
+        },
+        {
+          "name": "AIRTABLE_SEO_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_SEO_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_SEO_BASE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:AIRTABLE_SEO_BASE_ID::"
+        },
+        {
+          "name": "DEVELOPER_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:DEVELOPER_TOKEN::"
+        },
+        {
+          "name": "CLIENT_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:CLIENT_ID::"
+        },
+        {
+          "name": "CLIENT_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:CLIENT_SECRET::"
+        },
+        {
+          "name": "REFRESH_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:REFRESH_TOKEN::"
+        },
+        {
+          "name": "LOGIN_CUSTOMER_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:LOGIN_CUSTOMER_ID::"
+        },
+        {
+          "name": "USE_PROTO_PLUS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:345594589105:secret:sem-catalogue-dailytask-staging-secrets-RcfgXA:USE_PROTO_PLUS::"
         }
-        
       ],
       "logConfiguration": {
         "logDriver": "awslogs",
