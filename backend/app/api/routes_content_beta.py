@@ -4863,7 +4863,11 @@ def _recover_orphaned_queue_runs() -> int:
 
 
 def start_catalogue_dispatcher() -> None:
-    """Start the single background dispatcher (idempotent). Call from startup."""
+    """Start the single background dispatcher (idempotent).
+
+    Called from explicit enqueue paths when CATALOGUE_DISPATCHER_ENABLED is
+    true — never from uvicorn startup.
+    """
     global _dispatcher_task
     if _dispatcher_task is not None and not _dispatcher_task.done():
         return
@@ -4942,9 +4946,10 @@ def _already_queued_urls(session, engine: str, urls: list[str]) -> set[str]:
 def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
     """Shared enqueue path for both /todo/catalogue and /catalogue-remaining.
 
-    Writes one 'pending' ContentBetaRun per URL tagged source="queue"; the
-    startup dispatcher drains them. Drops pruned URLs and URLs already in
-    flight. Returns a summary dict.
+    Writes one 'pending' ContentBetaRun per URL tagged source="queue". When
+    CATALOGUE_DISPATCHER_ENABLED is true, starts the in-process dispatcher so
+    it can claim those rows (never auto-starts on uvicorn boot). Drops pruned
+    URLs and URLs already in flight. Returns a summary dict.
     """
     urls = [u.strip() for u in (urls or []) if u and u.strip()]
     # De-dup within the request itself.
@@ -5012,6 +5017,16 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
             for r in session.execute(sel, {"tok": batch_token}).all()
         ]
 
+    # Start drain only after an explicit enqueue — never on app startup.
+    if created and settings.catalogue_dispatcher_enabled:
+        start_catalogue_dispatcher()
+    elif created and not settings.catalogue_dispatcher_enabled:
+        logger.warning(
+            "[queue] enqueued {} run(s) but dispatcher is disabled "
+            "(CATALOGUE_DISPATCHER_ENABLED=false) — rows stay pending",
+            len(created),
+        )
+
     return {
         "queued": len(created),
         "runs": created,
@@ -5025,10 +5040,9 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
 async def todo_catalogue(body: TodoCatalogueRequest):
     """Enqueue extraction for selected URLs and return immediately.
 
-    Enqueue-only: writes 'pending' rows tagged source="queue"; the persistent
-    dispatcher (started at app startup) claims and processes them at a bounded
-    per-engine rate. This makes enqueue cheap and safe at any batch size, and
-    lets a restart resume the work rather than dropping in-memory tasks.
+    Enqueue-only: writes 'pending' rows tagged source="queue". If
+    CATALOGUE_DISPATCHER_ENABLED is true, the in-process dispatcher is started
+    (lazily) to drain them; startup never auto-starts cataloguing.
     """
     engine = "deterministic" if (body.engine or "llm").lower() == "deterministic" else "llm"
     result = _enqueue_catalogue_runs(engine, body.urls or [])

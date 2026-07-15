@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-16 — no catalogue dispatcher on uvicorn startup
+- What: Branch `fix/no-startup-catalogue-dispatcher` from staging. Removed `start_catalogue_dispatcher()` from `main.py` startup. Default `CATALOGUE_DISPATCHER_ENABLED=false`. Dispatcher starts only after explicit enqueue when enabled.
+- Why: Local uvicorn was auto-draining ~10k pending `source=queue` runs left by C1 / prior UI batches.
+- Gotcha: Do not change ECS taskdefs for this. Daily-tasks WIP stashed as `wip: daily-tasks-restructure before disable-dispatcher branch`. First To-Do Catalogue click with dispatcher enabled still drains the whole pending queue.
+
 ## 2026-07-15 — daily tasks: direct-add recatalogue in inventory summary
 - What: `check_updated_urls` tracks `marked_direct_add` + URLs; `process_uncatalogued` splits `from_direct_add` (no `airtable_id`, crawler refresh) from `from_crawler`; `metrics/daily` exposes counts + URL lists; `/daily-tasks` Inventory card shows clickable "Direct add marked" / "Direct add recatalogued" with URL modal.
 - Why: User wanted non-Airtable SEM pages picked up by the crawler recatalogue loop visible in the overall daily summary, not buried in task stats.

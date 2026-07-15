@@ -56,13 +56,13 @@ class Settings(BaseSettings):
     # faster. Bump via env on a dedicated prod RDS if needed.
     catalogue_det_concurrency: int = Field(default=6, validation_alias="CATALOGUE_DET_CONCURRENCY")
     catalogue_llm_concurrency: int = Field(default=4, validation_alias="CATALOGUE_LLM_CONCURRENCY")
-    # Whether THIS process runs the background catalogue queue dispatcher (claims
-    # 'pending' rows from the DB and catalogues them). Default True so staging/prod
-    # are unchanged. Set CATALOGUE_DISPATCHER_ENABLED=false locally when pointing a
-    # dev backend at the SHARED staging DB, so local doesn't steal/compete for the
-    # queued pages staging is meant to process.
+    # Whether THIS process may run the catalogue queue dispatcher after an
+    # explicit enqueue (To-Do Catalogue / catalogue-remaining). Default False so
+    # local uvicorn pointed at shared staging DB never auto-drains pending rows.
+    # Set CATALOGUE_DISPATCHER_ENABLED=true only when you intend this process
+    # to drain the queue after enqueue (not via ECS taskdef changes here).
     catalogue_dispatcher_enabled: bool = Field(
-        default=True, validation_alias="CATALOGUE_DISPATCHER_ENABLED"
+        default=False, validation_alias="CATALOGUE_DISPATCHER_ENABLED"
     )
     scrapingbee_api_key: Optional[str] = Field(
         default=None, validation_alias="SCRAPINGBEE_API_KEY"

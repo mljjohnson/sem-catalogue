@@ -9,7 +9,6 @@ from app.core.config import settings
 from app.api.routes import router as api_router
 from app.api.routes_content import router as content_router
 from app.api.routes_content_beta import router as content_beta_router
-from app.api.routes_content_beta import start_catalogue_dispatcher
 from app.api.routes_regression import router as regression_router
 from app.api.routes_vision import router as vision_router
 from app.api.routes_websearch import router as websearch_router
@@ -275,18 +274,15 @@ def create_app() -> FastAPI:
         ensure_content_page_columns()
         ensure_content_beta_columns()
         ensure_page_views_columns()
-        # Launch the persistent catalogue queue dispatcher. It recovers any
-        # orphaned in-flight runs from a previous process, then drains pending
-        # queued rows at a bounded per-engine rate. Must run inside the event
-        # loop, hence here rather than at import time.
-        # Gated by CATALOGUE_DISPATCHER_ENABLED so a local dev backend pointed at
-        # the shared staging DB can opt out and not compete for staging's queue.
-        if settings.catalogue_dispatcher_enabled:
-            start_catalogue_dispatcher()
-        else:
-            logger.warning(
-                "⏸️  Catalogue dispatcher DISABLED (CATALOGUE_DISPATCHER_ENABLED=false) — "
-                "this process will NOT claim or process queued catalogue runs."
+        # Do NOT start the catalogue queue dispatcher here. Boot used to claim
+        # every pending source=queue content_beta_runs row (often thousands left
+        # by daily tasks / prior UI batches) and burn ScrapingBee on shared RDS.
+        # Cataloguing starts only when an explicit enqueue API runs and
+        # CATALOGUE_DISPATCHER_ENABLED=true (see _enqueue_catalogue_runs).
+        if not settings.catalogue_dispatcher_enabled:
+            logger.info(
+                "Catalogue dispatcher off at startup "
+                "(CATALOGUE_DISPATCHER_ENABLED=false) — no auto cataloguing."
             )
 
     return app
