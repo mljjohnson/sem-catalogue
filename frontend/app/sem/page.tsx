@@ -120,6 +120,7 @@ export default function HomePage() {
     brands?: string[];
     products?: string[];
     itemIds?: string[];
+    items?: string[]; // generic single-column list (e.g. page groups)
   }>({ open: false, title: "" });
 
   const fetchPages = React.useCallback(async () => {
@@ -570,54 +571,30 @@ export default function HomePage() {
   })();
 
   return (
-    <ConfigProvider
-      theme={{
-        token: {
-          colorBgLayout: "#ffffff",
-          colorPrimary: "#FF512F",
-          colorBorderSecondary: "#eef0f4",
-          borderRadiusLG: 12,
-          padding: 12,
-        },
-      }}
-    >
-      <div style={{ padding: "60px 24px 24px", maxWidth: 1600, margin: "0 auto" }}>
-        <div className="hero">
-          <div className="icon-container">
-            <img src="/catalogue/landing-icon.svg" alt="Landing icon" />
-          </div>
-          <Typography.Title level={2} style={{ margin: 0 }}>SEM Landing Page Catalogue</Typography.Title>
-          <Typography.Text type="secondary">Explore, filter and export SEM landing pages with promotions</Typography.Text>
-        </div>
-
-        {/* Loading bar */}
-        {loading && <div className="loading-bar" />}
-
-        {/* Filters */}
-        <Card
-          title={
-            <Space style={{ width: "100%", justifyContent: "space-between" }}>
-              <Space size={12} align="center">
-                <span>Advanced Filters</span>
-                <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 13 }}>
-                  Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
-                </Typography.Text>
-              </Space>
-              <Space size={8}>
-                <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
-                <a href={exportUrl} target="_blank" rel="noreferrer">
-                  <Button type="primary" className="gradient-btn" icon={<ExportOutlined />} size="small">Export CSV</Button>
-                </a>
-                <a href={exportFullUrl} target="_blank" rel="noreferrer">
-                  <Button icon={<ExportOutlined />} size="small">Export full ({total})</Button>
-                </a>
-              </Space>
+    <ConfigProvider theme={{ token: { colorPrimary: "#ea580c", borderRadius: 10 } }}>
+      <div className="cx-scope cx-ember" style={{ maxWidth: 1600, margin: "0 auto", padding: "28px 24px 48px" }}>
+        {/* Merged header + filters card */}
+        <Card className="cx-card" styles={{ body: { padding: "24px 20px" } }} style={{ marginBottom: 14 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+            <div>
+              <h1 style={{ margin: 0, fontSize: 27, fontWeight: 800, letterSpacing: "-0.02em", lineHeight: 1.2 }}>
+                SEM Landing Page <span className="cx-gradient-text">Catalogue</span>
+              </h1>
+              <Typography.Text style={{ fontSize: 13, color: "#64748b" }}>
+                Explore, filter and export SEM landing pages with promotions
+              </Typography.Text>
+            </div>
+            <Space size={8}>
+              <Button onClick={onCopyUrls} icon={<CopyOutlined />} size="small">Copy URLs</Button>
+              <a href={exportUrl} target="_blank" rel="noreferrer">
+                <Button className="cx-btn-gradient" icon={<ExportOutlined />} size="small">Export CSV</Button>
+              </a>
+              <a href={exportFullUrl} target="_blank" rel="noreferrer">
+                <Button icon={<ExportOutlined />} size="small">Export full ({total})</Button>
+              </a>
             </Space>
-          }
-          size="small"
-          className="elevate fade-in"
-          style={{ marginBottom: 12 }}
-        >
+          </div>
+          <div className="cx-accent" style={{ margin: "18px 0 20px" }} />
           <div className="filters-grid">
             {/* Row 1: Search inputs */}
             <div className="filters-row-1">
@@ -626,7 +603,7 @@ export default function HomePage() {
                   allowClear
                   placeholder="Filter by URL…"
                   onSearch={(v) => setFilters((f) => ({ ...f, search: v || undefined, offset: 0 }))}
-                  enterButton={<Button className="gradient-btn" icon={<SearchOutlined />} />}
+                  enterButton={<Button className="cx-btn-gradient" icon={<SearchOutlined />} />}
                   style={{ width: "100%" }}
                 />
               </div>
@@ -635,7 +612,7 @@ export default function HomePage() {
                   allowClear
                   placeholder="Filter by Affiliate Link…"
                   onSearch={(v) => setFilters((f) => ({ ...f, affiliate_search: v || undefined, offset: 0 }))}
-                  enterButton={<Button className="gradient-btn" icon={<LinkOutlined />} />}
+                  enterButton={<Button className="cx-btn-gradient" icon={<LinkOutlined />} />}
                   style={{ width: "100%" }}
                 />
               </div>
@@ -644,7 +621,7 @@ export default function HomePage() {
                   allowClear
                   placeholder="Search by item_id…"
                   onSearch={(v) => setFilters((f) => ({ ...f, item_id: (v || "").trim() || undefined, offset: 0 }))}
-                  enterButton={<Button className="gradient-btn" icon={<BarcodeOutlined />} />}
+                  enterButton={<Button className="cx-btn-gradient" icon={<BarcodeOutlined />} />}
                   style={{ width: "100%" }}
                 />
               </div>
@@ -780,33 +757,53 @@ export default function HomePage() {
               </Space>
             </div>
           </div>
+          <div style={{ marginTop: 14 }}>
+            <Typography.Text style={{ fontSize: 12.5, color: "#64748b" }}>
+              Showing {(filters.offset || 0) + 1}-{Math.min((filters.offset || 0) + (filters.limit || 50), total)} of {total} pages
+            </Typography.Text>
+          </div>
         </Card>
 
-        <Card size="small" className="elevate fade-in">
-          <Table
-            rowKey={(r) => r.id}
-            columns={resizableColumns as any}
-            dataSource={items}
-            loading={loading}
-            pagination={false}
-            size="small"
-            bordered
-            sticky
-            scroll={{ x: 1100 }}
-            components={{
-              header: {
-                cell: ResizableTitle as any,
+        <Card size="small" className="cx-card cx-row-zebra" styles={{ body: { padding: 12 } }}>
+          {loading && <div className="cx-loading" style={{ marginBottom: 10 }} />}
+          <ConfigProvider
+            theme={{
+              components: {
+                Table: {
+                  headerBg: "#ea580c",
+                  headerColor: "#ffffff",
+                  headerSortActiveBg: "#c2410c",
+                  headerSortHoverBg: "#f97316",
+                  headerSplitColor: "rgba(255,255,255,0.22)",
+                  borderColor: "#e6ebf2",
+                },
               },
             }}
-            onChange={(pagination, _filters, sorter: any) => {
-              if (Array.isArray(sorter)) return;
-              const field = sorter?.field as string | undefined;
-              const order = sorter?.order as "ascend" | "descend" | undefined;
-              if (field && order) {
-                setFilters((f) => ({ ...f, sort: `${field}:${order === "ascend" ? "asc" : "desc"}` }));
-              }
-            }}
-          />
+          >
+            <Table
+              rowKey={(r: PageItem) => r.id}
+              columns={resizableColumns as any}
+              dataSource={items}
+              pagination={false}
+              size="small"
+              bordered
+              sticky
+              scroll={{ x: 1100 }}
+              components={{
+                header: {
+                  cell: ResizableTitle as any,
+                },
+              }}
+              onChange={(pagination, _filters, sorter: any) => {
+                if (Array.isArray(sorter)) return;
+                const field = sorter?.field as string | undefined;
+                const order = sorter?.order as "ascend" | "descend" | undefined;
+                if (field && order) {
+                  setFilters((f) => ({ ...f, sort: `${field}:${order === "ascend" ? "asc" : "desc"}` }));
+                }
+              }}
+            />
+          </ConfigProvider>
 
           <Divider style={{ margin: "12px 0" }} />
           <Pagination
@@ -819,6 +816,7 @@ export default function HomePage() {
           />
         </Card>
         <Modal
+          className="cx-scope cx-ember"
           open={listModal.open}
           title={listModal.title}
           width={760}
@@ -826,6 +824,14 @@ export default function HomePage() {
           footer={<Button onClick={() => setListModal({ open: false, title: "" })}>Close</Button>}
         >
           {listModal.note && <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>{listModal.note}</Typography.Paragraph>}
+          {listModal.items ? (
+            <List
+              size="small"
+              dataSource={listModal.items}
+              renderItem={(it) => <List.Item style={{ padding: "4px 0" }}>{it}</List.Item>}
+              locale={{ emptyText: "None" }}
+            />
+          ) : (
           <Row gutter={16}>
             <Col span={8}>
               <Typography.Text strong style={{ display: "block", marginBottom: 6 }}>Brands</Typography.Text>
@@ -857,6 +863,7 @@ export default function HomePage() {
               />
             </Col>
           </Row>
+          )}
         </Modal>
     </div>
     </ConfigProvider>

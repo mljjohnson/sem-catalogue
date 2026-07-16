@@ -6,8 +6,10 @@ import time
 from urllib.parse import urlparse
 
 from loguru import logger
+from app.core.config import settings
 from app.crawler.scrape import fetch_html, fetch_screenshot
 from app.ai.extract import extract_with_openai
+from app.ai.extract_sem_deterministic import extract_sem_deterministic
 from app.ai.reconcile import reconcile_one
 from app.utils.item_id_extract import enrich_extract_data
 from app.crawler.run import extract_canonical, extract_page_meta
@@ -85,7 +87,19 @@ def find_existing_page_by_url(session, url: str) -> Optional[PageSEMInventory]:
     return None
 
 
-async def process_url(url: str, skip_if_exists: bool = True, record_id: int = None) -> Dict[str, Any]:
+async def process_url(
+    url: str,
+    skip_if_exists: bool = True,
+    record_id: int = None,
+    engine: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Full SEM cataloguing pipeline for one URL.
+
+    engine: "llm" (OpenAI, original behaviour), "deterministic" (pure-DOM,
+    no OpenAI call, no screenshot fetch), or "auto" (deterministic first,
+    LLM fallback when deterministic finds zero listings). Defaults to
+    settings.sem_extract_engine (env SEM_EXTRACT_ENGINE, default "llm").
+    """
     # Parse record_id from URL if it's in format "id|url"
     if "|" in url:
         parts = url.split("|", 1)
@@ -209,29 +223,70 @@ async def process_url(url: str, skip_if_exists: bool = True, record_id: int = No
         logger.info("Upserted 404 for {}", url)
         return {"url": url, "status": 404, "skipped": True}
 
-    logger.info("Getting screenshot for {}", url)
+    # ── Extraction engine selection ──────────────────────────────────────────
+    # "llm" (default): screenshot + OpenAI, original behaviour.
+    # "deterministic": pure-DOM extraction — no screenshot, no OpenAI.
+    # "auto": deterministic first; if it finds ZERO listings (typical for
+    # non-Forbes/partner markup with no data-ecom-product nodes) fall back to
+    # the LLM so coverage doesn't regress.
+    engine = (engine or settings.sem_extract_engine or "llm").strip().lower()
+    if engine not in ("llm", "deterministic", "auto"):
+        logger.warning("Unknown SEM extract engine '{}' — falling back to 'llm'", engine)
+        engine = "llm"
+
+    data: Dict[str, Any] | None = None
     screenshot = b""
-    try:
-        screenshot = await fetch_screenshot(url, render_js=True)
-    except Exception:
-        screenshot = b""
-    logger.info("Screenshot {} for {} bytes={}", "succeeded" if screenshot else "failed", url, len(screenshot or b""))
 
-    logger.info("Sending {} to OpenAI", url)
-    t_ai_start = time.perf_counter()
-    try:
-        data = await extract_with_openai(url, html or "", screenshot or None)
-    except Exception as e:
+    if engine in ("deterministic", "auto"):
+        logger.info("Running deterministic SEM extraction for {}", url)
+        t_det_start = time.perf_counter()
+        try:
+            data = await extract_sem_deterministic(url, html or "")
+        except Exception as e:
+            logger.error(
+                "Deterministic extraction failed for {} after {:.2f}s: {}",
+                url, (time.perf_counter() - t_det_start), e,
+            )
+            if engine == "deterministic":
+                # Strict mode: do NOT write anything to the database
+                raise
+            data = None  # auto: fall through to the LLM
+        else:
+            logger.info(
+                "Deterministic extraction done for {} in {:.2f}s listings={}",
+                url, (time.perf_counter() - t_det_start), len(data.get("listings") or []),
+            )
+            if engine == "auto" and not data.get("listings"):
+                logger.info(
+                    "Deterministic engine found no listings for {} — falling back to LLM",
+                    url,
+                )
+                data = None
+
+    if data is None:
+        logger.info("Getting screenshot for {}", url)
+        try:
+            screenshot = await fetch_screenshot(url, render_js=True)
+        except Exception:
+            screenshot = b""
+        logger.info("Screenshot {} for {} bytes={}", "succeeded" if screenshot else "failed", url, len(screenshot or b""))
+
+        logger.info("Sending {} to OpenAI", url)
+        t_ai_start = time.perf_counter()
+        try:
+            data = await extract_with_openai(url, html or "", screenshot or None)
+        except Exception as e:
+            t_ai_end = time.perf_counter()
+            logger.error("OpenAI extraction failed for {} after {:.2f}s: {}", url, (t_ai_end - t_ai_start), e)
+            # Do NOT write anything to the database if extraction fails
+            raise
         t_ai_end = time.perf_counter()
-        logger.error("OpenAI extraction failed for {} after {:.2f}s: {}", url, (t_ai_end - t_ai_start), e)
-        # Do NOT write anything to the database if extraction fails
-        raise
-    t_ai_end = time.perf_counter()
-    logger.info("OpenAI response received for {} in {:.2f}s", url, (t_ai_end - t_ai_start))
+        logger.info("OpenAI response received for {} in {:.2f}s", url, (t_ai_end - t_ai_start))
 
-    # Enrich listings and other_promotions with item_id from full HTML scan
-    if isinstance(data, dict):
-        data = enrich_extract_data(html or "", data)
+        # Enrich listings and other_promotions with item_id from full HTML scan.
+        # (Deterministic extracts already carry exact item_ids from the DOM.)
+        if isinstance(data, dict):
+            data = enrich_extract_data(html or "", data)
 
     merged = reconcile_one(data if isinstance(data, dict) else {})
     logger.info("Merged signals for {} has_promotions={} brands={} products={}", url, merged.get("has_promotions"), len(merged.get("brand_list", [])), len(merged.get("product_list", [])))

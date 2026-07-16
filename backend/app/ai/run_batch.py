@@ -13,9 +13,9 @@ from app.services.daily_tasks_killswitch import DailyTasksKilled
 from loguru import logger
 
 
-async def _wrap_process(u: str, *, force: bool) -> dict:
+async def _wrap_process(u: str, *, force: bool, engine: Optional[str] = None) -> dict:
     try:
-        res = await process_url(u, skip_if_exists=not force)
+        res = await process_url(u, skip_if_exists=not force, engine=engine)
         return {
             "url": res.get("url") or u,
             "page_id": res.get("page_id"),
@@ -75,6 +75,7 @@ async def main(
     quiet: bool,
     force: bool,
     stop_check: Optional[Callable] = None,
+    engine: Optional[str] = None,
 ) -> None:
     if quiet:
         try:
@@ -122,7 +123,7 @@ async def main(
                 q.task_done()
                 return
             try:
-                r = await _wrap_process(u, force=force)
+                r = await _wrap_process(u, force=force, engine=engine)
             except DailyTasksKilled:
                 if not quiet:
                     print("Kill switch: stopping SEM batch (no further commits).", flush=True)
@@ -236,8 +237,14 @@ if __name__ == "__main__":
     p.add_argument("--out", default=str(Path(__file__).resolve().parents[3] / "data" / "latest" / "ai_extract_summary.csv"))
     p.add_argument("--quiet", action="store_true", help="Suppress INFO/DEBUG logs; show only progress lines")
     p.add_argument("--force", action="store_true", help="Reprocess URLs even if they already exist in the database")
+    p.add_argument(
+        "--engine",
+        default=None,
+        choices=["llm", "deterministic", "auto"],
+        help="Extraction engine (default: SEM_EXTRACT_ENGINE env / 'llm')",
+    )
     args = p.parse_args()
 
-    asyncio.run(main(Path(args.seed), args.count, args.concurrency, Path(args.out), args.quiet, args.force))
+    asyncio.run(main(Path(args.seed), args.count, args.concurrency, Path(args.out), args.quiet, args.force, engine=args.engine))
 
 

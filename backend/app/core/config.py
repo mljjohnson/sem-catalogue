@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     )
     openai_api_key: Optional[str] = Field(default=None, validation_alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-4.1")
+    # SEM cataloguing engine (the pages_sem_inventory / page_ai_extracts path,
+    # NOT the content catalogue): "llm" = OpenAI extraction (original),
+    # "deterministic" = pure-DOM extraction (no OpenAI, no screenshot),
+    # "auto" = deterministic first, LLM fallback when it finds zero listings
+    # (non-Forbes/partner pages lack data-ecom-product markup). Per-call
+    # `engine=` args on process_url / the /ai routes override this default.
+    sem_extract_engine: str = Field(default="llm", validation_alias="SEM_EXTRACT_ENGINE")
     # Validation/QA checkers run on a stronger model than extraction: the
     # validator is the only safety signal in the goldenless regime, so a weaker
     # model's false flags would directly poison the auto-fix loop. Shared by the
