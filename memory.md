@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-16 — staging merge + feature-gating pass before push
+- What: Merged `origin/staging` into `feat/sem-ads-inventory-sync` (merge commit ad7014b). 5 conflicts resolved: `sync_content_sessions_from_bigquery.py` (kept batched CASE-update `_apply_changes` + staging's `df=None` signature), `refresh_brands.py` (staging's `_run_async` ThreadPoolExecutor helper), `daily_tasks_restructure.md` (staging's newer creds block), `page/[page_id]/page.tsx` (our imports + staging's `getApiBase()`), `memory.md` (union merge, restored lost "2026-07-01 Ninja Tables" heading).
+- Also: Gated the per-page mentions card — renders only when a mentions run already exists for the URL; removed all `/mentions` nav links (workbench stays direct-URL-only until it ships). Verified deterministic SEM engine is inert (opt-in via `SEM_EXTRACT_ENGINE`, unset everywhere; B1 daily cataloguing uses LLM default). Verified daily cataloguing redirect chain: free `forbes_status_check` pre-check → S3 redirect guard w/ `precheck_status` → ScrapingBee origin-3xx short-circuit → `_persist_page_http_status` → seeding skips `status_code >= 300`.
+- Gotcha: staging contains replicated (different-SHA) copies of our commits, so marker-based conflict resolution was unreliable for memory.md — extracted both index sides (`:2`/`:3`) and union-merged by line ranges. GitHub reports 11 Dependabot vulns (4 high) on the default branch — these block deploys per infra standards.
+
 ## 2026-07-16 — no catalogue dispatcher on uvicorn startup
 - What: Removed `start_catalogue_dispatcher()` from `main.py` startup. Workspace/To-Do use `_schedule_catalogue_batch` only (explicit click batches).
 - Why: Local uvicorn was auto-draining ~10k pending `source=queue` runs left by C1 / prior UI batches.

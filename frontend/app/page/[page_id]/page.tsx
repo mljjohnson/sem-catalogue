@@ -10,10 +10,9 @@
 import React from "react";
 import "@ant-design/v5-patch-for-react-19";
 import { useParams, useSearchParams } from "next/navigation";
-import Link from "next/link";
 import axios from "axios";
 import {
-  Card, Typography, Tag, Table, Skeleton, Space, Select, ConfigProvider, Tooltip, Empty, Button,
+  Card, Typography, Tag, Table, Skeleton, Space, Select, ConfigProvider, Tooltip, Button,
 } from "antd";
 import { ExportOutlined } from "@ant-design/icons";
 import { getApiBase } from "@/src/lib/api";
@@ -356,46 +355,24 @@ function PageDetailInner() {
               </ConfigProvider>
             </Card>
 
-            {/* ── Editorial mentions (mentions pipeline) ── */}
+            {/* ── Editorial mentions (mentions pipeline) ──
+                Internal-only feature for now: the card renders ONLY when a
+                mentions run already exists for this URL, and never links to
+                the /mentions workbench (kept un-navigable until it ships). */}
+            {mentionsChecked && mentionData && (
             <Card
               className="cx-card"
-              title={
-                mentionData
-                  ? `Editorial mentions (${mentionData.mention_count})`
-                  : "Editorial mentions"
-              }
+              title={`Editorial mentions (${mentionData.mention_count})`}
               extra={
-                mentionData && (
-                  <Space size={8}>
-                    {mentionData.created_at && (
-                      <Typography.Text style={{ fontSize: 12, color: "#94a3b8" }}>
-                        Run #{mentionData.id} · {new Date(mentionData.created_at).toLocaleString()}
-                      </Typography.Text>
-                    )}
-                    <Link href="/mentions">
-                      <Typography.Text style={{ fontSize: 12.5, color: "#ea580c", fontWeight: 600 }}>
-                        Full analysis →
-                      </Typography.Text>
-                    </Link>
-                  </Space>
+                mentionData.created_at && (
+                  <Typography.Text style={{ fontSize: 12, color: "#94a3b8" }}>
+                    Run #{mentionData.id} · {new Date(mentionData.created_at).toLocaleString()}
+                  </Typography.Text>
                 )
               }
               style={{ marginBottom: 16 }}
             >
-              {!mentionsChecked ? (
-                <Skeleton active paragraph={{ rows: 2 }} />
-              ) : !mentionData ? (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={
-                    <span style={{ color: "#64748b", fontSize: 13 }}>
-                      No mention run for this page yet — analyse it on the{" "}
-                      <Link href="/mentions" style={{ color: "#ea580c", fontWeight: 600 }}>Mentions</Link> page.
-                    </span>
-                  }
-                />
-              ) : (
-                <ConfigProvider theme={tableTheme}>
+              <ConfigProvider theme={tableTheme}>
                   <Table
                     rowKey={(r: BrandAgg) => r.brand_name}
                     dataSource={mentionData.brands}
@@ -453,8 +430,8 @@ function PageDetailInner() {
                     ]}
                   />
                 </ConfigProvider>
-              )}
             </Card>
+            )}
           </>
         )}
       </div>
