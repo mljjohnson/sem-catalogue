@@ -26,4 +26,7 @@ def check_updated_urls(days: int = 1):
         "updated_urls": [],
         "updated_urls_from_crawler_in_db": [],
         "updated_urls_from_partner_hub_in_db": [],
+        "content_marked_for_recatalogue": 0,
+        "content_marked_urls": [],
+        "content_skipped_already_pending": 0,
     }

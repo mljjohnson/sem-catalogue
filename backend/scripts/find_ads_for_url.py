@@ -20,12 +20,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from google.ads.googleads.client import GoogleAdsClient  # noqa: E402
 from google.ads.googleads.errors import GoogleAdsException  # noqa: E402
 
 from app.services.google_ads_accounts import load_leaf_accounts  # noqa: E402
-
-YAML_PATH = Path(__file__).resolve().parents[1] / "google-ads.yaml"
+from app.services.google_ads_client import get_google_ads_client  # noqa: E402
 
 
 def _p(msg: str) -> None:
@@ -85,7 +83,7 @@ def main() -> int:
 
     logging.getLogger("google.ads.googleads.client").setLevel(logging.ERROR)
 
-    client = GoogleAdsClient.load_from_storage(str(YAML_PATH))
+    client = get_google_ads_client()
     accounts = load_leaf_accounts(only_with_campaigns=False)
     _p(f"searching {len(accounts)} accounts for URLs containing '{args.pattern}' over LAST_{args.days}_DAYS")
 

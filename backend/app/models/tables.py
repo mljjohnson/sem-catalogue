@@ -376,3 +376,36 @@ class UserPreference(Base):
         default=datetime.utcnow,
         onupdate=datetime.utcnow,
     )
+
+
+class BrandOverride(Base):
+    """Persistent noisy-brand-string -> clean-brand map used to fix cards whose
+    brand_name was scraped identical to the product_name.
+
+    Seeded from the batch LLM cleaner (clean_brands_llm.py -> brand_cleaned.csv)
+    and grown by the daily catalogue refresh (refresh_brands.py): any new
+    brand==product string not already here is sent to the fixer LLM once and
+    upserted, so the same string is never cleaned twice. The daily apply step
+    overwrites card brand_name in content_beta_runs from this map.
+
+    norm_key is the lookup key: the noisy string lowercased + stripped. raw_input
+    keeps the first-seen original casing for reference. When the LLM decides a
+    string is not a product/brand at all, is_not_a_brand is set and clean_brand
+    is left NULL (those cards are reported for review, never overwritten).
+    """
+
+    __tablename__ = "brand_overrides"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    norm_key = Column(String(512), nullable=False, unique=True, index=True)
+    raw_input = Column(Text, nullable=True)
+    clean_brand = Column(String(255), nullable=True)
+    is_not_a_brand = Column(Boolean, nullable=False, default=False)
+    source = Column(String(32), nullable=True)  # seed | daily | manual
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(
+        DateTime,
+        nullable=False,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+    )

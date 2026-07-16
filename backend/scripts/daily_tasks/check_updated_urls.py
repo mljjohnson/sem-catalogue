@@ -3,16 +3,24 @@
 Check for updated URLs from Crawler GraphQL and Partner Hub list-pages APIs.
 Marks URLs that exist in our SEM inventory for recataloguing.
 
-Eligible rows: Airtable-linked pages OR catalogued direct-add pages (no airtable_id).
+Also fans out to Content: intersects the same updated-URL set with
+``content_pages`` and enqueues pending ``content_beta_runs`` (engine=deterministic,
+source=crawler) for matching pages that are not already pending/running.
+
+Eligible SEM rows: Airtable-linked pages OR catalogued direct-add pages (no airtable_id).
 Uncatalogued non-Airtable rows are excluded so half-added junk does not enter the loop.
 
 - Deduplicates by canonical normalize_url; uses the DB's stored URL string for INSERT/WHERE.
 - Tracks whether each URL was flagged by crawler, partner_hub, or both (in stats + logs).
 """
+from __future__ import annotations
+
 import sys
+import uuid
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
+from typing import Any
 
 # Add backend to path
 backend_dir = Path(__file__).resolve().parent.parent.parent
@@ -24,12 +32,139 @@ from app.services.partner_hubs_fetch import (
     filter_partner_pages_last_modified_on_crawler_days,
 )
 from app.models.db import get_session
+from app.models.tables import ContentBetaRun
 from app.core.config import settings
 from app.services.task_logger import log_task_execution
 from app.utils.canonical import normalize_url
 from app.utils.safe_log import redact_partner_hub_access_in_text
 import sqlalchemy as sa
 from loguru import logger
+
+
+_ENGINE = "deterministic"
+
+
+def _status_json_path(dialect: str) -> str:
+    if dialect == "mysql":
+        return "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.status'))"
+    return "json_extract(content_beta_runs.debug, '$.status')"
+
+
+def _already_pending_content_urls(session, urls: list[str]) -> set[str]:
+    """URLs that already have a pending/running deterministic content_beta_runs row."""
+    if not urls:
+        return set()
+    dialect = session.bind.dialect.name
+    st = _status_json_path(dialect)
+    found: set[str] = set()
+    for i in range(0, len(urls), 500):
+        chunk = urls[i : i + 500]
+        sel = sa.text(
+            f"SELECT DISTINCT url FROM content_beta_runs "
+            f"WHERE engine = :e AND {st} IN ('pending', 'running') AND url IN :urls"
+        ).bindparams(sa.bindparam("urls", expanding=True))
+        rows = session.execute(sel, {"e": _ENGINE, "urls": chunk}).all()
+        found.update(r.url for r in rows)
+    return found
+
+
+def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
+    """Intersect crawler/PH updated norms with content_pages; enqueue pending runs.
+
+    Mirrors ``_enqueue_catalogue_runs`` field defaults but tags source=\"crawler\".
+    Skips URLs that already have a pending/running deterministic run.
+    """
+    empty = {
+        "content_marked_for_recatalogue": 0,
+        "content_marked_urls": [],
+        "content_skipped_already_pending": 0,
+    }
+    if not updated_norms:
+        return empty
+
+    with get_session() as session:
+        content_rows = session.execute(
+            sa.text("SELECT DISTINCT url FROM content_pages WHERE url IS NOT NULL AND url != ''")
+        ).fetchall()
+
+        # Prefer the DB-stored URL string; map by normalized form.
+        norm_to_content_url: dict[str, str] = {}
+        for (url,) in content_rows:
+            n = normalize_url(url)
+            if n and n not in norm_to_content_url:
+                norm_to_content_url[n] = url
+
+        matching_urls = [
+            norm_to_content_url[n]
+            for n in sorted(updated_norms)
+            if n in norm_to_content_url
+        ]
+        if not matching_urls:
+            logger.info("Content fan-out: 0 content_pages intersect updated norms")
+            return empty
+
+        already = _already_pending_content_urls(session, matching_urls)
+        skipped = len(already)
+        to_insert = [u for u in matching_urls if u not in already]
+        if not to_insert:
+            logger.info(
+                f"Content fan-out: {len(matching_urls)} match(es), "
+                f"all already pending/running (skipped={skipped})"
+            )
+            return {
+                "content_marked_for_recatalogue": 0,
+                "content_marked_urls": [],
+                "content_skipped_already_pending": skipped,
+            }
+
+        now = datetime.utcnow()
+        queued_at = now.isoformat()
+        batch_token = uuid.uuid4().hex
+        payload = [
+            {
+                "url": url,
+                "run_at": now,
+                "engine": _ENGINE,
+                "model_name": "deterministic-v1",
+                "contexts_sent": 0,
+                "cards_returned": 0,
+                "cards": [],
+                "debug": {
+                    "status": "pending",
+                    "engine": _ENGINE,
+                    "queued_at": queued_at,
+                    "source": "crawler",
+                    "batch_token": batch_token,
+                },
+            }
+            for url in to_insert
+        ]
+        session.execute(sa.insert(ContentBetaRun), payload)
+        session.commit()
+
+        dialect = session.bind.dialect.name
+        tok = (
+            "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.batch_token'))"
+            if dialect == "mysql"
+            else "json_extract(content_beta_runs.debug, '$.batch_token')"
+        )
+        created = [
+            r.url
+            for r in session.execute(
+                sa.text(f"SELECT url FROM content_beta_runs WHERE {tok} = :tok"),
+                {"tok": batch_token},
+            ).all()
+        ]
+
+    logger.info(
+        f"Content fan-out: marked {len(created)} for recatalogue "
+        f"(skipped_already_pending={skipped}, matched={len(matching_urls)})"
+    )
+    return {
+        "content_marked_for_recatalogue": len(created),
+        "content_marked_urls": created,
+        "content_skipped_already_pending": skipped,
+    }
 
 
 def check_updated_urls(days: int = 1):
@@ -101,6 +236,18 @@ def check_updated_urls(days: int = 1):
                 "Partner Hubs fetch failed: {}",
                 redact_partner_hub_access_in_text(str(e)),
             )
+
+    # All updated norms from crawler + PH (before SEM / Content inventory filters)
+    all_updated_norms: set[str] = set()
+    for page in updated_pages:
+        n = normalize_url(page.get("url", "") or "")
+        if n:
+            all_updated_norms.add(n)
+    for page in partner_pages:
+        url = (page.get("production_url") or page.get("url") or "").strip()
+        n = normalize_url(url)
+        if n:
+            all_updated_norms.add(n)
 
     # --- DB: normalized URL -> canonical DB url string (one row per norm; prefer latest last_seen) ---
     with get_session() as session:
@@ -213,6 +360,9 @@ def check_updated_urls(days: int = 1):
             if len(both_norms) > 10:
                 print(f"      ... and {len(both_norms) - 10} more")
 
+    # Content fan-out runs even when SEM has nothing to mark.
+    content_stats = _enqueue_content_crawler_runs(all_updated_norms)
+
     if not urls_to_recatalogue:
         return {
             "checked": len(updated_pages) + len(partner_pages),
@@ -239,9 +389,10 @@ def check_updated_urls(days: int = 1):
             "skipped_recently_catalogued": 0,
             "skipped_already_pending": 0,
             "updated_urls": [],
+            **content_stats,
         }
 
-    # --- Mark for recatalogue (same INSERT logic; URL is DB-canonical) ---
+    # --- Mark for recatalogue (batched; avoid N×3 round-trips to remote MySQL) ---
     marked_count = 0
     marked_direct_add_urls: list[str] = []
     marked_normal_urls = []
@@ -253,106 +404,135 @@ def check_updated_urls(days: int = 1):
     skipped_already_pending = 0
 
     today = datetime.now().date()
+    print(
+        f"\nMarking {len(urls_to_recatalogue)} SEM URL(s) for recatalogue "
+        f"(batched DB lookups) ...",
+        flush=True,
+    )
+    logger.info(f"Marking {len(urls_to_recatalogue)} URLs for recatalogue (batched)")
+
     with get_session() as session:
+        # Latest inventory row per URL (by last_seen)
+        latest_by_url: dict[str, Any] = {}
+        for i in range(0, len(urls_to_recatalogue), 500):
+            chunk = urls_to_recatalogue[i : i + 500]
+            rows = session.execute(
+                sa.text(
+                    """
+                    SELECT t.page_id, t.url, t.canonical_url, t.primary_category,
+                           t.vertical, t.airtable_id, t.page_status
+                    FROM pages_sem_inventory t
+                    INNER JOIN (
+                        SELECT url, MAX(last_seen) AS max_ls
+                        FROM pages_sem_inventory
+                        WHERE url IN :urls
+                        GROUP BY url
+                    ) m ON t.url = m.url AND t.last_seen = m.max_ls
+                    WHERE t.url IN :urls
+                    """
+                ).bindparams(sa.bindparam("urls", expanding=True)),
+                {"urls": chunk},
+            ).fetchall()
+            for r in rows:
+                # Prefer first if duplicate last_seen ties
+                if r.url not in latest_by_url:
+                    latest_by_url[r.url] = r
+
+        # URLs already catalogued today
+        catalogued_today_urls: set[str] = set()
+        for i in range(0, len(urls_to_recatalogue), 500):
+            chunk = urls_to_recatalogue[i : i + 500]
+            rows = session.execute(
+                sa.text(
+                    """
+                    SELECT DISTINCT url FROM pages_sem_inventory
+                    WHERE url IN :urls AND catalogued = 1 AND DATE(last_seen) = :today
+                    """
+                ).bindparams(sa.bindparam("urls", expanding=True)),
+                {"urls": chunk, "today": today},
+            ).fetchall()
+            catalogued_today_urls.update(r.url for r in rows)
+
+        # URLs already pending (uncatalogued row exists)
+        already_pending_urls: set[str] = set()
+        for i in range(0, len(urls_to_recatalogue), 500):
+            chunk = urls_to_recatalogue[i : i + 500]
+            rows = session.execute(
+                sa.text(
+                    """
+                    SELECT DISTINCT url FROM pages_sem_inventory
+                    WHERE url IN :urls AND catalogued = 0
+                    """
+                ).bindparams(sa.bindparam("urls", expanding=True)),
+                {"urls": chunk},
+            ).fetchall()
+            already_pending_urls.update(r.url for r in rows)
+
+        inserts: list[dict] = []
         for db_url in urls_to_recatalogue:
             n = normalize_url(db_url)
             srcs = sources_by_norm.get(n, set())
-            try:
-                latest = session.execute(
-                    sa.text(
-                        """
-                    SELECT page_id, canonical_url, primary_category, vertical,
-                           airtable_id, page_status
-                    FROM pages_sem_inventory
-                    WHERE url = :url
-                    ORDER BY last_seen DESC
-                    LIMIT 1
-                    """
-                    ),
-                    {"url": db_url},
-                ).fetchone()
+            latest = latest_by_url.get(db_url)
+            if not latest:
+                continue
+            if db_url in catalogued_today_urls:
+                skipped_recently_catalogued += 1
+                continue
+            if db_url in already_pending_urls:
+                skipped_already_pending += 1
+                continue
 
-                if not latest:
-                    continue
+            inserts.append(
+                {
+                    "page_id": latest.page_id,
+                    "url": db_url,
+                    "canonical_url": latest.canonical_url or db_url,
+                    "category": latest.primary_category,
+                    "vertical": latest.vertical,
+                    "airtable_id": latest.airtable_id,
+                    "page_status": latest.page_status,
+                    "today": today,
+                }
+            )
+            marked_count += 1
+            if not latest.airtable_id:
+                marked_direct_add_urls.append(db_url)
+            if "?check=b" in db_url:
+                marked_cms_variant_urls.append(db_url)
+            else:
+                marked_normal_urls.append(db_url)
 
-                page_id, canonical_url, category, vertical, airtable_id, page_status = latest
+            if srcs == {"crawler", "partner_hub"}:
+                marked_from_both += 1
+            elif "crawler" in srcs:
+                marked_from_crawler += 1
+            elif "partner_hub" in srcs:
+                marked_from_partner_hub += 1
 
-                catalogued_today = session.execute(
-                    sa.text(
-                        """
-                    SELECT id FROM pages_sem_inventory
-                    WHERE url = :url
-                    AND catalogued = 1
-                    AND DATE(last_seen) = :today
-                    """
-                    ),
-                    {"url": db_url, "today": today},
-                ).fetchone()
-
-                if catalogued_today:
-                    skipped_recently_catalogued += 1
-                    continue
-
-                # Any uncatalogued row for this URL = already queued (not only "created today").
-                # Otherwise each new day inserts another row → duplicate UI rows for the same URL.
-                already_pending = session.execute(
-                    sa.text(
-                        """
-                    SELECT id FROM pages_sem_inventory
-                    WHERE url = :url
-                    AND catalogued = 0
-                    LIMIT 1
-                    """
-                    ),
-                    {"url": db_url},
-                ).fetchone()
-
-                if already_pending:
-                    skipped_already_pending += 1
-                    continue
-
-                session.execute(
-                    sa.text(
-                        """
-                    INSERT INTO pages_sem_inventory
-                    (page_id, url, canonical_url, status_code, catalogued,
-                     primary_category, vertical, airtable_id, page_status,
-                     first_seen, last_seen, has_coupons, has_promotions, brand_list, product_list)
-                    VALUES (:page_id, :url, :canonical_url, 0, 0,
-                            :category, :vertical, :airtable_id, :page_status,
-                            :today, :today, 0, 0, '[]', '[]')
-                    """
-                    ),
-                    {
-                        "page_id": page_id,
-                        "url": db_url,
-                        "canonical_url": canonical_url or db_url,
-                        "category": category,
-                        "vertical": vertical,
-                        "airtable_id": airtable_id,
-                        "page_status": page_status,
-                        "today": today,
-                    },
-                )
-                marked_count += 1
-                if not airtable_id:
-                    marked_direct_add_urls.append(db_url)
-                if "?check=b" in db_url:
-                    marked_cms_variant_urls.append(db_url)
-                else:
-                    marked_normal_urls.append(db_url)
-
-                if srcs == {"crawler", "partner_hub"}:
-                    marked_from_both += 1
-                elif "crawler" in srcs:
-                    marked_from_crawler += 1
-                elif "partner_hub" in srcs:
-                    marked_from_partner_hub += 1
-
-            except Exception as e:
-                logger.error(f"Failed to mark {db_url} for recatalogue: {e}")
+        insert_sql = sa.text(
+            """
+            INSERT INTO pages_sem_inventory
+            (page_id, url, canonical_url, status_code, catalogued,
+             primary_category, vertical, airtable_id, page_status,
+             first_seen, last_seen, has_coupons, has_promotions, brand_list, product_list)
+            VALUES (:page_id, :url, :canonical_url, 0, 0,
+                    :category, :vertical, :airtable_id, :page_status,
+                    :today, :today, 0, 0, '[]', '[]')
+            """
+        )
+        for i in range(0, len(inserts), 200):
+            chunk = inserts[i : i + 200]
+            session.execute(insert_sql, chunk)
+            print(f"  inserted mark rows {min(i + len(chunk), len(inserts))}/{len(inserts)}", flush=True)
 
         session.commit()
+
+    print(
+        f"Mark done: marked={marked_count} "
+        f"skipped_catalogued_today={skipped_recently_catalogued} "
+        f"skipped_already_pending={skipped_already_pending}",
+        flush=True,
+    )
 
     print(f"\n{'='*80}")
     print(f"✅ CRAWLER + PARTNER HUBS UPDATE CHECK COMPLETE")
@@ -378,11 +558,14 @@ def check_updated_urls(days: int = 1):
     print(f"      - Marked (source=both): {marked_from_both}")
     print(f"   • Skipped (already catalogued today): {skipped_recently_catalogued}")
     print(f"   • Skipped (already pending): {skipped_already_pending}")
+    print(f"   • Content marked for recatalogue: {content_stats['content_marked_for_recatalogue']}")
+    print(f"   • Content skipped (already pending): {content_stats['content_skipped_already_pending']}")
     print(f"{'='*80}\n")
 
     logger.info(
         f"✅ Marked {marked_count} URLs for recataloguing | "
-        f"PH skipped={partner_hub_skipped} | deduped_in_db={len(urls_to_recatalogue)}"
+        f"PH skipped={partner_hub_skipped} | deduped_in_db={len(urls_to_recatalogue)} | "
+        f"content_marked={content_stats['content_marked_for_recatalogue']}"
     )
 
     return {
@@ -416,6 +599,7 @@ def check_updated_urls(days: int = 1):
         "updated_urls": urls_to_recatalogue,
         "updated_urls_found_in_db": urls_to_recatalogue,
         "updated_urls_not_in_db": urls_not_in_db_crawler + urls_not_in_db_ph,
+        **content_stats,
     }
 
 

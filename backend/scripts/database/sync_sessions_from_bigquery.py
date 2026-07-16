@@ -21,18 +21,21 @@ import sqlalchemy as sa
 from loguru import logger
 
 
-def sync_sessions(use_cache: bool = False):
+def sync_sessions(use_cache: bool = False, df=None):
     """
     Fetch sessions data from BigQuery and update the database
     
     Args:
         use_cache: If True, use cached BigQuery data
+        df: Optional pre-fetched BigQuery dataframe. When provided, skips
+            ``get_page_sessions_data`` (used by the shared all-paths pull).
     """
     logger.info("🔄 Starting sessions sync from BigQuery...")
     
     # Get BigQuery session data
-    bigquery_service = BigQueryIntegrationService()
-    df = bigquery_service.get_page_sessions_data(force_refresh=not use_cache, use_disk_cache=use_cache)
+    if df is None:
+        bigquery_service = BigQueryIntegrationService()
+        df = bigquery_service.get_page_sessions_data(force_refresh=not use_cache, use_disk_cache=use_cache)
     
     logger.info(f"✅ Fetched {len(df)} records from BigQuery")
     

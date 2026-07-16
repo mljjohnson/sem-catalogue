@@ -15,11 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from google.ads.googleads.client import GoogleAdsClient  # noqa: E402
-
 from app.services.google_ads_accounts import master_mcc_id, accounts_map_path  # noqa: E402
-
-YAML_PATH = Path(__file__).resolve().parents[1] / "google-ads.yaml"
+from app.services.google_ads_client import get_google_ads_client  # noqa: E402
 
 
 GAQL_ALL = """
@@ -71,7 +68,7 @@ def query_under(client, mcc_id: str) -> list[dict]:
 
 
 def main() -> int:
-    client = GoogleAdsClient.load_from_storage(str(YAML_PATH))
+    client = get_google_ads_client()
     master = master_mcc_id()
 
     print(f"=== STEP 1: query customer_client from master MCC {master}, NO filters ===")

@@ -83,6 +83,15 @@ interface DailyMetricsResponse {
     zero_brands_count?: number;
   };
   sessions_sync_status: { enabled_recently: boolean; last_run_at: string | null };
+  content_catalogue?: {
+    marked_for_refresh?: number;
+    catalogued_refresh?: number;
+    catalogued_new?: number;
+    total_urls?: number;
+    completed_via_batch?: number;
+    skipped?: boolean;
+    skip_reason?: string | null;
+  };
 }
 
 interface ZeroBrandsUrl {
@@ -743,6 +752,41 @@ export default function DailyTasksDashboard() {
             </Col>
           )}
         </Row>
+      </Card>
+
+      <Card loading={loading} title="Content Catalogue" variant="outlined">
+        {data?.content_catalogue?.skipped ? (
+          <Text type="secondary">
+            Skipped{data.content_catalogue.skip_reason ? `: ${data.content_catalogue.skip_reason}` : ""}
+          </Text>
+        ) : (
+          <Row gutter={[16, 16]}>
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic
+                title="Marked for refresh (A3)"
+                value={data?.content_catalogue?.marked_for_refresh || 0}
+              />
+            </Col>
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic
+                title="C1 total URLs"
+                value={data?.content_catalogue?.total_urls || 0}
+                suffix={
+                  <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
+                    <div>Refresh (crawler): {data?.content_catalogue?.catalogued_refresh || 0}</div>
+                    <div>New (uncatalogued): {data?.content_catalogue?.catalogued_new || 0}</div>
+                  </div>
+                }
+              />
+            </Col>
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic
+                title="C1 jobs run"
+                value={data?.content_catalogue?.completed_via_batch || 0}
+              />
+            </Col>
+          </Row>
+        )}
       </Card>
 
       <Card loading={loading} title="Sessions Sync" variant="outlined">

@@ -85,12 +85,15 @@ def _save_airtable_cache(records: list) -> None:
         print(f"[content_airtable_sync] cache write failed: {e}")
 
 
-def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max_age_seconds: int = 24 * 3600) -> None:
+def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max_age_seconds: int = 24 * 3600) -> dict:
     """Background job — pull records from the Content Airtable and upsert into
     `content_pages`. dry_run when fix=False (counts only, no DB writes).
 
     Re-uses the previous Airtable fetch from disk cache if it's <24h old. Pass
     force_refetch=True to bypass the cache.
+
+    Returns the result dict (also stored in ``_AT_SYNC_STATE`` for the HTTP
+    status endpoint). Importable by the daily-task orchestrator.
     """
     from app.services.content_airtable import content_airtable_service  # noqa: PLC0415
     _AT_SYNC_STATE["running"] = True
@@ -322,9 +325,12 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
         }
         print(f"[content_airtable_sync] done: {result}")
         _AT_SYNC_STATE["result"] = result
+        return result
     except Exception as e:
         print(f"[content_airtable_sync] ERROR: {e}")
-        _AT_SYNC_STATE["result"] = {"status": "error", "error": str(e)}
+        result = {"status": "error", "error": str(e)}
+        _AT_SYNC_STATE["result"] = result
+        return result
     finally:
         _AT_SYNC_STATE["running"] = False
 
