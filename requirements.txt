@@ -41,3 +41,4 @@ db-dtypes==1.3.0
 # AWS S3
 boto3==1.35.0
 botocore==1.35.0
+# deploy nudge: retrigger staging workflows after dependabot gate race (2026-07-16)

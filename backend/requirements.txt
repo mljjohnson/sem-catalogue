@@ -48,3 +48,4 @@ botocore==1.35.0
 # Self-improvement loop (Claude Agent SDK)
 claude-agent-sdk==0.2.101
 
+# deploy nudge: retrigger staging workflows after dependabot gate race (2026-07-16)
