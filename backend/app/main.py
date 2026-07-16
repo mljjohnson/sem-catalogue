@@ -15,6 +15,7 @@ from app.api.routes_websearch import router as websearch_router
 from app.api.routes_workspace import router as workspace_router
 from app.api.routes_improve import router as improve_router
 from app.api.routes_inventory import router as inventory_router
+from app.api.routes_mentions import router as mentions_router
 from app.api.admin_scripts import router as admin_scripts_router
 from app.api.routes_migration import router as migration_router
 from app.models.db import engine
@@ -34,6 +35,7 @@ def check_and_create_tables():
             PageProduct,
             PageAIExtract,
             PageView,
+            SemEngineTrial,
             AdminUser,
             ContentPage,
             ContentPageExtract,
@@ -67,6 +69,7 @@ def check_and_create_tables():
             "content_exclusion_rules",
             "daily_tasks_control",
             "user_preferences",
+            "sem_engine_trials",
         }
         
         # Find missing tables
@@ -255,6 +258,7 @@ def create_app() -> FastAPI:
     app.include_router(workspace_router)
     app.include_router(improve_router)
     app.include_router(inventory_router)
+    app.include_router(mentions_router)
     # TEMP COMPAT: expose content routes under /sem-api/content-api/* as well.
     # TODO: Remove this alias once staging/proxy supports direct /content-api/* routing.
     app.include_router(content_router, prefix="/sem-api")
@@ -265,6 +269,7 @@ def create_app() -> FastAPI:
     app.include_router(workspace_router, prefix="/sem-api")
     app.include_router(improve_router, prefix="/sem-api")
     app.include_router(inventory_router, prefix="/sem-api")
+    app.include_router(mentions_router, prefix="/sem-api")
 
     # Check and create tables on startup
     @app.on_event("startup")

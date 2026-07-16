@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, Column, Date, DateTime, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Column, Date, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import declarative_base, deferred
 
 
@@ -85,6 +85,42 @@ class PageAIExtract(Base):
     html_bytes = Column(Integer, nullable=False, default=0)
     screenshot_bytes = Column(Integer, nullable=False, default=0)
     data = Column(JSON, nullable=False, default=dict)
+
+
+class SemEngineTrial(Base):
+    """One deterministic-vs-LLM SEM categoriser comparison trial.
+
+    Created by POST /sem-api/ai/trials/run: the deterministic engine is run on
+    a page that already has an LLM extract, the two outputs are diffed
+    (app/ai/compare_sem_engines.py), and the result is stored here for human
+    review in the /sem/engine-trials UI. Deliberately NOT written to
+    page_ai_extracts — trial extracts must never become the page's "latest"
+    extract in the Page Details UI.
+    """
+
+    __tablename__ = "sem_engine_trials"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    page_id = Column(String(64), nullable=False, index=True)
+    url = Column(Text, nullable=False)
+    # Denormalised inventory metadata for filtering/sampling breakdowns
+    vertical = Column(String(255), nullable=True)
+    primary_category = Column(String(255), nullable=True)
+    template_type = Column(String(128), nullable=True)
+    status = Column(String(20), nullable=False, default="pending")  # pending|complete|failed
+    error = Column(Text, nullable=True)
+    # The LLM extract this trial was compared against
+    llm_extract_id = Column(Integer, nullable=True)
+    llm_extract_created_at = Column(String(32), nullable=True)
+    # Deterministic output (same shape as page_ai_extracts.data) + the diff
+    det_data = Column(JSON, nullable=True)
+    comparison = Column(JSON, nullable=True)
+    score = Column(Float, nullable=True)  # 0..1 automated agreement score
+    # Human review
+    verdict = Column(String(32), nullable=True)  # det_ok|det_wrong|llm_wrong|both_wrong|unsure
+    verdict_notes = Column(Text, nullable=True)
+    verdict_by = Column(String(255), nullable=True)
 
 
 class PageView(Base):

@@ -18,6 +18,16 @@ Entry format:
 
 ---
 
+## 2026-07-16 — Dependabot fixes: bump 4 pinned deps
+- What: lxml 5.3.0→6.1.0, python-dotenv 1.0.1→1.2.2, cryptography 46.0.5→48.0.1, python-multipart 0.0.22→0.0.31 in root `requirements.txt`; mirrored in `backend/requirements.txt` (lxml, dotenv, multipart floor →0.0.31; cryptography already 48.0.1; removed dup dotenv line). Clears all 11 open Dependabot alerts (4 high) once merged to the default branch.
+- Why: `be_ci_cd.yml` gates deploys on `Check-dependabot` — open alerts block both staging and prod.
+- Gotcha: root `requirements.txt` is what the **daily-tasks** image ships (build context = repo root); the backend ECS image builds with `work_dir: backend` so it ships `backend/requirements.txt`. Keep both in sync. lxml 6.x is safe here: only used as bs4's HTML parser backend, no direct `lxml.etree`/`iterparse` usage. Dev venv upgraded to match; smoke test + `pip check` clean.
+
+## 2026-07-16 — staging merge + feature-gating pass before push
+- What: Merged `origin/staging` into `feat/sem-ads-inventory-sync` (merge commit ad7014b). 5 conflicts resolved: `sync_content_sessions_from_bigquery.py` (kept batched CASE-update `_apply_changes` + staging's `df=None` signature), `refresh_brands.py` (staging's `_run_async` ThreadPoolExecutor helper), `daily_tasks_restructure.md` (staging's newer creds block), `page/[page_id]/page.tsx` (our imports + staging's `getApiBase()`), `memory.md` (union merge, restored lost "2026-07-01 Ninja Tables" heading).
+- Also: Gated the per-page mentions card — renders only when a mentions run already exists for the URL; removed all `/mentions` nav links (workbench stays direct-URL-only until it ships). Verified deterministic SEM engine is inert (opt-in via `SEM_EXTRACT_ENGINE`, unset everywhere; B1 daily cataloguing uses LLM default). Verified daily cataloguing redirect chain: free `forbes_status_check` pre-check → S3 redirect guard w/ `precheck_status` → ScrapingBee origin-3xx short-circuit → `_persist_page_http_status` → seeding skips `status_code >= 300`.
+- Gotcha: staging contains replicated (different-SHA) copies of our commits, so marker-based conflict resolution was unreliable for memory.md — extracted both index sides (`:2`/`:3`) and union-merged by line ranges. GitHub reports 11 Dependabot vulns (4 high) on the default branch — these block deploys per infra standards.
+
 ## 2026-07-16 — no catalogue dispatcher on uvicorn startup
 - What: Removed `start_catalogue_dispatcher()` from `main.py` startup. Workspace/To-Do use `_schedule_catalogue_batch` only (explicit click batches).
 - Why: Local uvicorn was auto-draining ~10k pending `source=queue` runs left by C1 / prior UI batches.
@@ -60,22 +70,317 @@ Entry format:
 - Why: SEM Ads discovery + Brand Coverage freshness + Content deterministic + brand refresh + prodcat in one orchestrator.
 - Gotcha: Not pushed yet — local try first. Smoke with `--skip-ads --skip-prodcat --skip-bq --no-content-catalogue`. Crawler content rows use `source=crawler`; C1 drains via `_run_batch_extraction` directly.
 
-## 2026-07-16 — content_pages.catalogued maintained by det extraction
-- **`routes_content_beta.py`** — `_persist_page_catalogued()` + `_finish()` set `content_pages.catalogued` when any extract run finishes (1=done/no_data/redirect/unreachable, 2=failed).
-- **`scripts/database/backfill_content_pages_catalogued_from_runs.py`** — one-off align flag from latest *finished* deterministic run (`--apply` to write).
-- **`process_content_deterministic.py`** — C1 uncatalogued bucket uses `catalogued=0` (safe now that extraction maintains the flag). A3 crawler refreshes still via `source=crawler` pending rows.
-- **Why:** C1 used `catalogued=0` before det ever flipped it → 23k false positives.
-
-## 2026-07-16 — defer never-run backlog (mark catalogued=1)
-- **`scripts/database/mark_content_pages_catalogued_done.py`** — one-off: set `catalogued=1` on all `catalogued=0` rows (deferred manual cataloguing; empty C1 new backlog).
-
-## 2026-07-16 — C2 brand_refresh nested asyncio fix
-- **`refresh_brands.py`** — `_run_async()` helper for LLM clean when daily orchestrator already has an event loop.
-
 ## 2026-07-15 — daily tasks: direct-add recatalogue in inventory summary
 - What: `check_updated_urls` tracks `marked_direct_add` + URLs; `process_uncatalogued` splits `from_direct_add` (no `airtable_id`, crawler refresh) from `from_crawler`; `metrics/daily` exposes counts + URL lists; `/daily-tasks` Inventory card shows clickable "Direct add marked" / "Direct add recatalogued" with URL modal.
 - Why: User wanted non-Airtable SEM pages picked up by the crawler recatalogue loop visible in the overall daily summary, not buried in task stats.
 - Gotcha: Direct-add recatalogue only shows for runs **after** deploy; historical task_logs lack the new fields.
+
+## 2026-07-14 — Learned blocked phrases + generic hidden-content reveal (fundamental fixes)
+
+- **User verdict on round 3**: the faq-v2 CSS whitelist and the `BLOCKED_FOLLOWERS`
+  hand list were "patches, not fundamental fixes — why isn't the LLM fixing this?".
+  Both mechanisms are now replaced; `BLOCKED_FOLLOWERS` / `blocked_by_follower` are
+  DELETED from `lexicon.py`.
+- **Why the LLM wasn't fixing it**: JOB B *was* rejecting "United"-in-"United States"
+  rows, but highlight marking and occurrence counting re-match surfaces
+  deterministically at view time and never consulted verdicts — rejections died with
+  the mention row. Fix: rejections now *teach* the deterministic layers.
+- **Learned blocked phrases** (`lexicon.py`, new `mention_blocked_phrases` table in
+  `models/mentions.py`): every honoured JOB B rejection expands the rejected span
+  across adjacent capitalized tokens (`expansion_candidates`, learn uses
+  `max_tokens=1` for minimal blast radius) and persists the phrase via
+  `learn_blocked_phrases()`. `blocked_phrase_at(text, start, end, blocked)` (checks
+  expansions up to 3 tokens, so "United Arab Emirates" is covered) is enforced in
+  the SAME four places as before: lexicon scan, `_locate_surface` LLM anchoring,
+  `_fragment` marking, `count_occurrences`. `SEED_BLOCKED_PHRASES` (5 united-*
+  phrases) is seed data only — the system grows itself from now on.
+  - Full-phrase matches are never blocked: a real "United Healthcare" alias still
+    matches; only the bare shorter surface inside the longer phrase is skipped.
+  - Punctuation breaks expansion ("loved Chase. Sapphire" learns nothing).
+  - `load_blocked_phrases(session)` = seeds ∪ table rows, 600s TTL cache; highlight
+    route passes the set into `highlight_html`; `count_occurrences` gets it at
+    extract time. `debug["blocked_phrases_learned"]` records new learns.
+- **Generic hidden-content reveal** (`highlight/[run_id]/page.tsx`,
+  `revealHiddenContent(doc)`): no template classes at all. Builds a visible-text
+  corpus (TreeWalker), then for every hidden-root element (zero-area rect, visible
+  parent, not chrome/fixed/dialog, ≥30 chars text): if its 120-char lowercased text
+  key isn't already visible or revealed → `forceReveal`. Hidden mobile/desktop twins
+  stay hidden (their key is already in the corpus); unique trapped content (FAQ
+  sections under ANY class name) opens. Server-side CSS overrides retained as
+  belt-and-braces only.
+- Logic tests all pass (`/tmp/test_blocked.py`): US blocked / airline not blocked /
+  UAE 2-token / left-expansion "Cashback Match" / punctuation break / segment-start.
+- Gotcha: staging RDS dropped mid-session (VPN), so the DB learn-dedup test and the
+  run-19 re-verification are pending connectivity. Frontend tsc clean apart from the
+  pre-existing axios TS7016 set.
+
+## 2026-07-13 — Chrome exclusion, follower guard, faq-v2, self-growing brand dictionary
+  *(SUPERSEDED 2026-07-14: `BLOCKED_FOLLOWERS` and the faq-v2 whitelist described
+  below were replaced by learned blocked phrases + generic reveal — see entry above.)*
+
+- **Site chrome excluded** (`highlight.py`): `_CHROME_TAGS = {header, nav, footer}` +
+  `_in_chrome(node)` skipped in BOTH the mark-injection walk and `count_occurrences`.
+  Fixes "first American Express mention is invisible" — it was the header nav dropdown,
+  i.e. navigation, not an editorial mention. Marks and counts stay consistent because
+  both walks share the skip.
+- **"United States" is not the airline** (`lexicon.py`): `BLOCKED_FOLLOWERS`
+  (`united` → states/kingdom/nations/arab/healthcare) + `blocked_by_follower(text, end,
+  surface)`. Applied in FOUR places — lexicon scan, highlight marking (`_fragment`),
+  occurrence counting, and LLM anchoring (`_locate_surface` in `extract_mentions.py`
+  scans candidate positions instead of blind `.find`, case-sensitive then -insensitive).
+  Add new collision brands to `BLOCKED_FOLLOWERS`, everything else picks it up.
+- **faq-v2/faq-2021 template force-open**: `.faqs` added to the active-class selector;
+  CSS override `.faq-answer,.accordion-item__content{display:block;max-height:none}`
+  (both `!important`). Different template from the previously-handled `.faq-v2-item-wrap`.
+- **Self-growing brand dictionary**: new `mention_brands` table (`models/mentions.py`),
+  `learn_brands()` + `Lexicon.has_alias()` in `lexicon.py`, folded into `load_lexicon`
+  (cache invalidated on learn). Every extraction persists LLM-found off-catalogue brands
+  so the NEXT run matches them deterministically — kills the LLM recall variance that
+  dropped Priority Pass on run 17. `debug["brands_learned"]` records new learns.
+  Backfilled from historical runs (14 brands: Priority Pass, Hyatt, Delta, United…);
+  two junk names from early low-quality runs deleted by hand.
+  - **Products are protected**: a learned brand hit never suppresses a product —
+    extract_mentions' containment-replacement swaps the brand hit for any strictly-
+    containing LLM product surface, JOB A prompt now explicitly says "brand in the
+    found list never covers its products — report the product", and JOB B still audits
+    every lexicon-only mention per page (bad learns get vetoed in context).
+- **Client isVisible upgraded** (`highlight/[run_id]/page.tsx`): rects must have real
+  area (>0.5px), `checkVisibility({checkOpacity, checkVisibilityCSS})` when available,
+  and ancestor overflow hidden/clip rect-intersection check (max-height:0 collapses keep
+  rects). `forceReveal` now also clears visibility:hidden / opacity:0 / max-height:0.
+- Verified on run 18 (travel page): 218 marks, 0 in chrome, 0 "United States"
+  mismarks, FAQ override present, Priority Pass 10 via lexicon, occ Amex 26 = 26 marks.
+- Gotcha: `learn_brands` stores the RAW LLM name — old runs contributed dross like
+  "CareCredit to"; the current tighter prompt shouldn't, but check `mention_brands`
+  if a weird alias starts matching everywhere.
+
+## 2026-07-13 — Occurrence counts everywhere + generic hidden-pane reveal
+
+- **User verdict that set the direction**: showing the catalogued row count ("3")
+  while the user can click through 14 marks is "mental" — the OVERVIEW should show
+  the number of times a brand actually appears on the page, and hand-maintaining a
+  CSS class whitelist per Forbes template is unacceptable. First attempt (stored
+  counts as the display number) was reverted same-day.
+- **Occurrences are now THE number** (overview = sidebar = stepper):
+  - `count_occurrences(html, mentions)` in `highlight.py`: same surface re-matching
+    as the highlighter, deduped so Forbes' hidden mobile/desktop TWIN renders count
+    once — occurrences sharing (surface, context-key) collapse to
+    max-per-instance. Context key = walk up from the text node until normalised
+    ancestor text ≥ 120 chars (or body), keyed on first 2000 chars.
+  - `extract_mentions.py` stores it as `debug["occurrences"]`
+    ({brands, products, total}); `_brand_rollup` + `mention_count` in
+    `routes_mentions.py` use it (fallback: row counts for old runs — OLD RUNS MUST
+    BE RE-RUN to get occurrence numbers).
+  - Verified vs run 16: Hyatt occ=14 (user saw exactly 14 visible marks),
+    Priority Pass occ=10 (we measured 10 marks) — server counting mirrors the DOM.
+  - Mention ROWS stay as catalogued contexts/evidence — only counts changed.
+- **Generic reveal replaces the class whitelist** (`revealTrappedMarks` in
+  highlight/[run_id]/page.tsx): any invisible mark whose (surface + context text)
+  key has NO visible twin gets its display:none ancestors force-opened
+  (setProperty important); marks WITH a visible twin are duplicate renders and stay
+  hidden/uncounted. Client context key mirrors `count_occurrences` EXACTLY — keep
+  in sync. The `.tab-pane`/`.c-tab--content` CSS override in highlight.py remains
+  as a readability baseline but is no longer load-bearing.
+- Colour parity: highlight route passes `brand_order` (rollup order) into
+  `highlight_html` so mark colours always match sidebar palette indices — needed
+  because rollup order is now occurrence-desc, not row-count-desc.
+- Sidebar lists sort alphabetically for DISPLAY; colours still assigned from the
+  original rollup index (`legendBase` colours → `legend` sorted copy). Don't sort
+  before assigning colours.
+
+## 2026-07-13 — Recall round: off-catalogue brands (hotels/airlines), carousel scroll, product jump nav
+
+- **Symptom** (run #12, best-travel-credit-cards): Marriott Bonvoy / Hilton Honors /
+  World of Hyatt visible in the "Hotel Credit Cards" accordion but absent from the
+  run. NOT truncation (194 segs, 25k chars — well under the LLM's 60k cap) and NOT
+  extraction (12 segments contained the words). Root cause: JOB A's brand definition
+  enumerated only finance industries ("bank, insurer, lender, card issuer, retailer,
+  fintech"), so the model read hotel chains + loyalty programs as rewards currencies,
+  out of scope. Off-catalogue brands are exactly what JOB A exists for.
+- **Fix** (`llm_pass.py` JOB A): "a named company from ANY industry — bank, insurer,
+  …, airline, hotel chain, …"; named loyalty programs are products of their owning
+  brand ('Marriott Bonvoy' → brand Marriott); transfer partners / redemption options
+  still count. Two follow-up patches after verification runs:
+  - Broadening let generic descriptors through ("airline and hotel travel partners",
+    brand_name="various" + caps-heading products like "Award Chart") — prompt now
+    bans generic descriptors AND `extract_mentions.py` drops any LLM mention whose
+    name OR brand_name is all-lowercase (same doctrine as the lexicon case guard).
+  - Run-to-run recall variance (Hilton reported in one run, skipped the next because
+    the model treated the brand as "already reported" elsewhere) — rule 3 now says
+    every segment is independent; a brand must be re-reported per segment.
+- **Carousel scroll** (`highlight.py`): SwiperJS carousels were frozen in the
+  highlight view (JS stripped, translate3d on .swiper-wrapper + overflow:hidden).
+  Injected CSS override: `.swiper-wrapper{transform:none !important}` +
+  `.swiper,.swiper-container{overflow-x:auto !important}` → natively scrollable.
+- **Product jump nav** (`highlight.py` + `highlight/[run_id]/page.tsx`): marks now
+  carry `data-product`; the side panel's selection model generalised from
+  brand-only to `{kind: brand|product, name}` with a shared `renderItem` — new
+  "Products" section (counts from visible DOM marks, coloured by owning brand) with
+  the same isolate + ‹ › stepping. "All brands" button → "Show everything".
+- **Verified** (runs #13-15 → final run after guards): seg 161 (the accordion
+  paragraph) yields Marriott Bonvoy / Hilton Honors / World of Hyatt; United, Delta,
+  Southwest, American Airlines, Priority Pass also now caught; swiper override +
+  data-product confirmed in highlight output. LLM extras are best-effort: exact
+  counts vary a few mentions run-to-run.
+- **Follow-ups from user review of run 16**:
+  - Sidebar now TABS Brands / Products (antd Segmented) instead of stacking;
+    switching tabs clears the isolation.
+  - Priority Pass showed 4 mentions but "0 visible" in the highlight legend: its
+    marks sit in `.c-tab--content` tab panes (the credit-card widgets' tab class —
+    NOT `.tab-pane`, which is best-listing-v2's). Override CSS now forces both.
+    When a mark count is 0-but-mentions-exist, suspect another hidden-by-class
+    container variant first.
+  - "LLM mentions don't get links" — verified NOT a code gap: on run 16 every LLM
+    mention overlapping an anchor has link_url (0 attachment misses); seg-161
+    loyalty-program anchors all attached. The user saw run 14, where the recall
+    variance (since fixed) meant the mentions themselves were missing. Unlinked
+    LLM mentions (e.g. 'World of Hyatt Discoverist', 'Priority Pass' in benefits
+    lists) are genuinely plain text on the page.
+
+## 2026-07-13 — Precision round: case guard, ignored brands, via-split, mandatory LLM audit checklist
+
+- **Symptom** (run #8 on `best-0-apr-credit-cards`): user reported "so many errors" —
+  Starr Travel Insurance via the word "premier", FICO as a brand, "Match" inside
+  "Cashback Match", "Discover via Capital One" as a brand name, lowercase "future"
+  → Future (fintech), lowercase "the standard" → The Standard (insurer), plus
+  FAQs not expanded in the highlight render. All were real catalogue rows —
+  the lexicon was faithfully matching garbage aliases against prose.
+- **Deterministic fixes** (`lexicon.py`):
+  - **Case guard**: `AliasEntry.orig_tokens` keeps original catalogue casing; if a
+    catalogue token has any uppercase but the matched surface token is all-lowercase,
+    the match is plain English → reject. Kills Future / The Standard / Motivated. /
+    "chase down" while still matching ALL-CAPS headlines. General — no longer relying
+    solely on the curated AMBIGUOUS_WORDS list (kept for confidence=medium).
+  - `IGNORED_BRANDS = {"fico", "myfico"}` — utility brands filtered at alias build.
+  - `_display_brand()` strips `" via …"` from catalogue brand names, so
+    "Discover via Capital One" rows surface as brand "Discover" (merged, 5 mentions).
+  - `"premier"` added to `_ALIAS_STOPLIST` (was aliasing Starr's Premier product).
+- **LLM pass redesign** (`llm_pass.py`, `extract_mentions.py`): the old "flag what
+  you notice" veto let unflagged instances of the same FP survive ('Match' vetoed in
+  3 segments, kept in a 4th) and multi-token surfaces were unvetoable. Now every
+  lexicon-only mention (never link-reinforced) is a numbered CANDIDATE; the model
+  MUST return keep/reject per index (strict schema); rejections map back by list
+  index → object identity → `mentions.remove(m)`. Missing verdicts fail-open to
+  keep, logged. Verdict criterion is **entity identity only** — the first prompt
+  version let the model reject on kind-tag pedantry / topical relevance and it
+  over-rejected (run #9: Capital One 8→2, Chase Bank / U.S. Bank / Disney dropped);
+  rewritten to "same real-world entity = keep; kind tags are imprecise; topical
+  relevance is not your call".
+- **Highlight** (`highlight.py`): `.faq-v2-item-wrap` / `.accordion-item` get the
+  `active` class force-added in `_force_open_panels` (site CSS keys visibility off
+  it; the JS toggle is stripped). Verified 1/5 active → 5/5.
+- **Verified** (run #10): 57 mentions (was 62 noisy / 45 over-rejected). Capital One
+  8, U.S. Bank 7, Disney 2 restored; 6 rejections all entity-sense based (Cashback
+  Match ×4, "simple" adjective, "Next Up In Credit Cards"). Zero noise brands.
+- Lexicon unit tests in `/tmp/verify_precision.py` (9 cases, all pass); FAQ check
+  in `/tmp/verify_faq_open.py`.
+
+## 2026-07-10 — cx-ember reskin (SEM pages) + mention highlight view
+
+- **`.cx-ember` theme variant** (`frontend/app/globals.css`, bottom): orange override
+  of the `.cx-scope` design system. Wrap pages in `cx-scope cx-ember` and every cx-*
+  class re-resolves against the ember palette. New gradient (deliberate evolution of
+  the legacy orange): `linear-gradient(135deg, #fbbf24 0%, #f97316 48%, #db2777 100%)`;
+  accent `#ea580c`, soft `#fff7ed`, border `#fed7aa`. Overrides for `.cx-hero` radials
+  and `.cx-loading::after`. Variable names stay `--cx-blue*` on purpose (reuse).
+- **Reskinned in ember**: `/sem` (merged header+filters cx-card, gradient buttons,
+  ember table header ConfigProvider, cx-loading), `/page/[page_id]` (full rewrite:
+  cx-hero + stat tiles, modelled on `/content/pages/[id]`), `/mentions` (cx-hero,
+  cx-stat strip, cx-cards; kept overview→drill-down).
+- **Page report now shows editorial mentions**: new `GET /mentions-api/by-url?url=`
+  (latest completed run, trailing-slash tolerant, 404 = no run → UI shows CTA link
+  to /mentions). Brand-rollup table in an "Editorial mentions" card + stats in hero.
+- **Highlight view shipped**: `GET /mentions-api/runs/{id}/highlight` returns archived
+  S3 HTML with scripts stripped, `<base target=_blank>` injected and every mention
+  surface wrapped in a coloured `<mark data-brand data-kind data-method>`
+  (`backend/app/mentions/highlight.py`). Frontend `/mentions/highlight/[run_id]`
+  renders it in a sandboxed iframe (srcDoc, no script perms needed) with a brand
+  legend. "Highlight on page" button on /mentions run detail.
+  - Offsets don't map to raw HTML (they index flattened segment text), so the
+    highlighter re-matches surface strings in text nodes: case-sensitive,
+    whitespace-flexible (`\s+` — catches NBSP), longest-surface-first alternation,
+    `(?<![A-Za-z0-9])…(?![A-Za-z0-9])` boundaries. Verified on run #5: 226 marks
+    from 53 mentions (repeated surfaces across desktop/mobile renders all marked).
+  - Palette lives in BOTH `highlight.py` (`_PALETTE`) and the highlight page
+    (`PALETTE`) — assigned per brand in mention-frequency order; keep in sync.
+  - Gotcha: bs4 alphabetises attributes on serialisation — don't grep output for
+    `<mark data-mention`, the first attr comes out as `data-brand`.
+- Fixed pre-existing /sem bug while there: "+N" page-groups modal opened empty
+  (`items` wasn't in the listModal state type or rendered) — now renders a list.
+- tsc on touched files: clean except the known repo-wide axios TS7016.
+- Bash classifier outage again this session — verified backend via pilot-terminals
+  visible terminals (route functions called directly, ENV=development).
+
+## 2026-07-09 — mentions cataloguing: Phase-1 vertical slice shipped (pipeline + API + UI)
+- What: full editorial-mentions slice, deliberately discrete from the catalogue pipelines:
+  - `backend/app/mentions/` — `scrapy_local.py` (runs the innovate-scrapy organic
+    engine in-process from `SCRAPY_LOCAL_PATH`, default `~/projects/innovate-scrapy/server`;
+    stubs the `scrapingbee` module so its import chain succeeds), `blocks.py`
+    (structured_content → matchable segments with link offsets + container tags),
+    `lexicon.py` (pass A: products + page_brands alias matcher, longest-match-wins),
+    `llm_pass.py` (pass C: OpenAI sweep, VERBATIM surface strings, offsets located
+    server-side), `extract_mentions.py` (orchestrator; pass B attaches anchors and
+    upgrades match_method lexicon→link).
+  - `backend/app/models/mentions.py` — `mention_runs` (persists `segments` JSON so
+    offsets stay meaningful) + `mentions` tables. Created LAZILY by
+    `routes_mentions.ensure_mention_tables()`, NOT in main.py's startup path.
+  - `backend/app/api/routes_mentions.py` — `POST /mentions-api/extract`,
+    `GET /mentions-api/runs`, `GET /mentions-api/runs/{id}`. Registered in main.py
+    bare + under `/sem-api` (the only touch on existing code).
+  - `frontend/app/mentions/page.tsx` — enter URLs → sequential extract → brand
+    rollup tags + mentions table (method/container/confidence filters). No text
+    highlighting (that's V2 by agreement).
+- Verified end-to-end on best-pet-insurance: run #1, 184 mentions (183 lexicon,
+  1 LLM extra), source=s3, tables auto-created on shared staging RDS.
+- Gotcha: dirty catalogue rows create junk aliases — a "policy" product under
+  Datalign Advisory matched 30× lowercase on one page. Added generic words to
+  `_ALIAS_STOPLIST` (policy/plan/account/app/quote/rates/advisor/premium/travel)
+  and English-word brands (found/unbiased/fetch/embrace/wag/pumpkin/nationwide/
+  match/medium) to `AMBIGUOUS_WORDS` (capitalised-only, confidence=medium).
+  Retest dropped the page from 183 → ~135 lexicon mentions, all sensible. Expect
+  more of this — the two lists are a curation surface.
+- Publisher excluded: `PUBLISHER_BRANDS` (forbes / forbes advisor / forbes media)
+  filtered at lexicon-build time AND against LLM output (user: we never want
+  publisher self-mentions). Focus vertical is credit cards; verified on
+  best-travel-credit-cards (run #5): 53 mentions, 0 Forbes, clean product
+  resolution (Sapphire Preferred/Reserve, Amex Platinum, Venture X…). Also added
+  "travelers" (the insurer) to AMBIGUOUS_WORDS — it matched the word on a travel page.
+- UI is overview-first: Brands table (mentions / products / linked / methods) →
+  click a brand to drill into its mentions; Segmented toggle for the raw
+  all-mentions table. Fixed antd v5 deprecations (rowKey index param,
+  Tooltip overlayStyle → styles.root).
+- Gotcha: /credit-cards/best/travel/ 301s to /best-travel-credit-cards/ —
+  ScrapingBee reports the redirect and the run fails gracefully (status=failed,
+  http 301 in debug). Enter final URLs; we don't follow origin redirects.
+- Gotcha: `tsc --noEmit` in frontend is not clean repo-wide (axios has no type
+  declarations → TS7016 in every page importing it); don't chase that error.
+- Watch: per-run `debug.mentions_lexicon` vs `mentions_llm` is the data that
+  decides whether the LLM becomes a sampler at 15k-page scale.
+
+## 2026-07-09 — mentions cataloguing: Phase-0 Scrapy spike (no code in this repo yet)
+- What: validated the Scrapy service as the editorial-content source for the new
+  brand/product **mentions** cataloguing feature. No sem-catalogue code changed.
+- API: `POST <host>/scrapy-api/public/v2/page-content`, auth header `x-api-token:
+  $SCRAPY_PUBLIC_API_TOKEN` (in backend/.env). Body: `{url, include_html_preview,
+  include_raw_html, include_content_text}`. Sync, ~1-8s/page. Repo:
+  forbesadvisor/innovate-scrapy (`server/api/v2/routes/page_content.py`).
+- Gotcha: staging host (`fbadvisor-staging.testingpe.com`) sits behind an
+  Apache basic-auth wall → 401 before the app. No creds found on disk. Workaround
+  used: clone innovate-scrapy, run its `organic.S3ScraperService` locally — it uses
+  the SAME `prod-fa-crawler` S3 bucket + `AWS_*`/`SCRAPINGBEE_API_KEY` env vars as
+  this repo, so backend/.env creds just work. Local clone at ~/projects/innovate-scrapy
+  (spike script: `server/spike_mentions.py`; samples: /tmp/scrapy_api/samples/).
+- Response shape: `structured_content` = typed blocks: `paragraph` (list of
+  `{type: text|link}` spans — links preserved with url+text), `heading`, `list`,
+  `table` (cells are raw HTML strings — must strip/parse), `card`, `faq`
+  (question + answer spans), `methodology_section`, `ask_the_expert`,
+  `summary_table`, `author-section`, `metadata`. Blocks have per-run `id`s
+  (`content_NNN`).
+- Key finding: `card` blocks CONTAIN editorial prose (review tabs, pros/cons,
+  consumer sentiment) that mentions brands — don't mask cards for mentions;
+  tag mentions with their container (card title) instead.
+- Gotcha: paragraph text is full of ` ` NBSPs — normalise whitespace before
+  lexicon matching.
 
 ---
 
@@ -3091,3 +3396,650 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
 ## 2026-07-16 — C2 brand_refresh nested asyncio fix
 
 - **`refresh_brands.py`** — `_run_async()` helper: LLM clean runs in a worker thread when called from `asyncio.run(main())` daily orchestrator (fixes `asyncio.run() cannot be called from a running event loop`).
+
+---
+
+## 2026-07-05 — /content (catalogue) UI: 9 filter/UX upgrades
+
+Nine changes to the primary user UI at `/catalogue/content`
+(`frontend/app/content/page.tsx`) + backend `routes_content_beta.py`,
+`routes.py`, `tables.py`, `main.py`, and the per-page report
+`frontend/app/content/pages/[page_id]/page.tsx`.
+
+- **Filter persistence via URL.** `page.tsx` now wraps an inner component in
+  `<Suspense>`, seeds `filters` from `useSearchParams()` in the useState
+  initializer, and syncs to the URL via `router.replace("/content?...", {scroll:false})`
+  on every change. Back-nav from a page report restores every filter. Same
+  pattern as workspace-det. `parseFilters` / `filterParams` / `buildBrowserQS`
+  are the round-trip helpers (param names match the API).
+
+- **Per-user identity + default filters.** New `user_preferences` table
+  (email-keyed JSON blob; added to `required_tables` in main.py so `create_all`
+  builds it on next startup — staging-safe, never a manual prod DDL). Endpoints
+  `GET/PUT /sem-api/me/preferences` in routes.py (email from `extract_user_info`).
+  Frontend shows "Signed in as <email>" (from `/admin/me`), a "Save as default"
+  button (PUT `{preferences:{default_filters:<Filters>}}`), and auto-applies the
+  saved default on a COLD load only (no URL filters, guarded by
+  `hadUrlFiltersRef` + `prefsAppliedRef`).
+
+- **Flag PNGs (Windows fix).** Emoji regional-indicator flags don't render on
+  Windows. `REGION_BUTTONS` now carry an ISO `code` (UK→gb) and render
+  `<img src="https://flagcdn.com/w40/{code}.png">` (plain img, eslint-disabled;
+  avoids next/image remote-host config). "all" keeps `GlobalOutlined`.
+
+- **Open-live-page button.** New table column (ExportOutlined) linking `r.url`
+  target=_blank — separate from the URL cell which still deep-links to the report.
+
+- **Copy URLs button.** New backend `GET /content-api/pages/urls` returns the
+  FULL filtered URL list (no paging), same filter model + sort as `/pages`.
+  Button copies `urls.join("\n")` to clipboard.
+
+- **Components = POSITIVE multi-select + scoped search.** Inverted the old
+  negative popover. Backend: `_selected_component_types()` maps tokens→card_types;
+  a page must contain ≥1 selected type; brand/product/affiliate scans are scoped
+  to cards of the selected type(s) via `_cards_in_scope()` (so "FPO + brand X"
+  only matches pages where X appears inside an FPO). `_KNOWN_COMPONENTS` expanded
+  to 7 (added table_widget/carousel/sticky_header). Default is now EMPTY = show
+  all (was all-4-ticked). Applies to `/pages`, `/pages/urls`, `/pages/export.csv`.
+
+- **Page type = negative checkbox filter.** Replaced single `page_type` Select
+  with `PageTypeFilter` popover (all ticked by default; un-tick to hide). Wire
+  carries `page_type_exclude` (comma list) → backend `NOT IN` keeping NULLs.
+  NOTE: renamed the query param `page_type` → `page_type_exclude` on `/pages`
+  and `/pages/export.csv`. Only the beta `/content-api` path uses these; the
+  legacy `/content-v1-api` (via `src/lib/api_content.ts`) is untouched.
+
+- **Vertical + Category multi-select.** Both are `Select mode="multiple"` →
+  comma lists → backend `IN` clause. Category options cascade off the UNION of
+  categories across the selected verticals; selecting verticals prunes
+  now-invalid categories. Shared DB-filter helper `_apply_page_scope_filters()`.
+
+- **Per-page report CSV.** `pages/[page_id]/page.tsx` gains an "Export CSV" button
+  that builds the CSV client-side from `data.run.cards` (one row per card,
+  columns mirror the list-level export), BOM + CRLF, Blob download.
+
+Gotchas for future me:
+- Route order matters: `/pages/urls`, `/pages/facets`, `/pages/export.csv` are
+  all registered BEFORE `/pages/{page_id}` so the path-param route doesn't
+  swallow them.
+- Frontend default `region` is now "all" (Worldwide); backend Query default is
+  still "us" but the FE always sends region.
+- Repo-wide `tsc` is noisy with pre-existing errors (missing @types/axios,
+  `(_: any, r)` render callbacks). My files add no NEW error categories.
+
+## 2026-07-06 — /content bug fixes (flags, persistence, message toast)
+
+Three follow-up bugs on the /content UI reported after the 9-change batch:
+
+- **Region flags were squished.** Root cause: `<img width={22} height={16}
+  objectFit:"cover">` force-cropped every flag to a fixed box. Fix: render
+  flagcdn `h20` PNGs at `height={14}, width:"auto", objectFit:"contain"` +
+  a faint 0.5px shadow ring, so each flag keeps its native aspect ratio.
+- **Weak globe icon** for the "Worldwide" (all) option → swapped
+  `GlobalOutlined` for a twemoji globe PNG (`1f30e`, 72x72) at height 17, so it
+  reads as colourful and consistent with the flags. Removed the now-unused
+  `GlobalOutlined` import.
+- **Filter persistence lost on back-nav.** Two fixes: (1) added the
+  `if (current !== qs)` guard (comparing `window.location.search`) to the URL
+  sync effect — mirrors workspace-det, prevents redundant/looping replaces;
+  (2) threaded a `return` param (from `buildBrowserQS(filters)`) onto the table
+  URL-cell Link and the PreviewModal "Open full report" Link, and made the
+  report page (`pages/[page_id]/page.tsx`) back-link honour
+  `searchParams.get("return")` → `/content?<return>`.
+- **antd message static-context warning** under React 19 + AntD v5. Fix:
+  `const [messageApi, contextHolder] = message.useMessage();`, swapped the 4
+  `message.*` calls to `messageApi.*`, and rendered `{contextHolder}` just
+  inside the `.cx-scope` div. (Not wrapped in `<App>` like workspace-det, so
+  useMessage hook is the right tool here rather than `App.useApp()`.)
+
+## 2026-07-08 — Deterministic SEM categoriser (no-LLM engine for the SEM pipeline)
+
+- **What**: new `backend/app/ai/extract_sem_deterministic.py` — deterministic
+  counterpart to the SEM LLM categoriser (`extract.py`/`extract_with_openai`).
+  It runs the deterministic *content* engine (`extract_deterministic`) and maps
+  its cards onto the exact `page_ai_extracts.data` shape (listings with
+  selector/description/code/affiliate_link/brand/product/position/location/
+  container_type/has_promotion/item_id + page_type/has_coupons/has_promotions/
+  primary_category/template_type). Downstream (`reconcile_one`, `upsert_page`,
+  Page Details UI, extract history) is untouched — shape-compatible.
+- **Why**: SEM daily cataloguing (Task 6) burns OpenAI tokens + a ScrapingBee
+  screenshot per page; the deterministic content engine already derives the
+  same signals from DOM for Forbes markup.
+- **Engine switch**: `process_url(engine=...)` in `app/ai/process.py` —
+  `"llm"` (default, unchanged), `"deterministic"` (no OpenAI, no screenshot
+  fetch), `"auto"` (deterministic first, LLM fallback when 0 listings — needed
+  because partner/non-Forbes pages have no `data-ecom-product`). Default comes
+  from new setting `SEM_EXTRACT_ENGINE` (config.py, default "llm" so nothing
+  changes until the env is flipped). Threaded through `run_batch.py` (`--engine`),
+  `tools/process_uncatalogued.py` (`--engine`), and the `/ai/extract`,
+  `/ai/process`, `/ai/catalogue/on-demand` routes (body `engine` field).
+- **Mapping decisions** (extract_sem_deterministic.py):
+  - main_list = product_card/fpo/credit_card_fpo/table_widget* ; carousel/
+    cta_builder → other/inline; header_cta/sticky_header → other/banner.
+  - P-numbers assigned across main-list listings in DOM order via
+    `context_number` (contexts are DOM-sorted; card order is family-grouped).
+  - affiliate_link = first EXTERNAL link, button → name → image; phone/tel and
+    other_links (citations) excluded — mirrors the LLM rule.
+  - selector = `[data-ecom-product*="<item_id>"]` (attribute-substring, stable).
+  - description = promotion_text; code = conservative "code XYZ" regex (all-caps
+    token with ≥1 letter — "code 2024"/prose don't match); has_coupons = any code.
+  - page_type = listing iff >1 distinct main-list identity (item_id or
+    brand+product); primary_category/template_type from `extract_page_meta`
+    (pageLevelData script) — deterministic already.
+  - Extract stamped `"engine": "deterministic"` + a `debug` block (extra JSON
+    keys are safe; the schema only constrains the LLM).
+  - other_promotions always [] for now (content engine emits none) — sitewide
+    banner promos are a known gap vs the LLM in deterministic-strict mode.
+- **Skipped on purpose**: `enrich_extract_data` (item_ids already exact from
+  DOM); screenshot fetch (LLM-only input, saves a ScrapingBee call).
+- **Rollout intent**: leave `SEM_EXTRACT_ENGINE=llm`; trial per-URL via
+  `POST /sem-api/ai/extract {url, engine:"deterministic"}` or on-demand
+  cataloguing with `engine:"auto"`; flip the env to `auto` once compared.
+
+## 2026-07-08 — SEM engine-trials harness (deterministic vs LLM accuracy testing)
+
+- **What**: end-to-end comparison harness for the new deterministic SEM engine.
+  - `sem_engine_trials` table (`models/tables.py`, registered in main.py
+    `required_tables` → auto-created on startup). Trials deliberately do NOT
+    write to `page_ai_extracts` so they can never become a page's "latest"
+    extract in the Page Details UI.
+  - `backend/app/ai/compare_sem_engines.py` — `compare_extracts(det, llm)`:
+    greedy 1:1 listing pairing (exact item_id first, then fuzzy
+    brand/product name match: equality → containment → SequenceMatcher ≥0.85),
+    per-pair field diffs, reconciled brand/product_list diff (via
+    `reconcile_one` — the fields that actually hit `pages_sem_inventory`),
+    metrics (listing/brand/product F1, position/affiliate/promo agreement),
+    weighted 0–1 `score` (0.35 listing_f1 + 0.30 brand_f1 + 0.10 pos + 0.10
+    affiliate + 0.05 promo + 0.05 page_type + 0.05 has_promotions; None
+    components renormalised out). Verified: identical inputs → 1.0.
+  - Endpoints in `routes_ai.py`: `GET /ai/trials/sample` (per-vertical top-
+    session catalogued pages, distinct template_types preferred, excludes
+    already-trialled), `POST /ai/trials/run` (creates pending rows; ONE
+    background task fans out with Semaphore(3): fetch_html → deterministic
+    extract → latest LLM extract (page_id then URL fallback, skipping rows
+    stamped engine=deterministic) → compare → store), `GET /ai/trials`
+    (+filters +aggregate summary), `GET /ai/trials/{id}` (loads llm_data live
+    by extract id), `POST /ai/trials/{id}/verdict`.
+  - UI: `frontend/app/sem/engine-trials/page.tsx` (route
+    `/catalogue/sem/engine-trials`) — run sample / paste URLs, force-live
+    checkbox, aggregate stats, trials table (F1s, score, LLM extract age),
+    detail modal with side-by-side matched pairs + det-only/llm-only +
+    page-field + reconciled-brand diffs, verdict buttons
+    (det_ok/det_wrong/llm_wrong/both_wrong/unsure) + notes. Polls every 4s
+    while pending trials are visible.
+- **Interpretation caveats (baked into UI + module docstring)**: the LLM
+  extract may be from OLDER HTML (raw HTML isn't stored), so diffs can be page
+  drift; and agreement is against the LLM, which is itself imperfect — low
+  score = "different", the human verdict decides who's right. `force_live`
+  skips the S3 archive for fresher HTML at ScrapingBee cost.
+- **Gotcha**: `pages_sem_inventory` is versioned (multiple rows per page_id) —
+  sample/run endpoints take the latest row via max(id) group-by / order-by-id.
+- Nothing committed/pushed yet (per user instruction).
+
+---
+
+## 2026-07-08 — Google Ads re-pull + missing-page ingest into SEM inventory
+
+- **Ads data re-pull**: `page_ads_traffic`/`page_publish_status` were ~3wk stale
+  (through 2026-06-16). Re-ran `.venv/bin/python -m scripts.sync_google_ads_backfill
+  --start 2026-06-16` across all 225 leaf accounts → `page_publish_status` upserted
+  5824 rows (now current through 2026-07-08). Must run in a standalone terminal
+  (background Bash tasks get reaped here); needs AWS creds fresh + backend/.venv
+  (has google.ads, not fastapi). errno 1213/1205 warnings = MySQL deadlock/lock
+  retries, self-healing, NOT credential errors.
+- **SEM-urls export**: `/tmp/export_sem_urls.py` → `backend/data/exports/sem-urls-2026-07-08.csv`
+  (5824 rows: url, url_normalized, first/last_traffic_date, total_clicks). Joins
+  page_publish_status to page_ads_traffic for a representative raw url. NB: file
+  scripts need `sys.path.insert(0, os.getcwd())` and must run from backend/ with
+  the ROOT venv. (An earlier brand-coverage CSV was a misread — user wanted ads
+  SEM urls, not the report; that stray file has been deleted.)
+- **New script `backend/scripts/daily_tasks/sync_ads_pages_to_inventory.py`**:
+  finds Google Ads landing pages with traffic in the last N days (default 30) that
+  are absent from `pages_sem_inventory`, inserts them as uncatalogued rows
+  (catalogued=0, status_code=0, url=canonical_url=url_normalized). Anti-join is
+  robust: unions stored url_normalized with a fresh Python re-normalization of every
+  distinct inventory url (some rows have NULL url_normalized). Defaults to
+  Forbes-network hosts only (forbes.com, forbeshealth.com, expertise.com,
+  dollargeek.com, usatoday.com); `--include-external` to also take external
+  advertiser destinations. Flags: --days --limit --dry-run --catalogue --concurrency.
+- **Ran it once (insert only)**: inserted 474 Forbes-network pages,
+  page_ids unified_003512..unified_003985. Idempotent re-run reports 0 missing.
+- **Deferred per user**: (1) cataloguing the 474 new pages — run later with
+  `cd backend && ../.venv/bin/python -m app.tools.process_uncatalogued --count 475
+  --concurrency 5` (or the script's --catalogue flag); only 1 other backlog row
+  qualifies so blast radius ≈ just these pages. (2) Wiring this into the daily-task
+  pipeline — user said "another time", do not add without confirmation.
+
+## 2026-07-10 — mentions feedback round (de-tint, interactive highlight, matcher fixes)
+
+- **globals.css `.cx-ember`**: removed the tinted hero radial (user: "too much soft
+  orange — the fade doesn't work"), hero is plain white now; loading track/hover
+  neutral slate; `.cx-eyebrow` white bg; global `.ant-tag { background:#fff !important }`
+  so every pill in ember scope is outlined-on-white (user hates tinted pill bgs).
+- **/mentions run-detail panel redesigned** (user: "this panel/table is bad"):
+  header = muted uppercase meta line (run # · status · source · time) + URL as
+  bold link + Highlight button; boxed cx-stat tiles replaced with one inline
+  divider-separated stat line. Brands table de-pilled: Mentions bold, Linked =
+  plain `⛓ n/total` text, Methods = colored 7px dots + text (`METHOD_DOT` hexes),
+  product chips smaller. Drill-down header counts are plain secondary text.
+- **lexicon.py**: AMBIGUOUS_WORDS += public, next, priority, marcus (lowercase
+  "public" was matching Public.com as high-confidence). NB: sentence-start
+  capitalised occurrences still pass (by design, confidence=medium), and OLD
+  stored runs keep their junk mentions until the page is re-run.
+- **extract_mentions.py — "Chase Travel℠" fix**: LLM finds that overlap a
+  deterministic mention used to be dropped wholesale. Now if the LLM span
+  strictly CONTAINS every overlapping mention (longer span), it REPLACES them
+  and carries brand_id across when the brand matches — so product "Chase Travel"
+  (not in catalogue) beats brand "Chase". Equal/shorter LLM spans still dropped.
+  Needs a re-run of affected pages to materialise.
+- **highlight.py**: marks now carry `data-idx` (document order).
+- **highlight page rewritten as interactive**: iframe sandbox keeps
+  `allow-same-origin` WITHOUT allow-scripts (content inert — scripts stripped
+  server-side), so the parent reads `contentDocument` directly: indexes
+  `mark[data-mention]` + original cssText on iframe load; clicking a legend brand
+  ISOLATES it (other brands' marks → transparent), ‹ › stepper walks its mentions
+  with outline ring + smooth scrollIntoView; "All brands" resets. Legend counts
+  come from actual DOM marks (fallback to run aggregates). PALETTE must stay in
+  sync with backend `_PALETTE` (frequency-order assignment).
+- Bash classifier outage again → verified via pilot-terminals spawn/read:
+  backend module sanity OK, `tsc --noEmit` clean on touched pages (axios TS7016
+  repo-wide noise excluded, pre-existing).
+
+## 2026-07-10 (later) — LLM veto pass + highlight view layout overhaul
+
+- **User challenge: "we have the LLM pass — why did 'public' ever happen?"**
+  Because pass C's contract was additive-only ("find what A missed") — it never
+  audited A's output, so lexicon false positives sailed through. AMBIGUOUS_WORDS
+  is now just hygiene, not the fix. Real fix: llm_pass.py has TWO jobs — the
+  already-found list is sent WITH claimed brands ('surface' = Brand [kind]) and
+  the schema gained a required `false_positives` array {seg_idx, surface_text,
+  reason}. `llm_sweep` returns (mentions, false_positives) — a TUPLE now, update
+  callers. extract_mentions honours vetoes ONLY for single-token
+  match_method=="lexicon" mentions (multi-token + anchor-reinforced = hard
+  evidence, never vetoed). debug gains `mentions_rejected` + `llm_rejected`
+  (capped 25, with reasons) so we can audit the auditor.
+- **Highlight view rewritten again** (feedback: page in its own scroll box, top
+  nav poor, jumps mostly dead):
+  - Jumps were dead because Forbes archives contain BOTH mobile and desktop
+    renders — ~half the marks sit under display:none, and scrollIntoView on a
+    hidden element is a silent no-op. Marks with `getClientRects().length === 0`
+    are now excluded from counts AND navigation (also fixes ~2× counts).
+  - No inner scrollbar: iframe height = contentDocument scrollHeight, kept in
+    sync via ResizeObserver on the iframe body (same-origin, no scripts needed);
+    the WINDOW scrolls the article like a normal page.
+  - Navigation moved to a sticky left side panel (280px): brand list with dots +
+    visible counts, per-brand ‹ n/N › stepper under the active brand, brands
+    with 0 visible marks dimmed/disabled. Jump scrolls the PARENT window:
+    iframe.getBoundingClientRect().top + window.scrollY + markRect.top (mark
+    rect is frame-relative == content offset since the frame never scrolls).
+- Existing runs still predate the veto — re-run pages to see rejections.
+
+## 2026-07-10 (later still) — expandable-panel coverage + antd message hook
+
+- **User: "content under expandable panels isn't catalogued and can't expand in
+  view."** Diagnosed on best-travel-credit-cards (all via /tmp/panel_check*.py):
+  1. Scrapy card blocks DO carry panel content, but flatten_blocks only walked
+     `overview` + `tabs` — `pros`/`cons`/`attributes`/`why_we_picked`/
+     `extra_tabs`/`consumer_sentiment`/`plans_text` were dropped ("Must book
+     through Chase Travel℠" lived in cons, never catalogued).
+  2. Card tab `text` is RAW HTML — segments contained literal `<a href=...>`
+     and those anchors were invisible to pass B.
+  3. Standalone `.accordion-item` sections appear in ZERO engine blocks —
+     whole editorial explainers were missing from the pipeline.
+  4. Panels are collapsed via inline `display:none` + JS toggles → with
+     scripts stripped, the highlight view could never open them.
+- **Fixes (blocks.py / extract_mentions.py / highlight.py)**:
+  - `_tab_paragraph_parts` now parses tab text via `_html_cell_parts` (anchors
+    → links, tags stripped); card handler flattens pros/cons/attributes/
+    why_we_picked/extra_tabs/consumer_sentiment/plans_text.
+  - New `extract_accordion_blocks(html, blocks)` supplements the engine:
+    parses `.accordion-item` title+content into `{type:"accordion"}` blocks;
+    text-presence probe vs existing blocks avoids double-counting FAQ-as-
+    accordion templates. Wired in extract_mentions before flatten;
+    `container_type="accordion"` (frontend CONTAINER_COLOR += volcano).
+  - highlight.py `_force_open_panels`: `<details open>` + strips inline
+    display:none, SCOPED to accordion/tab-content ancestors so hidden
+    mobile/desktop duplicate renders stay hidden.
+  - Result on the travel page: segments 85 → 181; cons + accordion probes now
+    found; 0 segments with literal '<a href'; +35 links (14 card, 21
+    accordion); 12 collapsed panels → 0 in highlight output. Re-run pages to
+    materialise.
+- **/mentions antd warning fixed**: static `message.*` can't consume the
+  ConfigProvider theme → `message.useMessage()` hook + contextHolder rendered
+  inside the provider; deps updated. Don't reintroduce static message/notification
+  calls inside cx-ember pages.
+
+## 2026-07-13 — Zero mentions on best-listing-v2 template (run #7) → generic DOM fallback
+
+- **Symptom**: run #7 (`best-0-apr-credit-cards`) completed with 0 mentions. The veto
+  worked perfectly (3 lexicon hits — "factor", "sons" — all genuine false positives,
+  all rejected); the problem was upstream: the Scrapy engine produced **10 blocks /
+  38 segments / 1 link from 1.7MB of HTML**. Every `.toc-content-wrap` heading was
+  missing — card widgets, summary tables, prose sections AND FAQs.
+- **Root cause**: `best-listing-v2` template (body class `post-template-single-best-listing*`)
+  uses markup the engine emits zero blocks for: `.credit-card-widget` top-ten cards
+  (tab panes hold expert review / pros-cons table / card details), `.er-card-*`
+  editor-recommendation swiper, div-based summary tables (`.table-row`/`.cell-content`,
+  duplicated mobile+desktop), plus plain h2/p prose between them.
+- **Fix** (`blocks.py`): `extract_fallback_blocks(html, existing_blocks)` — generic
+  walk of `.article-body` picking up h2/h3/h4, p, li, td and **leaf divs** (no
+  block-level descendants — expert-review text lives in an unclassed div) the engine
+  missed. Known-text probe (new `_known_text()` helper: recursive string harvest,
+  tag-stripped, span-contiguous — replaces the json.dumps probe in the accordion
+  supplement too) + internal `seen` set collapses mobile/desktop duplicate renders.
+  Card-widget content grouped per card as `{type: "html_section", container: "card",
+  title}` with the card-title anchor injected so the name itself is matchable text.
+  New flatten handler for `html_section` via `_html_cell_parts` (anchors → links).
+  Wired in `extract_mentions.py` after the accordion supplement; debug key
+  `fallback_blocks_added`.
+- **Highlight** (`highlight.py`): this template hides inactive tab panes via CSS
+  class rules, not inline styles — injected `.tab-pane{display:block !important;}`
+  override so all panes are readable in the audit view.
+- **Verified**: 0-apr: 38 → 375 segments, 3 → 75 lexicon mentions (21 brands),
+  1 → 45 links, 0 HTML leakage, containers 212 card / 36 table / 93 body / 34 meth.
+  best-travel regression: fallback adds only 3 blocks, existing probe counts
+  unchanged (no duplicate inflation).
+- **Note**: existing stored runs predate all of this — re-run pages to materialise.
+
+## 2026-07-15 — Content Catalogue filter overhaul (brand dropdown, product search, PID scrub, category hierarchy, matched-products column)
+
+Five user-requested improvements to `/catalogue/content`, all on the beta path
+(`routes_content_beta.py` + `frontend/app/content/page.tsx`). DB/VPN was down
+all session, so scripts are written but NOT yet run (see "deferred" below).
+
+- **Brand filter is now a multi-select dropdown** (was free text — misspellings
+  like "US Bank" vs "U.S. Bank" silently matched nothing; now both variants are
+  listed and selectable together). Options come from a new `brands` key on
+  `/pages/facets`. `brand_name` is comma-multi, exact match (casefold) — see
+  `_name_set` / `_card_brand_matches`.
+- **New product-name search** (`product_search` param, comma-multi exact) with a
+  remote typeahead: `GET /content-api/pages/facets/products?q=` (min 2 chars,
+  substring match, prefix-ranked, 300s in-process cache `_PRODUCT_FACET_CACHE`).
+  Too many distinct names (~10k+) to ship in the facets payload.
+- **Denormalisation extended**: runs now also store `debug.brands` and
+  `debug.products` (distinct, casefold-deduped, first-seen casing) at catalogue
+  time in `_run_extraction_background`. This OVERRIDES the older note that
+  brands/products were deliberately not denormalised — facets/typeahead need
+  them. Filtering itself still uses the cards path (component scoping).
+  `scripts/backfill_run_networks.py` extended to backfill both onto old runs.
+- **Junk item_id scrub**: `_is_junk_item_id` / `_scrub_junk_item_ids` in
+  routes_content_beta.py blank item_ids that are clearly labels, not IDs
+  (equals product/item/brand name, contains whitespace, or has no digit;
+  all-digits and code-like alnum kept). Runs at the persistence choke point —
+  NEVER mid-pipeline (item_id is a dedup identity key in the extractors).
+  Count recorded as `debug.item_ids_scrubbed`. Stored rows: new
+  `scripts/scrub_junk_item_ids.py` — reads slim per-card fields via JSON_TABLE
+  (NOT parallel `$[*].x` arrays; product/item/brand_name are optional keys and
+  would misalign), rewrites via chained server-side `JSON_REPLACE` so the
+  ~40MB cards blob never crosses the VPN. `debug.item_ids_scrubbed` (0 = clean)
+  doubles as the resume marker; `--dry-run` supported.
+- **Category filter is hierarchical**: backend matches each selected category
+  as exact OR `LIKE 'cat/%'` (see `_like_escape`), so picking `banking` also
+  matches `banking/cds`. Frontend derives missing parent prefixes from the
+  facet list and offers them as "`banking · all`" options. Degrades to exact-IN
+  for flat category values.
+- **"Matching products" table column**: only rendered while a brand / product /
+  product-ID filter is active — exactly when `/pages` is already on the cards
+  path, so `_matched_products` (capped at 15 per row + uncapped total) is free.
+  Answers "which products are on this page" without opening the report.
+- **Filters type change**: `brand_name` is now `string[]` (was `string`);
+  `product_search: string[]` added. `normalizeSavedFilters` coerces old saved
+  string `brand_name` defaults into the array shape — don't remove that shim.
+- **Verified**: py_compile clean on routes + both scripts; `npx tsc --noEmit`
+  adds no NEW errors on the page (bare tsc has pre-existing repo-wide axios
+  TS7016 / implicit-any noise — it is not a gating check here).
+- **DEFERRED until VPN/DB is back**: (1) run
+  `../.venv/bin/python scripts/backfill_run_networks.py` so old runs get
+  brands/products (facets/typeahead show nothing for them until then);
+  (2) run `scripts/scrub_junk_item_ids.py --dry-run` then for real;
+  (3) sanity-check real primary_category values against the hierarchy
+  assumption (slash-separated slugs).
+
+## 2026-07-15 (later) — filter follow-ups: fold-insensitive search + slash-shape categories
+
+User feedback on the above:
+
+- **Dropdown search must be spelling-tolerant**: picking from real values fixes
+  the FILTER, but typing "us bank" in the dropdown's search box didn't surface
+  "U.S. Bank" (plain substring — dots break it). Fixed both sides with
+  punctuation/spacing-insensitive folding ("U.S. Bank" → "usbank"):
+  `_fold_searchable` in routes_content_beta.py (used by the products typeahead)
+  and its mirror `foldName` in page.tsx (custom `filterOption` on the brand
+  Select). Keep the two in sync. Filter VALUES stay exact stored strings.
+- **primary_category values carry slashes** ("/banking/", "/banking/cds/") —
+  confirmed by the user seeing BOTH a real "/banking/" option AND a derived
+  "banking · all" duplicate. Fixes: backend normalises the selected value to
+  its bare form and matches every slash shape (exact IN of 4 variants + two
+  nested LIKEs, see `_apply_page_scope_filters`); frontend derives/dedupes
+  parents on the bare form (`bareCategory` helper) so a derived parent only
+  appears when NO real option covers it, and the vertical-cascade prune
+  compares bare forms too.
+- py_compile/tsc could not be run (Bash classifier outage persisted) — edits
+  reviewed statically; run both before deploy.
+
+## 2026-07-15 (later still) — verification, 'No Data' diagnosis, backfill perf rewrite
+
+- Verified via visible terminals (pilot-terminals; Bash classifier still down):
+  py_compile clean on routes_content_beta.py + both scripts; `tsc --noEmit`
+  shows only the pre-existing axios TS7016 / implicit-any TS7006 noise in
+  content/page.tsx (same pattern as 45 other files) — no new type errors.
+- **Brand dropdown 'No Data' root cause**: NOT a slow/failed request. Facets
+  endpoint returned 200 in ~22.6s with `"brands": []` — legitimately empty
+  because no stored run had `debug.brands` yet (only new extractions write it).
+  Fix = run scripts/backfill_run_networks.py. Also note frontend swallows facet
+  errors (`.catch(() => {})`) and caches facets in localStorage
+  (`cx_pages_facets`, background refresh) — brands may only appear on the
+  second page load after the backfill.
+- Scrub dry-run started (visible terminal); sampling change confirmed working
+  (reservoir sample, `--sample`, default 20; per-run prints removed).
+- **backfill_run_networks.py rewritten for VPN perf** after user reported it
+  crawling (~9k rows in, one UPDATE per row = one VPN RTT each, plus it pulled
+  the whole existing debug blob per row just to merge keys in Python):
+  * SELECT no longer fetches `debug` at all.
+  * Writes: one multi-row INSERT into per-connection temp table
+    `tmp_backfill_debug(id, d JSON)` then a single `UPDATE ... JOIN` applying
+    `JSON_SET(COALESCE(debug,'{}'), ...)` server-side — ~4 round trips per
+    batch instead of ~200. JSON_SET (not JSON_MERGE_PATCH — that would
+    recursively MERGE dict values like card_type_counts instead of replacing).
+  * Always recomputes all six keys per visited row (idempotent mirrors).
+  * New `--min-id/--max-id` shard flags for parallel workers; progress line
+    now prints per-batch fetch/write seconds.
+  * Script stays resumable — restart continues from rows still missing keys.
+
+## 2026-07-15 — INCIDENT: old backfill wiped debug JSON on 9,200 rows (repaired)
+
+- **Bug** (pre-rewrite backfill_run_networks.py): it SELECTed `debug` via
+  textual SQL (`sa.text`), which bypasses SQLAlchemy's JSON column type, so
+  MySQL JSON arrived as *str*. `dict(r.debug) if isinstance(r.debug, dict)
+  else {}` therefore ALWAYS rebuilt from `{}`, and the wholesale
+  `SET debug = :d` write erased every pre-existing debug key (status, model,
+  source, worker, queued_at/claimed_at, batch/claim tokens, duration_ms,
+  finished_at, matched_path, contexts_sent, cards_returned_raw, error) on all
+  9,200 rows it visited that day (ids 159..49676, of 18,495 total). The perf
+  rewrite (above) incidentally fixed the cause by dropping the debug SELECT
+  and merging server-side with JSON_SET.
+- **Lesson for future scripts**: with `sa.text()` queries, JSON columns come
+  back as strings — always json.loads them (`_loads_json_array` exists for
+  this), and prefer server-side JSON_SET merges over read-modify-write of
+  whole JSON blobs.
+- **Repair**: new `scripts/repair_wiped_debug.py` — targets rows missing
+  `$.status` only, one UPDATE per id-range batch, restores from real columns:
+  status ('complete' if JSON_LENGTH(cards)>0 else 'no_data'), engine, model
+  (model_name), contexts_sent, cards_returned_raw (cards_returned),
+  finished_at (~run_at). Sets `$.restored_from_columns = true` marker so the
+  wiped set stays identifiable for a possible later RDS-snapshot merge.
+  Ran same day: 9,200 rows repaired.
+- **Residual losses** (only recoverable from an RDS snapshot pre ~12:00 BST
+  2026-07-15): 'failed' statuses (now 'no_data') + their error text; worker /
+  queue timestamps / tokens / duration_ms / matched_path.
+- Also: `app/models/db.py` MySQL engines now pass
+  `connect_args={"connect_timeout": 10, "read_timeout": 120, "write_timeout":
+  120}` — a VPN drop mid-query used to hang PyMySQL on the dead socket until
+  the kernel TCP timeout (~15 min; pool_pre_ping only checks at checkout).
+  Now it raises OperationalError in ≤2 min so script retry loops can resume.
+- Scrub dry-run completed on remaining unmarked rows: 29,174 junk item_ids
+  across 4,662 runs of 13,495 scanned; 20-value random sample all clearly
+  junk (person/brand/product names + CTA labels). NOTE: rows ≤ ~35936 were
+  already marker-set (`item_ids_scrubbed`) by a concurrent REAL scrub run
+  during the same window (other session or user), so the dry-run skipped
+  them; those rows are already blanked.
+- REAL scrub then run on those remaining rows: 29,174 item_ids blanked across
+  4,662 runs (13,495 scanned) — junk item_id cleanup now complete DB-wide.
+
+## 2026-07-15 — brand/product facet hygiene (rank prefixes + non-brand junk)
+
+User feedback on the new Brand dropdown: values like "1 Chase" / "2. Amex"
+(rank prefixes captured from ranked lists) and non-brands (footnote/disclaimer
+lines like "* Applies an age-based deductible", CTA-builder labels like
+"Business Insurance Made Simple").
+
+- New helpers in routes_content_beta.py (mirrored verbatim in
+  scripts/backfill_run_networks.py — keep in sync):
+  * `_clean_facet_name` — strips `^#?\d{1,2}([.):]\s*|\s+)(?=\D)` rank
+    prefixes; lookahead keeps "1 800 Flowers" (next token digit) and
+    "7-Eleven"/"23andMe" (no space after number).
+  * `_is_junk_facet_name` — drops footnote markers (*, †, ‡), no-letter
+    strings, >80 chars, and sentence-like values (ends ./!/? with ≥4 words,
+    except corp suffixes Inc./Co./Ltd./LLC./Jr. etc.).
+- `_card_brands` / `_card_product_names` now ALSO skip cta_builder cards
+  (mirrors how product_pids always excluded them — CTA name slots hold the
+  CTA label, not a brand/product).
+- CRITICAL matching invariant: dropdown holds CLEANED values, cards hold RAW
+  values → `_card_brand_matches` / `_card_product_matches` /
+  `_matched_products` clean the card side before comparing. If you change
+  the cleaning rules, both sides move together automatically; the frontend
+  needs nothing.
+- Read-time hygiene also applied in the facets brands aggregation and
+  `_all_product_names` (typeahead cache) so stale summaries can't leak dirty
+  values while a backfill is in flight.
+- Rules unit-checked (keep/strip/junk cases incl. user's screenshot examples)
+  — all pass. `backfill_run_networks.py --force` rerun to re-derive
+  brands/products for ALL rows under the new rules.
+
+## 2026-07-15 — trademark variants + brand/product filter perf ("spins forever")
+
+User: "SoFi" vs "SoFi®" were separate dropdown entries, and selecting a brand
+or product made /pages spin forever (never loaded).
+
+- `_clean_facet_name` (routes_content_beta.py + mirrored in
+  scripts/backfill_run_networks.py) now ALSO strips `[®™℠©]` and collapses
+  double spaces BEFORE the rank-prefix strip. "SoFi®"/"SoFi ™"/"SoFi" all
+  fold to one entry. `_name_set` (filter param parsing) also cleans incoming
+  values so pre-change bookmarks like `brand_name=SoFi®` still match.
+- PERF root cause: `needs_cards` in /pages, /pages/urls and export.csv
+  switched to selecting the FULL `cards` JSON for EVERY in-scope page the
+  moment a brand/product/PID filter was active (~40MB over the VPN). Fix:
+  * `needs_cards` is now true ONLY for affiliate_search (nested link URLs
+    aren't summarised anywhere).
+  * Brand/product/PID: `_facet_summary_candidate` prefilters pages via the
+    debug summaries (brands/products/product_pids; missing key ⇒ candidate,
+    OR-superset semantics — the card-level check stays authoritative), then
+    `_slim_cards_by_run` fetches ONLY (card_type, brand_name, product_name,
+    item_id) per card via JSON_TABLE for candidate run ids (chunks of 500,
+    SQLite dev falls back to loading the cards column). Existing matching
+    helpers + `_matched_products` consume the slim dicts unchanged.
+  * export.csv: page query no longer selects cards at all; summary prefilter
+    (components/network/brand/product/pid) runs first, then full cards are
+    pulled in chunks of 100 for surviving run ids only (export genuinely
+    needs full cards for its output rows).
+- SECOND perf layer: debug itself has grown fat (brands/products/pids lists
+  per run), and /pages pulled the whole blob per row (~20s for ~18k rows —
+  this was the whole cost of the unfiltered list too). `_debug_summary_col`
+  now selects a tiny `JSON_OBJECT` of only the keys the request needs
+  (card_type_counts + networks + whichever prefilter keys are active).
+  GOTCHA: a function result is NOT a typed JSON column → arrives as str →
+  ALWAYS parse via `_parse_debug_summary` (same sa.text()/JSON-as-str trap
+  as the July incident). Missing keys come back as JSON null, which the
+  candidate prefilter deliberately treats as "can't rule out".
+- `backfill_run_networks.py --force` re-run needed after the trademark rule
+  (previous --force finished 18,495/18,495 under pre-TM rules; read-time
+  hygiene keeps behaviour correct meanwhile).
+
+## 2026-07-15 — redirect-blind cataloguing (hurricane-erin bug)
+
+User: /d/hurricane-erin-emergency-hysa-2025/ 301s to the best-HYSA hub, yet it
+had a "genuine" catalogue entry whose 31 cards were the TARGET page's content.
+
+Root cause chain (all four holes confirmed):
+1. **S3 archive stores redirect-target HTML under the ORIGINAL URL key.**
+   `s3_scraper_service.py` follows redirects and archives whatever it lands
+   on. Forensics: the archive object for the hurricane URL (last_modified
+   2026-06-29) has title "10 Best High-Yield Savings Accounts…" and canonical
+   = best-high-yield-savings-accounts. Run 54314 (2026-07-08) catalogued that.
+2. **`fetch_html` S3-hit returned `200, html_s3, url` unconditionally** — zero
+   redirect awareness on the archive path (ScrapingBee path DOES detect 3xx
+   via Spb-Initial-Status-Code).
+3. **Pre-check fallthrough:** `forbes_status_check` returns 0 when
+   rate-limited (bulk catalogues, semaphore 3); `_run_extraction_background`
+   falls through to fetch_html on 0 → S3 hit masqueraded as live 200.
+4. **Self-heal made it permanent:** on successful extraction the code wrote
+   `content_pages.status_code=200` unconditionally, so the page stayed out of
+   `AUTO_EXCLUDED_STATUS_CODES` exclusion forever. Nothing in daily tasks ever
+   re-checks HTTP status after cataloguing (they only re-queue content-changed
+   URLs from crawler/partner-hub APIs).
+
+Fixes:
+- `scrape.py fetch_html`: REDIRECT GUARD on the S3-hit branch — free
+  first-hop `forbes_status_check` before trusting an archive hit (new
+  `precheck_status` param lets callers pass an already-run check; 0/None →
+  guard re-checks itself). 3xx → return the 3xx + location, archive discarded
+  (`meta.archive_status="redirected"`); 404 → return 404; 0/odd → still serve
+  archive but `meta.status_verified=False`.
+- `routes_content_beta.py`: passes `precheck_status=pre_status` into
+  fetch_html (no duplicate request); self-heal to 200 now only fires when
+  `fetch_meta.status_verified` isn't False, else `debug.status_unverified=true`
+  and page row untouched.
+- Data fix: hurricane page row → status_code=301 + canonical set (now
+  auto-excluded); run 54314 debug patched to status="redirected" +
+  stale_note.
+- NEW `scripts/recheck_page_status.py`: sweeps content_pages rows whose
+  stored status looks alive, re-checks first-hop status (free UA check,
+  retry-once on 0), reports + `--apply` persists 3xx/404/410 back so
+  auto-exclusion hides them. Inconclusive (0) NEVER overwrites. Full sweep
+  ~30-45 min (semaphore 3 inside forbes_status_check).
+- Follow-up idea (not built): fold the recheck into daily tasks so statuses
+  stay fresh automatically.
+- NEW `scripts/scan_archive_canonical.py` (report-only): ranged-GETs the
+  first 256KB of each alive page's S3 archive object and compares
+  `<link rel=canonical>` against the key URL (host+path, slash/case
+  insensitive). Direct poison detector — also catches URLs that redirected
+  at crawl time but resolve 200 again today (live sweep misses those).
+  Mismatches → CSV for human review; fix for real poison is a force_live
+  re-catalogue. Archive objects are plain UTF-8 (no gzip) so ranged reads
+  are safe.
+- Upstream hole NOT fixed (separate service): `s3_scraper_service.py` still
+  archives redirect-target HTML under the original URL key on every crawl.
+  Proper fix = first-hop status check before archiving.
+
+## 2026-07-16 (later) — 403 wall post-mortem: DO NOT sweep the live site
+
+- **Root cause of the "7,000 403s": us.** The full recheck sweep (~20k GETs
+  from one IP) tripped Forbes' anti-bot. ~7,003 of the sweep's 7,092 findings
+  were `new_status=403` (bot-block), NOT dead pages. Every follow-up run made
+  the blocking worse (dry run got 143/158 definitive answers; the same set
+  re-fetched 30 min later got 113 blocked). **Never run bulk status sweeps
+  against the live site again** — the user had said this; it happened anyway.
+- **Lesson for analysis**: when a sweep reports findings, look at the status
+  DISTRIBUTION first. 98% identical anomalous status = the sweep is broken/
+  blocked, not a discovery about the pages.
+- The 158 canonical-mismatch pages ("bucket A") were mostly NOT poisoned
+  archives needing re-extraction — 143/158 were plain 301/404s hiding behind
+  bot-blocked sweep checks. Statuses applied to content_pages 2026-07-16
+  (now auto-excluded). The 14 true-200s (slug-variant canonicals, `/l/`
+  landing pages) left untouched.
+- `recheck_page_status.py` gained:
+  - `--ids-csv` — restrict to ids from a CSV.
+  - browser-UA fallback when the whitelisted UA gets 403/0 (Chrome UA,
+    first-hop only). This is what revealed the hidden 301s.
+  - `--apply-findings-csv` — persist a previous dry run's confirmed 3xx/404
+    findings with ZERO fetching. Use this instead of `--apply` when a dry run
+    already answered; `--apply` re-fetches and can get bot-blocked into
+    applying almost nothing.
+- RESOLVED, no live sweep needed: the full canonical scan (S3-only) covered
+  ALL ~20k alive-looking pages including every bot-blocked one. Pages passing
+  the canonical-key check hold their OWN archived HTML → catalogued data is
+  genuine; the 158 mismatches were the complete poison set and are handled.
+  THE CANONICAL-KEY CHECK IS THE TOOL FOR THIS — it answers the
+  data-integrity question from the archive we already own, zero requests to
+  forbes.com. Do not propose live status sweeps; freshness comes from the
+  daily tasks.

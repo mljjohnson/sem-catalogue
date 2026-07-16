@@ -51,6 +51,71 @@ def _normalize_path(url_or_path: str) -> str:
     return s or "/"
 
 
+def _apply_changes(session, changes, chunk_size: int = 500, max_retries: int = 4) -> int:
+    """Flush (id -> sessions) changes to content_pages in batched UPDATEs.
+
+    Each chunk is a single `UPDATE ... SET sessions = CASE id WHEN ... END
+    WHERE id IN (...)` statement, committed on its own. Versus the old
+    one-UPDATE-per-row approach this means:
+      * network round trips drop from ~one-per-row to one-per-chunk -- the big
+        win over the VPN, where per-statement latency dominated;
+      * the lock window per statement is tiny and progress is durable, so a
+        transient `Lock wait timeout` (MySQL 1205) retries just that chunk with
+        backoff instead of failing the entire run and committing nothing.
+
+    Passing None as a value clears the column to NULL (CASE returns NULL).
+    """
+    import time
+    import sqlalchemy as sa
+    from loguru import logger
+    from sqlalchemy.exc import OperationalError
+
+    total = len(changes)
+    if total == 0:
+        logger.info("No changes to write.")
+        return 0
+
+    applied = 0
+    n_chunks = (total + chunk_size - 1) // chunk_size
+    for ci in range(n_chunks):
+        chunk = changes[ci * chunk_size:(ci + 1) * chunk_size]
+        when_sql = " ".join(f"WHEN :id{i} THEN :s{i}" for i in range(len(chunk)))
+        in_sql = ", ".join(f":id{i}" for i in range(len(chunk)))
+        params: dict = {}
+        for i, (row_id, val) in enumerate(chunk):
+            params[f"id{i}"] = row_id
+            params[f"s{i}"] = val
+        # ELSE sessions keeps any unexpected id untouched (defensive; every id in
+        # this batch is in the IN list, so ELSE should never actually fire).
+        stmt = sa.text(
+            f"UPDATE content_pages SET sessions = CASE id {when_sql} ELSE sessions END "
+            f"WHERE id IN ({in_sql})"
+        )
+
+        backoff = 2.0
+        for attempt in range(max_retries):
+            try:
+                session.execute(stmt, params)
+                session.commit()
+                applied += len(chunk)
+                break
+            except OperationalError as e:
+                session.rollback()
+                code = e.orig.args[0] if getattr(e, "orig", None) and e.orig.args else None
+                if code == 1205 and attempt < max_retries - 1:
+                    logger.warning(
+                        f"Lock wait timeout on chunk {ci + 1}/{n_chunks}; "
+                        f"retry {attempt + 1}/{max_retries - 1} in {backoff:.0f}s"
+                    )
+                    time.sleep(backoff)
+                    backoff *= 2
+                    continue
+                raise
+        if (ci + 1) % 10 == 0 or ci + 1 == n_chunks:
+            logger.info(f"  wrote {applied}/{total} changes ({ci + 1}/{n_chunks} batches)")
+    return applied
+
+
 def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False, df=None) -> dict:
     # Force the BigQuery aggregate to cover ALL paths (content pages aren't only
     # /l/ listicles) unless the caller explicitly asks for listicle-only or
@@ -87,10 +152,9 @@ def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False, 
     logger.info(f"Built session lookup for {len(path_sessions)} unique paths")
 
     matched = 0
-    cleared_to_null = 0
-    changed = 0
-    unchanged = 0
     with_gt0 = 0
+    cleared_to_null = 0
+    changes: list = []
 
     with get_session() as session:
         db_rows = session.execute(sa.text(
@@ -98,37 +162,38 @@ def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False, 
         )).fetchall()
         logger.info(f"Found {len(db_rows)} content_pages rows")
 
-        for i, (row_id, url, cur) in enumerate(db_rows, 1):
+        # Decide the target sessions value for every row in Python FIRST and
+        # collect only the rows whose value actually changes; _apply_changes then
+        # flushes them in batched UPDATEs. The old code issued one UPDATE per row
+        # (~26k round trips over the VPN) inside a single long transaction, which
+        # both held locks the entire time and was all-or-nothing.
+        for row_id, url, cur in db_rows:
             key = _normalize_path(url)
             if key in path_sessions:
                 matched += 1
                 new_val = path_sessions[key]
                 if new_val > 0:
                     with_gt0 += 1
-                if cur != new_val:
-                    session.execute(
-                        sa.text("UPDATE content_pages SET sessions = :s WHERE id = :id"),
-                        {"s": new_val, "id": row_id},
-                    )
-                    changed += 1
-                else:
-                    unchanged += 1
             else:
                 # Not in the BigQuery aggregate: unknown -> NULL (distinct from 0).
-                if cur is not None:
-                    session.execute(
-                        sa.text("UPDATE content_pages SET sessions = NULL WHERE id = :id"),
-                        {"id": row_id},
-                    )
-                    changed += 1
+                new_val = None
+
+            # NULL-safe change detection: NULL (unknown) and 0 are distinct states.
+            already_correct = (cur is None and new_val is None) or (
+                cur is not None and new_val is not None and cur == new_val
+            )
+            if not already_correct:
+                changes.append((row_id, new_val))
+                if new_val is None:
                     cleared_to_null += 1
-                else:
-                    unchanged += 1
 
-            if i % 2000 == 0:
-                logger.info(f"  {i}/{len(db_rows)} processed, {changed} changed...")
-
-        session.commit()
+        changed = len(changes)
+        unchanged = len(db_rows) - changed
+        logger.info(
+            f"Computed {changed} changes ({cleared_to_null} -> NULL), "
+            f"{unchanged} already correct; writing in batches..."
+        )
+        _apply_changes(session, changes)
 
     stats = {
         "bigquery_records": len(df),

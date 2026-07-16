@@ -45,25 +45,28 @@ async def process_uncatalogued(
     count: int = None,
     concurrency: int = 2,
     enable_logging: bool = False,
+    engine: Optional[str] = None,
 ):
     """Process uncatalogued URLs using the existing batch processor
-    
+
     Args:
         count: Number of URLs to process (None = all)
         concurrency: Number of concurrent workers
         enable_logging: If True, log to task_logs table
+        engine: Extraction engine: "llm" | "deterministic" | "auto"
+                (None = SEM_EXTRACT_ENGINE env default, "llm")
     """
-    
+
     if enable_logging:
         # Use task logging
         with log_task_execution("llm_cataloguing") as task_log:
             return await _process_uncatalogued_inner(
-                count, concurrency, task_log
+                count, concurrency, task_log, engine
             )
     else:
         # No logging (for manual runs)
         return await _process_uncatalogued_inner(
-            count, concurrency, None
+            count, concurrency, None, engine
         )
 
 
@@ -71,6 +74,7 @@ async def _process_uncatalogued_inner(
     count: int,
     concurrency: int,
     task_log=None,
+    engine: Optional[str] = None,
 ):
     """Inner function that does the actual processing"""
     from datetime import date
@@ -232,11 +236,12 @@ async def _process_uncatalogued_inner(
         out_file = Path("data/latest/uncatalogued_batch_results.csv")
         await run_batch_main(
             seed=temp_file,
-            count=len(records), 
+            count=len(records),
             concurrency=concurrency,
             out_csv=out_file,
             quiet=False,  # Show INFO logs (AI timing, etc.) when running via daily task
             force=True,  # Reprocess even if exists
+            engine=engine,
         )
         # Don't show CSV save message - internal detail
         
@@ -268,6 +273,12 @@ if __name__ == "__main__":
     p.add_argument("--count", type=int, default=None, help="Max URLs to process (default: all uncatalogued)")
     p.add_argument("--concurrency", type=int, default=2, help="Concurrent workers")
     p.add_argument("--log", action="store_true", help="Enable task logging to database")
+    p.add_argument(
+        "--engine",
+        default=None,
+        choices=["llm", "deterministic", "auto"],
+        help="Extraction engine (default: SEM_EXTRACT_ENGINE env / 'llm')",
+    )
     args = p.parse_args()
-    
-    asyncio.run(process_uncatalogued(args.count, args.concurrency, args.log))
+
+    asyncio.run(process_uncatalogued(args.count, args.concurrency, args.log, args.engine))
