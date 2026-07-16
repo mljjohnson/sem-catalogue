@@ -274,16 +274,6 @@ def create_app() -> FastAPI:
         ensure_content_page_columns()
         ensure_content_beta_columns()
         ensure_page_views_columns()
-        # Do NOT start the catalogue queue dispatcher here. Boot used to claim
-        # every pending source=queue content_beta_runs row (often thousands left
-        # by daily tasks / prior UI batches) and burn ScrapingBee on shared RDS.
-        # Cataloguing starts only when an explicit enqueue API runs and
-        # CATALOGUE_DISPATCHER_ENABLED=true (see _enqueue_catalogue_runs).
-        if not settings.catalogue_dispatcher_enabled:
-            logger.info(
-                "Catalogue dispatcher off at startup "
-                "(CATALOGUE_DISPATCHER_ENABLED=false) — no auto cataloguing."
-            )
 
     return app
 

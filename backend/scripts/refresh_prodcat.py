@@ -28,6 +28,11 @@ Usage (from backend/):
     ../.venv/bin/python -m scripts.refresh_prodcat --no-affiliate     # IDs + names only (fast)
 
 Requires: PROD_CAT_API_KEY in .env
+
+Importable entry point (daily-task orchestrator):
+
+    from scripts.refresh_prodcat import run_prodcat_refresh
+    stats = run_prodcat_refresh(affiliate=True, workers=8)
 """
 from __future__ import annotations
 
@@ -66,7 +71,7 @@ def _p(msg: str) -> None:
 def _get_key() -> str:
     key = os.getenv("PROD_CAT_API_KEY") or os.getenv("PROD_CAT")
     if not key:
-        raise SystemExit("[refresh_prodcat] PROD_CAT_API_KEY not set in .env")
+        raise RuntimeError("PROD_CAT_API_KEY not set in .env")
     return key
 
 
@@ -165,22 +170,40 @@ def _pick_url(urls: list[dict]) -> dict | None:
     return urls[0]
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Refresh prodcat_lookup + products from PCat production")
-    ap.add_argument("--vertical", help="Limit to one subVerticalIdentifier (e.g. CreditCard). Default: all")
-    ap.add_argument("--staging", action="store_true", help="Use staging endpoint instead of production")
-    ap.add_argument("--no-affiliate", action="store_true", help="Skip Pass B (no per-product detail / affiliate network). IDs + names only.")
-    ap.add_argument("--dry-run", action="store_true", help="Do not write to the DB; print what would be upserted.")
-    ap.add_argument("--workers", type=int, default=8, help="Parallel workers for Pass B detail calls (default 8).")
-    ap.add_argument("--limit-products", type=int, help="Cap products processed (for testing).")
-    args = ap.parse_args()
+def run_prodcat_refresh(
+    *,
+    staging: bool = False,
+    affiliate: bool = True,
+    workers: int = 8,
+    vertical: str | None = None,
+    dry_run: bool = False,
+    limit_products: int | None = None,
+) -> dict:
+    """Pull Product Catalogue GraphQL and upsert prodcat_lookup + products.
 
+    Importable entry point for the daily-task orchestrator (Phase A0). Returns a
+    JSON-able stats dict. Raises on missing API key (does not SystemExit).
+    """
     start = time.time()
+    stats: dict = {
+        "products_prepared": 0,
+        "with_brand_id": 0,
+        "with_network": 0,
+        "upserted": 0,
+        "prodcat_lookup_total": 0,
+        "with_brand_id_db": 0,
+        "dry_run": dry_run,
+        "staging": staging,
+        "affiliate": affiliate,
+        "elapsed_seconds": 0.0,
+    }
+
     key = _get_key()
-    base_url = PRODCAT_URL_STAGING if args.staging else PRODCAT_URL_PRODUCTION
-    do_affiliate = not args.no_affiliate
+
+    base_url = PRODCAT_URL_STAGING if staging else PRODCAT_URL_PRODUCTION
+    do_affiliate = affiliate
     _p(f"endpoint={base_url}")
-    _p(f"affiliate_pass={'on' if do_affiliate else 'off'} dry_run={args.dry_run}")
+    _p(f"affiliate_pass={'on' if do_affiliate else 'off'} dry_run={dry_run}")
 
     # --- Pass A: brands + products (IDs + names) ---
     _p("fetching brand lookup ...")
@@ -188,8 +211,8 @@ def main() -> int:
     _p(f"  {len(brand_lookup)} brands")
 
     subverticals = (
-        [args.vertical]
-        if args.vertical
+        [vertical]
+        if vertical
         else [s["identifier"] for s in SUBVERTICALS_CANONICAL if s.get("identifier")]
     )
     _p(f"fetching products across {len(subverticals)} subvertical(s) ...")
@@ -222,16 +245,16 @@ def main() -> int:
             }
         _p(f"  [{i}/{len(subverticals)}] {sv}: {len(prods)} products (running total: {len(products)})")
 
-    if args.limit_products:
-        keep = list(products.items())[: args.limit_products]
+    if limit_products:
+        keep = list(products.items())[:limit_products]
         products = dict(keep)
         _p(f"  capped to {len(products)} products (--limit-products)")
 
     # --- Pass B: per-product affiliate / url detail (threaded) ---
     if do_affiliate and products:
-        _p(f"fetching per-product detail for {len(products)} products ({args.workers} workers) ...")
+        _p(f"fetching per-product detail for {len(products)} products ({workers} workers) ...")
         done = 0
-        with ThreadPoolExecutor(max_workers=args.workers) as ex:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
             futures = {
                 ex.submit(fetch_product_detail, row["product_id"], row["subvertical"], key, base_url): pid
                 for pid, row in products.items()
@@ -267,15 +290,20 @@ def main() -> int:
     with_network = sum(1 for r in rows if r["affiliate_network"])
     _p(f"prepared {len(rows)} products: with_brand_id={with_brand_id} with_network={with_network}")
 
-    if args.dry_run:
+    stats["products_prepared"] = len(rows)
+    stats["with_brand_id"] = with_brand_id
+    stats["with_network"] = with_network
+
+    if dry_run:
         _p("dry-run: no DB writes. Sample rows:")
         for r in rows[:10]:
             _p(
                 f"  {r['product_id']} | brand_id={r['brand_id']} | {r['brand_name']!r} | "
                 f"net={r['affiliate_network']!r} | pub={r['publisher']!r} | sv={r['subvertical']}"
             )
-        _p(f"done (dry-run) in {time.time()-start:.1f}s")
-        return 0
+        stats["elapsed_seconds"] = round(time.time() - start, 1)
+        _p(f"done (dry-run) in {stats['elapsed_seconds']}s")
+        return stats
 
     # --- Upsert into prodcat_lookup + products ---
     from sqlalchemy import text  # noqa: E402
@@ -341,8 +369,41 @@ def main() -> int:
     with get_session() as session:
         total = session.execute(text("SELECT COUNT(*) FROM prodcat_lookup")).scalar() or 0
         with_bid = session.execute(text("SELECT COUNT(*) FROM prodcat_lookup WHERE brand_id IS NOT NULL")).scalar() or 0
-    _p(f"done in {time.time()-start:.1f}s. prodcat_lookup total={total} with_brand_id={with_bid}")
-    return 0
+
+    stats["upserted"] = written
+    stats["prodcat_lookup_total"] = int(total)
+    stats["with_brand_id_db"] = int(with_bid)
+    stats["elapsed_seconds"] = round(time.time() - start, 1)
+    _p(
+        f"done in {stats['elapsed_seconds']}s. "
+        f"prodcat_lookup total={total} with_brand_id={with_bid}"
+    )
+    return stats
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Refresh prodcat_lookup + products from PCat production")
+    ap.add_argument("--vertical", help="Limit to one subVerticalIdentifier (e.g. CreditCard). Default: all")
+    ap.add_argument("--staging", action="store_true", help="Use staging endpoint instead of production")
+    ap.add_argument("--no-affiliate", action="store_true", help="Skip Pass B (no per-product detail / affiliate network). IDs + names only.")
+    ap.add_argument("--dry-run", action="store_true", help="Do not write to the DB; print what would be upserted.")
+    ap.add_argument("--workers", type=int, default=8, help="Parallel workers for Pass B detail calls (default 8).")
+    ap.add_argument("--limit-products", type=int, help="Cap products processed (for testing).")
+    args = ap.parse_args()
+
+    try:
+        run_prodcat_refresh(
+            staging=args.staging,
+            affiliate=not args.no_affiliate,
+            workers=args.workers,
+            vertical=args.vertical,
+            dry_run=args.dry_run,
+            limit_products=args.limit_products,
+        )
+        return 0
+    except Exception as e:  # noqa: BLE001
+        _p(f"ERROR: {e}")
+        return 1
 
 
 if __name__ == "__main__":

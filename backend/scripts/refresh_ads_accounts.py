@@ -15,11 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from google.ads.googleads.client import GoogleAdsClient  # noqa: E402
-
 from app.services.google_ads_accounts import master_mcc_id  # noqa: E402
+from app.services.google_ads_client import get_google_ads_client  # noqa: E402
 
-YAML_PATH = Path(__file__).resolve().parents[1] / "google-ads.yaml"
 OUTPUT_PATH = Path(__file__).resolve().parents[1] / "accounts_live.json"
 
 # Walks the customer_client tree under the master MCC. ENABLED + non-manager + status_ok only.
@@ -38,7 +36,7 @@ WHERE customer_client.status = 'ENABLED'
 
 
 def main() -> int:
-    client = GoogleAdsClient.load_from_storage(str(YAML_PATH))
+    client = get_google_ads_client()
     ga_service = client.get_service("GoogleAdsService")
     mcc = master_mcc_id()
     print(f"Walking customer_client under master MCC {mcc} ...", flush=True)

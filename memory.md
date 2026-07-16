@@ -19,9 +19,58 @@ Entry format:
 ---
 
 ## 2026-07-16 — no catalogue dispatcher on uvicorn startup
-- What: Branch `fix/no-startup-catalogue-dispatcher` from staging. Removed `start_catalogue_dispatcher()` from `main.py` startup. Default `CATALOGUE_DISPATCHER_ENABLED=false`. Dispatcher starts only after explicit enqueue when enabled.
+- What: Removed `start_catalogue_dispatcher()` from `main.py` startup. Workspace/To-Do use `_schedule_catalogue_batch` only (explicit click batches).
 - Why: Local uvicorn was auto-draining ~10k pending `source=queue` runs left by C1 / prior UI batches.
-- Gotcha: Do not change ECS taskdefs for this. Daily-tasks WIP stashed as `wip: daily-tasks-restructure before disable-dispatcher branch`. First To-Do Catalogue click with dispatcher enabled still drains the whole pending queue.
+- Gotcha: PR #224 merged lazy dispatcher on staging; this branch removes dispatcher entirely in favour of batch scheduling.
+
+## 2026-07-16 — A3 SEM mark loop: batch DB lookups
+- What: `check_updated_urls` no longer does 3 SELECTs per URL when inserting recatalogue rows; batched IN-chunk lookups + bulk INSERT; progress prints.
+- Why: After "Content fan-out" the run looked hung ~5+ min on remote MySQL (N×3 round-trips, no logs).
+- Gotcha: Dream-advisor / casino Partner Hub 404s are preflight noise; A3 continues with the other hubs. Content fan-out can be 0 when PH updates are SEM-only (`/l/` pages not in `content_pages`).
+
+## 2026-07-16 — daily-tasks UI: Content Catalogue summary
+- What: `metrics/daily` exposes `content_catalogue` (A3 marked_for_refresh + C1 refresh/new/total/jobs). `/daily-tasks` page shows a Content Catalogue card.
+- Why: User wanted new vs refresh counts visible in the summary, not only in logs.
+
+## 2026-07-15 — local Secrets Manager bootstrap (innovate playbook)
+- What: `app/core/secrets_loader.py` + bootstrap in `config.py` before Settings. Local fetches SM JSON into env; ECS skips when task-def already injected. `/healthz` exposes `secrets_source` / `secrets_loaded`.
+- Why: User wants local full runs to pull staging SM (playbook SECRETS_MANAGER_ADOPTING_EXISTING_TOOL) instead of hand-copying Ads/keys into `.env`.
+- Gotcha: `.env` wiring only — `SEM_CATALOGUE_SECRET_ID=sem-catalogue-dailytask-staging-secrets` + `AWS_*_STAGING` portal keys. SM overwrites app secret keys in environ. Failures fall back to `.env`.
+
+## 2026-07-15 — preflight gate on daily tasks
+- What: Orchestrator runs `preflight_connectors` first; any FAIL aborts the run (exit 1). Page Groups Airtable is non-blocking (403/missing table ignored). `--skip-preflight` override. ProdCat staging-only key = FAIL (A0 needs prod).
+- Why: User wants connector health checked before burning a full daily run; Page Groups table is deprecated.
+
+## 2026-07-15 — daily-tasks connector preflight
+- What: Added `scripts/daily_tasks/preflight_connectors.py` — hits MySQL, both Airtable tables, crawler GraphQL, all Partner Hubs, ProdCat, BQ, Ads, OpenAI, ScrapingBee, S3, Forbes origin.
+- Why: User wanted a pre-flight list of external deps and live checks before trusting the new orchestrator.
+- Gotcha: Local Ads keys not in `.env` yet (expect FAIL until SM/yaml). Page Groups Airtable 403 is WARN (optional). Casino hub 404 may be a dead endpoint.
+
+## 2026-07-15 — C1 content catalogue: no URL cap
+- What: `CONTENT_CATALOGUE_MAX_URLS = None`; `process_content_deterministic(max_urls=None)`. Optional `--content-catalogue-max N` still available.
+- Why: User does not want a 500/day ceiling on Content deterministic cataloguing.
+
+## 2026-07-15 — Google Ads creds via env/SM dict (not yaml-only)
+- What: `google_ads_client.py` builds config from `DEVELOPER_TOKEN`, `CLIENT_ID`, `CLIENT_SECRET`, `REFRESH_TOKEN`, `LOGIN_CUSTOMER_ID`, `USE_PROTO_PLUS` (or `GOOGLE_ADS_*`) → `load_from_dict`; yaml fallback. Wired into sync + Ads CLI scripts. Settings aliases + staging/prod daily-tasks taskdefs inject those keys + `AIRTABLE_SEO_*`.
+- Why: ECS can't ship `google-ads.yaml`; SM JSON keys → taskdef env → dict.
+- Gotcha: Put the six Ads keys **inside** the SM secret JSON, then redeploy taskdef. BQ creds do not cover Ads. `accounts_map.json` / leaf list is still separate.
+
+## 2026-07-15 — daily-tasks v4.0.0 phased restructure (local)
+- What: Branch `feat/daily-tasks-restructure` = staging + `feat/sem-ads-inventory-sync`. Wired `run_daily_tasks.py` v4.0.0 (A0–A8 / B1 / C1–C2). Helpers: `run_prodcat_refresh`, shared BQ `df=`, content crawler fan-out in `check_updated_urls`, `process_content_deterministic`. Content inventory = `content_pages`.
+- Why: SEM Ads discovery + Brand Coverage freshness + Content deterministic + brand refresh + prodcat in one orchestrator.
+- Gotcha: Not pushed yet — local try first. Smoke with `--skip-ads --skip-prodcat --skip-bq --no-content-catalogue`. Crawler content rows use `source=crawler`; C1 drains via `_run_batch_extraction` directly.
+
+## 2026-07-16 — content_pages.catalogued maintained by det extraction
+- **`routes_content_beta.py`** — `_persist_page_catalogued()` + `_finish()` set `content_pages.catalogued` when any extract run finishes (1=done/no_data/redirect/unreachable, 2=failed).
+- **`scripts/database/backfill_content_pages_catalogued_from_runs.py`** — one-off align flag from latest *finished* deterministic run (`--apply` to write).
+- **`process_content_deterministic.py`** — C1 uncatalogued bucket uses `catalogued=0` (safe now that extraction maintains the flag). A3 crawler refreshes still via `source=crawler` pending rows.
+- **Why:** C1 used `catalogued=0` before det ever flipped it → 23k false positives.
+
+## 2026-07-16 — defer never-run backlog (mark catalogued=1)
+- **`scripts/database/mark_content_pages_catalogued_done.py`** — one-off: set `catalogued=1` on all `catalogued=0` rows (deferred manual cataloguing; empty C1 new backlog).
+
+## 2026-07-16 — C2 brand_refresh nested asyncio fix
+- **`refresh_brands.py`** — `_run_async()` helper for LLM clean when daily orchestrator already has an event loop.
 
 ## 2026-07-15 — daily tasks: direct-add recatalogue in inventory summary
 - What: `check_updated_urls` tracks `marked_direct_add` + URLs; `process_uncatalogued` splits `from_direct_add` (no `airtable_id`, crawler refresh) from `from_crawler`; `metrics/daily` exposes counts + URL lists; `/daily-tasks` Inventory card shows clickable "Direct add marked" / "Direct add recatalogued" with URL modal.
@@ -3026,3 +3075,19 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
 - **`backend/app/api/routes_migration.py`** — `GET /admin/migration/prod-gap`, `POST /admin/migration/apply-prod-gap`.
 - **`frontend/app/admin/migration/page.tsx`** — "Create all missing tables (one click)" card with scope labels (content / sem / ops explained).
 - **Why:** User ran content scope apply but only `content_beta_runs` had seeds; `/catalogue/content` 500'd because `content_pages` etc. were still missing. Column drift on existing tables stays a later step.
+
+## 2026-07-16 — content_pages.catalogued maintained by det extraction
+
+- **`routes_content_beta.py`** — `_persist_page_catalogued()` + `_finish()` set `content_pages.catalogued` when any extract run finishes (1=done/no_data/redirect/unreachable, 2=failed).
+- **`scripts/database/backfill_content_pages_catalogued_from_runs.py`** — one-off align flag from latest *finished* deterministic run (`--apply` to write).
+- **`process_content_deterministic.py`** — C1 uncatalogued bucket back to `catalogued=0` (safe now that extraction maintains the flag). A3 crawler refreshes still via `source=crawler` pending rows.
+- **Why:** C1 used `catalogued=0` before det ever flipped it → 23k false positives. Backfill + ongoing persist makes AT new inserts (`catalogued=0`) the daily backlog signal.
+
+## 2026-07-16 — defer never-run backlog (mark catalogued=1)
+
+- **`scripts/database/mark_content_pages_catalogued_done.py`** — one-off: set `catalogued=1` on all `catalogued=0` rows (deferred manual cataloguing; empty C1 new backlog).
+- Applied on staging: 3,337 rows → `catalogued=0` after = 0.
+
+## 2026-07-16 — C2 brand_refresh nested asyncio fix
+
+- **`refresh_brands.py`** — `_run_async()` helper: LLM clean runs in a worker thread when called from `asyncio.run(main())` daily orchestrator (fixes `asyncio.run() cannot be called from a running event loop`).

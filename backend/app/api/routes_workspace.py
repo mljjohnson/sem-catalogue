@@ -45,6 +45,7 @@ from app.api.routes_content_beta import (
     _latest_beta_run_by_url_subq,
     _lookup_path_for_url,
     _run_batch_validation,
+    _schedule_catalogue_batch,
 )
 from app.models.db import get_session
 from app.models.tables import ContentBetaRun, ContentPage, ContentReviewIssue
@@ -621,14 +622,12 @@ def _all_urls(pages: List[Dict[str, Any]]) -> List[str]:
 
 
 @router.post("/sections/catalogue-remaining")
-def catalogue_remaining(body: CatalogueRemainingRequest) -> Dict[str, Any]:
-    """Enqueue every page still worth cataloguing in a section (or whole region).
+async def catalogue_remaining(body: CatalogueRemainingRequest) -> Dict[str, Any]:
+    """Enqueue and run every page still worth cataloguing in a section (or region).
 
-    "Remaining" = untried pages + pages whose last run was a real error
-    (unreachable/redirect/soft-404/timeout/system). Skips no_products,
-    catalogued/approved pages, and anything already in flight. Writes queued
-    'pending' rows; the dispatcher drains them. Returns the enqueued count (and,
-    when over the unconfirmed limit, asks the caller to confirm first)."""
+    "Remaining" = untried + failed (not no_products / catalogued / approved).
+    Writes pending rows then schedules an in-process batch for this click only.
+    """
     engine = "deterministic" if (body.engine or "llm").strip().lower() == "deterministic" else "llm"
     vertical = body.vertical or None
     page_type = body.page_type or None
@@ -662,6 +661,7 @@ def catalogue_remaining(body: CatalogueRemainingRequest) -> Dict[str, Any]:
         }
 
     result = _enqueue_catalogue_runs(engine, urls)
+    _schedule_catalogue_batch(engine, result.get("runs") or [])
     result["remaining"] = remaining
     result["mode"] = mode
     result["needs_confirm"] = False

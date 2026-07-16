@@ -1,20 +1,38 @@
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.core.environment import env
+from app.core.secrets_loader import bootstrap_secrets
+
+# Local: fetch staging SM into os.environ before Settings reads env.
+# ECS: skip SM API when task-def already injected secrets.
+_SECRETS_META: dict[str, Any] = bootstrap_secrets()
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
     env: Optional[str] = Field(default=None, validation_alias="ENV")
 
+    # Secrets Manager wiring (local only — not app secrets)
+    sem_catalogue_secret_id: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "SEM_CATALOGUE_SECRET_ID", "INNOVATE_SECRET_ID", "TOOL_SECRET_ID"
+        ),
+    )
+    # Set after bootstrap (not from env) — see module attrs below / /healthz
+    secrets_loaded: bool = False
+    secrets_source: str = "none"
+    secrets_error: Optional[str] = None
+
     # MySQL specific envs
     mysql_host: Optional[str] = Field(default=None, validation_alias="MYSQL_HOST")
-    mysql_port: Optional[int] = Field(default=None, validation_alias="MYSQL_PORT")
+    mysql_port: Optional[int] = Field(default=3306, validation_alias="MYSQL_PORT")
     mysql_user: Optional[str] = Field(default=None, validation_alias="MYSQL_USER")
     mysql_password: Optional[str] = Field(default=None, validation_alias="MYSQL_PASSWORD")
-    mysql_database: Optional[str] = Field(default=None, validation_alias="MYSQL_DATABASE")
+    # Not in the daily-task SM JSON — ECS sets this as plain task-def env.
+    mysql_database: Optional[str] = Field(default="sem_catalogue", validation_alias="MYSQL_DATABASE")
 
     # Direct URL fallback (removed - use MYSQL_* or DB_* vars instead)
     database_url: Optional[str] = Field(
@@ -56,14 +74,6 @@ class Settings(BaseSettings):
     # faster. Bump via env on a dedicated prod RDS if needed.
     catalogue_det_concurrency: int = Field(default=6, validation_alias="CATALOGUE_DET_CONCURRENCY")
     catalogue_llm_concurrency: int = Field(default=4, validation_alias="CATALOGUE_LLM_CONCURRENCY")
-    # Whether THIS process may run the catalogue queue dispatcher after an
-    # explicit enqueue (To-Do Catalogue / catalogue-remaining). Default False so
-    # local uvicorn pointed at shared staging DB never auto-drains pending rows.
-    # Set CATALOGUE_DISPATCHER_ENABLED=true only when you intend this process
-    # to drain the queue after enqueue (not via ECS taskdef changes here).
-    catalogue_dispatcher_enabled: bool = Field(
-        default=False, validation_alias="CATALOGUE_DISPATCHER_ENABLED"
-    )
     scrapingbee_api_key: Optional[str] = Field(
         default=None, validation_alias="SCRAPINGBEE_API_KEY"
     )
@@ -114,6 +124,27 @@ class Settings(BaseSettings):
     google_application_credentials: Optional[str] = Field(default=None, validation_alias="GOOGLE_APPLICATION_CREDENTIALS")
     google_cloud_project: Optional[str] = Field(default=None, validation_alias="GOOGLE_CLOUD_PROJECT")
     
+    # Google Ads API (A7) — prefer SM/env keys; see google_ads_client.py
+    # Also accepts GOOGLE_ADS_* official SDK names via the same loader.
+    google_ads_developer_token: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("DEVELOPER_TOKEN", "GOOGLE_ADS_DEVELOPER_TOKEN")
+    )
+    google_ads_client_id: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("CLIENT_ID", "GOOGLE_ADS_CLIENT_ID")
+    )
+    google_ads_client_secret: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("CLIENT_SECRET", "GOOGLE_ADS_CLIENT_SECRET")
+    )
+    google_ads_refresh_token: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("REFRESH_TOKEN", "GOOGLE_ADS_REFRESH_TOKEN")
+    )
+    google_ads_login_customer_id: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("LOGIN_CUSTOMER_ID", "GOOGLE_ADS_LOGIN_CUSTOMER_ID")
+    )
+    google_ads_use_proto_plus: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("USE_PROTO_PLUS", "GOOGLE_ADS_USE_PROTO_PLUS")
+    )
+
     # AWS S3 integration
     aws_region: Optional[str] = Field(default="us-east-1", validation_alias="AWS_REGION")
     aws_s3_endpoint_url: Optional[str] = Field(default=None, validation_alias="AWS_S3_ENDPOINT_URL")
@@ -123,7 +154,11 @@ class Settings(BaseSettings):
     s3_archive_bucket: Optional[str] = Field(default="prod-fa-crawler", validation_alias="S3_ARCHIVE_BUCKET")
 
 
-settings = Settings()
+settings = Settings(
+    secrets_loaded=bool(_SECRETS_META.get("loaded")),
+    secrets_source=str(_SECRETS_META.get("source") or "none"),
+    secrets_error=_SECRETS_META.get("error"),
+)
 
 if isinstance(settings.cors_allow_origins, str):
     settings.cors_allow_origins = [
@@ -145,11 +180,12 @@ elif settings.database_url:
     # Use DATABASE_URL if provided
     pass
 else:
-    # No database configuration found - this will cause an error when trying to connect
-    raise ValueError("No database configuration found. Please set MYSQL_* environment variables or provide DATABASE_URL")
+    raise ValueError(
+        "No database configuration found. Need MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD "
+        "(from Secrets Manager or .env). MYSQL_DATABASE defaults to 'sem_catalogue'. "
+        f"secrets_source={_SECRETS_META.get('source')!r} "
+        f"secrets_error={_SECRETS_META.get('error')!r}"
+    )
 
 # Normalize CORS origins: drop trailing slashes and whitespace
 settings.cors_allow_origins = [o.rstrip("/") for o in settings.cors_allow_origins]
-
-
-

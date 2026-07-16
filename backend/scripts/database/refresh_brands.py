@@ -59,6 +59,18 @@ DEFAULT_FLAGS = repo_root / "brand_not_a_brand_flags.csv"
 CTA_TYPES = {"cta_builder", "header_cta", "sticky_header"}
 
 
+def _run_async(coro):
+    """Run *coro* from sync code, including when an event loop is already active."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
 def _norm_eq(v) -> str:
     """For the brand==product test (case/space-insensitive)."""
     return v.strip().lower() if isinstance(v, str) else ""
@@ -279,7 +291,7 @@ def run_brand_refresh(
             else:
                 to_clean = [seen_raw[k] for k in unseen_keys]
                 print(f"cleaning {len(to_clean)} new strings via LLM ...")
-                cleaned = asyncio.run(clean_brand_strings(
+                cleaned = _run_async(clean_brand_strings(
                     to_clean, model=model,
                     chunk_size=chunk_size, concurrency=concurrency,
                 ))

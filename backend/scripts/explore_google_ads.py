@@ -65,10 +65,10 @@ def main() -> int:
         print()
 
     # Late import so --show-yaml-keys works even if SDK can't load
-    from google.ads.googleads.client import GoogleAdsClient
     from google.ads.googleads.errors import GoogleAdsException
+    from app.services.google_ads_client import get_google_ads_client
 
-    client = GoogleAdsClient.load_from_storage(str(YAML_PATH))
+    client = get_google_ads_client()
     print(f"Loaded GoogleAdsClient. Version: {client.version}")
     ga_service = client.get_service("GoogleAdsService")
 
