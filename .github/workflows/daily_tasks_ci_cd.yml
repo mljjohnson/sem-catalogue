@@ -1,6 +1,5 @@
 name: daily-tasks-ecs-deployment
 
-# Path filter: daily-tasks Dockerfile copies root requirements.txt — dep changes must redeploy.
 on:
   pull_request:
     types: [closed]
