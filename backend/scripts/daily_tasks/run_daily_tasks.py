@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Version 4.0.0
+Version 4.0.1
 
 Master orchestrator for daily tasks — phased SEM / Content / Brand Coverage.
 
@@ -198,7 +198,7 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
         args = parse_args()
 
     print("=" * 80)
-    print("STARTING DAILY TASKS v4.0.0 (phased SEM / Content / Brand Coverage)")
+    print("STARTING DAILY TASKS v4.0.1 (phased SEM / Content / Brand Coverage)")
     print("=" * 80)
 
     runtime_env = (
@@ -217,7 +217,7 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
     )
 
     ensure_daily_tasks_control_row()
-    all_stats: Dict[str, Any] = {"version": "4.0.0"}
+    all_stats: Dict[str, Any] = {"version": "4.0.1"}
 
     # ------------------------------------------------------------------
     # Preflight gate — abort before any phase if a critical connector fails.
@@ -612,7 +612,7 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 # Final summary
                 print("\n" + "=" * 80)
-                print("DAILY TASKS COMPLETED (v4.0.0)")
+                print("DAILY TASKS COMPLETED (v4.0.1)")
                 print("=" * 80)
                 for key in (
                     "preflight",
