@@ -351,3 +351,44 @@ body {
 }
 .cx-mini__value { font-size: 18px; font-weight: 700; line-height: 1.1; color: var(--cx-ink); }
 .cx-mini__label { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--cx-muted); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Ember theme — orange variant of the cx design system.
+
+   SEM Catalogue pages keep the brand's orange identity but adopt the cx
+   component language. Wrap the page tree in `cx-scope cx-ember` and every
+   cx-* class re-resolves against the ember palette. The gradient is a
+   deliberate evolution of the legacy orange (#F7971E→#FF512F→#DD2476):
+   same warm family, slightly brighter amber start, punchier pink finish.
+   Additive only — nothing above is modified.
+   ═══════════════════════════════════════════════════════════════════════════ */
+.cx-scope.cx-ember {
+  --cx-blue:         #ea580c; /* accent (orange-600) — variable names kept for reuse */
+  --cx-blue-ink:     #c2410c;
+  --cx-blue-strong:  #9a3412;
+  --cx-blue-soft:    #fff7ed;
+  --cx-blue-border:  #fed7aa;
+  --cx-gradient:     linear-gradient(135deg, #fbbf24 0%, #f97316 48%, #db2777 100%);
+  --cx-shadow:       0 1px 2px rgba(15, 23, 42, 0.04), 0 18px 40px -28px rgba(154, 52, 18, 0.25);
+}
+/* No tinted radial fade in ember — user feedback: the orange→white fade reads
+   as "too much soft orange". Hero is plain white; the 3px gradient bar and the
+   gradient title carry the identity. */
+.cx-scope.cx-ember .cx-hero {
+  background: var(--cx-surface);
+}
+.cx-scope.cx-ember .cx-loading { background: #f1f5f9; }
+.cx-scope.cx-ember .cx-loading::after {
+  background: linear-gradient(90deg, transparent, #fbbf24, #f97316, #db2777, transparent);
+}
+/* Neutral hover, not soft orange */
+.cx-scope.cx-ember .ant-table-tbody > tr:hover > td { background: #f8fafc !important; }
+/* Eyebrow: white with a hairline border instead of a tinted pill */
+.cx-scope.cx-ember .cx-eyebrow {
+  background: #ffffff;
+  border: 1px solid var(--cx-blue-border);
+  color: var(--cx-blue-ink);
+}
+/* Pills: user feedback — no light coloured tag backgrounds. Every antd Tag in
+   ember scope renders white with its preset border/text colour (outlined). */
+.cx-scope.cx-ember .ant-tag { background: #ffffff !important; }

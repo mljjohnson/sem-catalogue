@@ -25,6 +25,13 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-a
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
+type MatchedProduct = {
+  brand_name: string | null;
+  product_name: string | null;
+  item_id: string | null;
+  component: string | null;
+};
+
 type Page = {
   page_id: string;
   url: string;
@@ -42,6 +49,10 @@ type Page = {
   cards_returned: number;
   card_type_counts: Record<string, number>;
   networks: string[];
+  // Present only when a brand / product / product-ID filter is active: the
+  // (capped) list of matching cards on this page, plus the uncapped total.
+  matched_products?: MatchedProduct[];
+  matched_products_total?: number;
 };
 
 type Facets = {
@@ -50,6 +61,7 @@ type Facets = {
   vertical_categories?: Record<string, string[]>;
   page_types: string[];
   networks: string[];
+  brands?: string[];
 };
 
 type Region = "us" | "uk" | "ca" | "au" | "all";
@@ -61,7 +73,8 @@ type Filters = {
   page_type_exclude: string[];
   region: Region;
   component_filters: string[];
-  brand_name?: string;
+  brand_name: string[];
+  product_search: string[];
   product_id?: string;
   network?: string;
   affiliate_search?: string;
@@ -78,6 +91,8 @@ const DEFAULT_FILTERS: Filters = {
   page_type_exclude: [],
   region: "all",
   component_filters: [],
+  brand_name: [],
+  product_search: [],
   sort: "recent",
   limit: 50,
   offset: 0,
@@ -87,6 +102,8 @@ const SORT_OPTIONS = [
   { label: "Recently catalogued", value: "recent" },
   { label: "Most cards", value: "cards_desc" },
   { label: "Fewest cards", value: "cards_asc" },
+  { label: "Most sessions", value: "sessions_desc" },
+  { label: "Fewest sessions", value: "sessions_asc" },
   { label: "URL (A–Z)", value: "url" },
 ];
 
@@ -524,7 +541,8 @@ function filterParams(filters: Filters): URLSearchParams {
   if (filters.primary_category.length) usp.set("primary_category", filters.primary_category.join(","));
   if (filters.page_type_exclude.length) usp.set("page_type_exclude", filters.page_type_exclude.join(","));
   if (filters.region) usp.set("region", filters.region);
-  if (filters.brand_name) usp.set("brand_name", filters.brand_name);
+  if (filters.brand_name.length) usp.set("brand_name", filters.brand_name.join(","));
+  if (filters.product_search.length) usp.set("product_search", filters.product_search.join(","));
   if (filters.product_id) usp.set("product_id", filters.product_id);
   if (filters.network) usp.set("network", filters.network);
   if (filters.affiliate_search) usp.set("affiliate_search", filters.affiliate_search);
@@ -555,8 +573,8 @@ function buildUrlsUrl(filters: Filters): string {
 // back-navigation restores exactly what the user had selected.
 const FILTER_URL_KEYS = [
   "search", "vertical", "primary_category", "page_type_exclude", "region",
-  "brand_name", "product_id", "network", "affiliate_search", "component_filters",
-  "sort", "limit", "offset",
+  "brand_name", "product_search", "product_id", "network", "affiliate_search",
+  "component_filters", "sort", "limit", "offset",
 ];
 
 function buildBrowserQS(filters: Filters): string {
@@ -574,6 +592,20 @@ function csvParam(sp: URLSearchParams, key: string): string[] {
   return v ? v.split(",").map((s) => s.trim()).filter(Boolean) : [];
 }
 
+// Punctuation/spacing-insensitive dropdown search: typing "us bank" must find
+// "U.S. Bank" (both fold to "usbank"). Search-time only — the value sent to the
+// API stays the exact stored string. Mirrors _fold_searchable in
+// routes_content_beta.py (which does the same for the product typeahead).
+function foldName(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+// primary_category values arrive in varying slash shapes ("/banking/",
+// "banking/cds"); compare on the bare form when deriving/deduping parents.
+function bareCategory(s: string): string {
+  return s.replace(/^\/+|\/+$/g, "");
+}
+
 function parseFilters(sp: URLSearchParams): Filters {
   const region = (sp.get("region") || "all") as Region;
   const limit = parseInt(sp.get("limit") || "", 10);
@@ -585,7 +617,8 @@ function parseFilters(sp: URLSearchParams): Filters {
     page_type_exclude: csvParam(sp, "page_type_exclude"),
     region: REGIONS.includes(region) ? region : "all",
     component_filters: csvParam(sp, "component_filters"),
-    brand_name: sp.get("brand_name") || undefined,
+    brand_name: csvParam(sp, "brand_name"),
+    product_search: csvParam(sp, "product_search"),
     product_id: sp.get("product_id") || undefined,
     network: sp.get("network") || undefined,
     affiliate_search: sp.get("affiliate_search") || undefined,
@@ -600,6 +633,11 @@ function normalizeSavedFilters(raw: unknown): Filters {
   const r = (raw || {}) as Record<string, unknown>;
   const arr = (v: unknown): string[] => Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
   const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+  // brand_name was a single free-text string before it became a multi-select;
+  // coerce old saved defaults into the array shape instead of dropping them.
+  const strOrArr = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x) => typeof x === "string")
+      : typeof v === "string" && v ? [v] : [];
   const region = r.region as Region;
   return {
     search: str(r.search),
@@ -608,7 +646,8 @@ function normalizeSavedFilters(raw: unknown): Filters {
     page_type_exclude: arr(r.page_type_exclude),
     region: REGIONS.includes(region) ? region : "all",
     component_filters: arr(r.component_filters),
-    brand_name: str(r.brand_name),
+    brand_name: strOrArr(r.brand_name),
+    product_search: arr(r.product_search),
     product_id: str(r.product_id),
     network: str(r.network),
     affiliate_search: str(r.affiliate_search),
@@ -765,7 +804,8 @@ function ContentBetaPagesInner() {
     (filters.primary_category.length ? 1 : 0) +
     (filters.page_type_exclude.length ? 1 : 0) +
     (filters.region !== "all" ? 1 : 0) +
-    (filters.brand_name ? 1 : 0) +
+    (filters.brand_name.length ? 1 : 0) +
+    (filters.product_search.length ? 1 : 0) +
     (filters.product_id ? 1 : 0) +
     (filters.network ? 1 : 0) +
     (filters.affiliate_search ? 1 : 0) +
@@ -781,7 +821,8 @@ function ContentBetaPagesInner() {
   if (filters.primary_category.length) activeChips.push({ key: "primary_category", label: `Category: ${filters.primary_category.join(", ")}`, onClose: () => setFilter({ primary_category: [] }) });
   if (filters.page_type_exclude.length) activeChips.push({ key: "page_type_exclude", label: `Page type ≠ ${filters.page_type_exclude.join(", ")}`, onClose: () => setFilter({ page_type_exclude: [] }) });
   if (filters.region !== "all") activeChips.push({ key: "region", label: `Region: ${REGION_LABELS[filters.region]}`, onClose: () => setFilter({ region: "all" }) });
-  if (filters.brand_name) activeChips.push({ key: "brand_name", label: `Brand: ${filters.brand_name}`, onClose: () => { setFilter({ brand_name: undefined }); setResetKey((k) => k + 1); } });
+  if (filters.brand_name.length) activeChips.push({ key: "brand_name", label: `Brand: ${filters.brand_name.join(", ")}`, onClose: () => setFilter({ brand_name: [] }) });
+  if (filters.product_search.length) activeChips.push({ key: "product_search", label: `Product: ${filters.product_search.join(", ")}`, onClose: () => setFilter({ product_search: [] }) });
   if (filters.product_id) activeChips.push({ key: "product_id", label: `Product ID: ${filters.product_id}`, onClose: () => { setFilter({ product_id: undefined }); setResetKey((k) => k + 1); } });
   if (filters.network) activeChips.push({ key: "network", label: `Network: ${filters.network}`, onClose: () => setFilter({ network: undefined }) });
   if (filters.affiliate_search) activeChips.push({ key: "affiliate_search", label: `Affiliate link: ${filters.affiliate_search}`, onClose: () => { setFilter({ affiliate_search: undefined }); setResetKey((k) => k + 1); } });
@@ -831,12 +872,113 @@ function ContentBetaPagesInner() {
     } else {
       list = facets.primary_categories ?? [];
     }
-    return list.map((c) => ({ label: c, value: c }));
+    // Categories are slash-hierarchical slugs (e.g. "banking/cds"). Offer every
+    // ancestor prefix as a derived "· all" option — but ONLY when no real
+    // stored value already covers it in ANY slash shape ("/banking/" and a
+    // derived "banking" are the same thing; the backend matches a selected
+    // category slash-insensitively AND hierarchically, so the real option
+    // alone already covers everything nested under it).
+    const real = new Set(list.map(bareCategory));
+    const parents = new Set<string>();
+    for (const c of list) {
+      const parts = bareCategory(c).split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const prefix = parts.slice(0, i).join("/");
+        if (prefix && !real.has(prefix)) parents.add(prefix);
+      }
+    }
+    const opts = [
+      ...list.map((c) => ({ label: c, value: c })),
+      ...Array.from(parents).map((p) => ({ label: `${p} · all`, value: p })),
+    ];
+    opts.sort((a, b) => bareCategory(a.value).localeCompare(bareCategory(b.value)));
+    return opts;
   }, [facets, filters.vertical]);
+
+  // Product-name typeahead: options load on demand from the facet endpoint
+  // (10k+ distinct names — too many to ship in the facets payload). Debounced,
+  // min 2 chars, stale responses discarded by sequence number.
+  const [productOptions, setProductOptions] = React.useState<string[]>([]);
+  const [productSearching, setProductSearching] = React.useState(false);
+  const productSearchTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const productSearchSeq = React.useRef(0);
+  const onProductSearch = React.useCallback((q: string) => {
+    if (productSearchTimer.current) clearTimeout(productSearchTimer.current);
+    const query = q.trim();
+    if (query.length < 2) {
+      setProductOptions([]);
+      setProductSearching(false);
+      return;
+    }
+    setProductSearching(true);
+    productSearchTimer.current = setTimeout(async () => {
+      const seq = ++productSearchSeq.current;
+      try {
+        const res = await axios.get(`${API_BASE}/content-api/pages/facets/products`, { params: { q: query } });
+        if (seq === productSearchSeq.current) setProductOptions(res.data?.products || []);
+      } catch {
+        if (seq === productSearchSeq.current) setProductOptions([]);
+      } finally {
+        if (seq === productSearchSeq.current) setProductSearching(false);
+      }
+    }, 250);
+  }, []);
+  const productSelectOptions = React.useMemo(() => {
+    // Keep currently-selected values in the option list so their tags render
+    // even after the search text (and therefore productOptions) has moved on.
+    const s = new Set(productOptions);
+    filters.product_search.forEach((v) => s.add(v));
+    return Array.from(s).map((v) => ({ label: v, value: v }));
+  }, [productOptions, filters.product_search]);
 
   // Filters serialized for round-trip: passed as a `return` param on report
   // links so the report page's back-link restores the exact filter state.
   const returnQs = buildBrowserQS(filters);
+
+  // "Matching products" column: only rendered while a brand / product-name /
+  // product-ID filter is active — that's when the API includes matched_products
+  // on each row (capped list + uncapped total), and when the user actually
+  // wants to see WHICH products matched without opening the page report.
+  const showMatchedProducts =
+    filters.brand_name.length > 0 || filters.product_search.length > 0 || !!filters.product_id;
+  const matchedLabel = (m: MatchedProduct) => m.product_name || m.brand_name || m.item_id || "?";
+  const matchedTooltip = (m: MatchedProduct) => {
+    const parts: string[] = [];
+    if (m.brand_name) parts.push(m.brand_name);
+    if (m.product_name) parts.push(m.product_name);
+    let s = parts.join(" — ") || matchedLabel(m);
+    if (m.item_id) s += ` (PID ${m.item_id})`;
+    return s;
+  };
+  const matchedProductsColumn: ColumnsType<Page>[number] = {
+    title: "Matching products",
+    key: "matched_products",
+    width: 220,
+    render: (_: unknown, r: Page) => {
+      const mp = r.matched_products || [];
+      const total = r.matched_products_total ?? mp.length;
+      if (!mp.length) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
+      const overflow = mp.slice(3).map(matchedLabel);
+      const beyondCap = total - mp.length;
+      if (beyondCap > 0) overflow.push(`… +${beyondCap} more`);
+      return (
+        <Space size={4} wrap>
+          {mp.slice(0, 3).map((m: MatchedProduct, i: number) => (
+            <Tooltip key={i} title={matchedTooltip(m)}>
+              <Tag style={{ fontSize: 10, margin: 0, color: "#166534", background: "#f0fdf4", borderColor: "#bbf7d0", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {matchedLabel(m)}
+              </Tag>
+            </Tooltip>
+          ))}
+          {total > 3 && (
+            <Tooltip title={overflow.join(", ")}>
+              <Tag style={{ fontSize: 10, margin: 0, color: "#166534", background: "transparent", borderColor: "#bbf7d0" }}>+{total - 3}</Tag>
+            </Tooltip>
+          )}
+        </Space>
+      );
+    },
+  };
 
   const columns: ColumnsType<Page> = [
     {
@@ -927,6 +1069,7 @@ function ContentBetaPagesInner() {
         </Space>
       ),
     },
+    ...(showMatchedProducts ? [matchedProductsColumn] : []),
     {
       title: "Cards",
       dataIndex: "cards_returned",
@@ -941,6 +1084,11 @@ function ContentBetaPagesInner() {
       key: "sessions",
       width: 90,
       align: "center",
+      sorter: true,
+      sortOrder:
+        filters.sort === "sessions_desc" ? "descend"
+        : filters.sort === "sessions_asc" ? "ascend"
+        : null,
       render: (n: number | null) => (
         <Text style={{ fontSize: 12 }}>{n == null ? "—" : n.toLocaleString()}</Text>
       ),
@@ -1071,7 +1219,16 @@ function ContentBetaPagesInner() {
                   if (vals.length && filters.primary_category.length && facets.vertical_categories) {
                     const allowed = new Set<string>();
                     vals.forEach((v) => (facets.vertical_categories![v] || []).forEach((c) => allowed.add(c)));
-                    patch.primary_category = filters.primary_category.filter((c) => allowed.has(c));
+                    // A selection may be a derived parent prefix (e.g. "banking"
+                    // covering "banking/cds") — keep it if any allowed category
+                    // sits underneath it. Compare on the bare (slash-stripped)
+                    // form since stored values carry varying slash shapes.
+                    const allowedBare = new Set(Array.from(allowed).map(bareCategory));
+                    const allowedList = Array.from(allowedBare);
+                    patch.primary_category = filters.primary_category.filter((c) => {
+                      const cb = bareCategory(c);
+                      return allowedBare.has(cb) || allowedList.some((a) => a.startsWith(cb + "/"));
+                    });
                   }
                   setFilter(patch);
                 }}
@@ -1147,11 +1304,32 @@ function ContentBetaPagesInner() {
               })}
             </div>
             <div style={{ gridColumn: "span 3" }}>
-              <Input.Search
-                allowClear
-                placeholder="Brand name"
-                defaultValue={filters.brand_name}
-                onSearch={(v) => setFilter({ brand_name: v || undefined })}
+              <Select
+                mode="multiple"
+                showSearch allowClear placeholder="Brand"
+                maxTagCount="responsive"
+                style={{ width: "100%" }}
+                value={filters.brand_name}
+                onChange={(vals: string[]) => setFilter({ brand_name: vals })}
+                // Punctuation-insensitive search so "us bank" finds "U.S. Bank".
+                filterOption={(input, option) =>
+                  foldName(String(option?.value ?? "")).includes(foldName(input))
+                }
+                options={(facets.brands || []).map((b) => ({ label: b, value: b }))}
+              />
+            </div>
+            <div style={{ gridColumn: "span 3" }}>
+              <Select
+                mode="multiple"
+                showSearch allowClear placeholder="Product (type to search)"
+                maxTagCount="responsive"
+                style={{ width: "100%" }}
+                value={filters.product_search}
+                onChange={(vals: string[]) => setFilter({ product_search: vals })}
+                onSearch={onProductSearch}
+                filterOption={false}
+                notFoundContent={productSearching ? <Spin size="small" /> : null}
+                options={productSelectOptions}
               />
             </div>
             <div style={{ gridColumn: "span 3" }}>
@@ -1236,6 +1414,14 @@ function ContentBetaPagesInner() {
               pagination={false}
               size="small"
               loading={loading}
+              onChange={(_p, _f, sorter) => {
+                const s = Array.isArray(sorter) ? sorter[0] : sorter;
+                if (s?.columnKey === "sessions") {
+                  if (s.order === "descend") setFilter({ sort: "sessions_desc" });
+                  else if (s.order === "ascend") setFilter({ sort: "sessions_asc" });
+                  else setFilter({ sort: "recent" });
+                }
+              }}
             />
           </ConfigProvider>
           <div style={{ padding: "12px 16px", display: "flex", justifyContent: "flex-end" }}>

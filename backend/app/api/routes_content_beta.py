@@ -15,6 +15,7 @@ import io
 import json
 import os
 import random
+import re
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -234,6 +235,136 @@ def _card_product_pids_by_component(cards: list[dict[str, Any]]) -> dict[str, li
             continue
         by_component.setdefault(component, set()).add(pid)
     return {comp: sorted(pids) for comp, pids in by_component.items()}
+
+
+def _is_junk_item_id(item_id: str, card: dict[str, Any]) -> bool:
+    """True when the item_id slot holds a label/name rather than a real product ID.
+
+    The DOM (and the extractor's fallback chains) sometimes leave free text in
+    the item_id slot — the product name itself, a CTA label like "Compare Rates
+    and Save on Your Auto Loan", or a name-ish slug. Those pollute the Product
+    ID column/filter and the exports. Rules (conservative — only blank what is
+    clearly NOT an ID):
+      * all digits                          → real PID, keep
+      * equals product/item/brand name      → name-as-id fallback, junk
+      * contains whitespace                 → free-text label, junk
+      * contains no digit at all            → name-ish slug ("aeroplan-card"), junk
+      * compact alphanumeric with ≥1 digit  → code-like ("abc-123", UUID), keep
+    """
+    pid = (item_id or "").strip()
+    if not pid:
+        return False  # already blank — nothing to scrub
+    if pid.isdigit():
+        return False
+    folded = pid.casefold()
+    for key in ("product_name", "item_name", "brand_name"):
+        other = card.get(key)
+        if isinstance(other, str) and other.strip().casefold() == folded:
+            return True
+    if any(ch.isspace() for ch in pid):
+        return True
+    if not any(ch.isdigit() for ch in pid):
+        return True
+    return False
+
+
+def _scrub_junk_item_ids(cards: list[dict[str, Any]]) -> int:
+    """Blank junk item_ids in-place across a run's cards; returns count scrubbed.
+
+    MUST run post-extraction only: item_id doubles as a dedup identity key
+    inside the extractors, so it can't be blanked mid-pipeline. Applied at the
+    persistence choke point in _run_extraction_background (covers both engines)
+    and mirrored for stored runs by scripts/scrub_junk_item_ids.py.
+    """
+    scrubbed = 0
+    for c in cards or []:
+        pid = c.get("item_id")
+        if isinstance(pid, str) and _is_junk_item_id(pid, c):
+            c["item_id"] = ""
+            scrubbed += 1
+    return scrubbed
+
+
+# Ranked-list prefix ("1 Chase", "2. Amex", "#3) Discover") occasionally
+# captured at the front of brand/product names. The lookahead keeps genuinely
+# numeric names: "1 800 Flowers" (next token is a digit), "7-Eleven" / "23andMe"
+# (no whitespace after the number). Mirrored in scripts/backfill_run_networks.py.
+_RANK_PREFIX_RE = re.compile(r"^#?\d{1,2}(?:[.):]\s*|\s+)(?=\D)")
+_CORP_SUFFIXES = ("inc.", "co.", "corp.", "ltd.", "llc.", "l.l.c.", "p.c.", "jr.", "sr.")
+# Trademark-ish symbols make "SoFi®" and "SoFi" (and "SoFi ®") read as separate
+# brands in the dropdown. Strip them for facet purposes; raw card values keep
+# the symbol.
+_TM_CHARS_RE = re.compile(r"[®™℠©]")
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
+
+
+def _clean_facet_name(s: str) -> str:
+    """Normalise a brand/product name for facet purposes: drop trademark
+    symbols (so "SoFi®" == "SoFi") and strip list-rank prefixes extraction
+    sometimes captures ("1. Chase" -> "Chase"). Applied BOTH when computing
+    debug.brands/products summaries and when matching the brand/product filters
+    against cards, so dropdown values keep matching the underlying (uncleaned)
+    card values."""
+    s = _TM_CHARS_RE.sub("", s or "")
+    s = _MULTI_SPACE_RE.sub(" ", s).strip()
+    return _RANK_PREFIX_RE.sub("", s).strip() or s
+
+
+def _is_junk_facet_name(s: str) -> bool:
+    """True for values that are clearly NOT brand/product names — footnote /
+    disclaimer / source lines that carry data-ecom-product markup for click
+    tracking ("* Applies an age-based deductible", "*Source Finviz; ...",
+    "Starting prices based on current promotion."). Conservative: only drop
+    what no user would ever pick from the brand dropdown."""
+    if s.startswith(("*", "†", "‡")):
+        return True
+    if not any(ch.isalpha() for ch in s):
+        return True
+    if len(s) > 80:
+        return True
+    # Sentence-like: ends in punctuation with several words — but keep company
+    # suffixes ("All Good Plumbing, Inc.", "Warren C. Dean, Jr.").
+    if s.endswith((".", "!", "?")) and len(s.split()) >= 4 and not s.casefold().endswith(_CORP_SUFFIXES):
+        return True
+    return False
+
+
+def _card_brands(cards: list[dict[str, Any]]) -> list[str]:
+    """Distinct brand names present across a run's cards.
+
+    Denormalised onto the run's debug at catalogue time (alongside networks /
+    card_type_counts) so the consumer /pages brand facet can offer a dropdown of
+    real brand values WITHOUT loading the cards blob over the VPN.
+
+    Hygiene (mirrored in scripts/backfill_run_networks.py): cta_builder cards
+    are skipped (their brand/product slots hold the CTA label, e.g. "Business
+    Insurance Made Simple"), rank prefixes are stripped, and footnote-ish junk
+    is dropped — see _clean_facet_name / _is_junk_facet_name."""
+    seen: dict[str, str] = {}
+    for c in cards or []:
+        if _card_type_norm(c) == "cta_builder":
+            continue
+        b = _clean_facet_name(c.get("brand_name") or "")
+        if b and not _is_junk_facet_name(b):
+            seen.setdefault(b.casefold(), b)
+    return sorted(seen.values(), key=str.casefold)
+
+
+def _card_product_names(cards: list[dict[str, Any]]) -> list[str]:
+    """Distinct product names present across a run's cards.
+
+    Denormalised onto the run's debug at catalogue time so the product-name
+    typeahead (/pages/facets/products) can search real product values without
+    the cards blob. Same hygiene as _card_brands (cta_builder skipped, rank
+    prefixes stripped, footnote junk dropped)."""
+    seen: dict[str, str] = {}
+    for c in cards or []:
+        if _card_type_norm(c) == "cta_builder":
+            continue
+        p = _clean_facet_name(c.get("product_name") or "")
+        if p and not _is_junk_facet_name(p):
+            seen.setdefault(p.casefold(), p)
+    return sorted(seen.values(), key=str.casefold)
 
 
 def _grouped_pid_rows(
@@ -1946,6 +2077,7 @@ async def _run_extraction_background(
         # httpx GET (no ScrapingBee, no credits) returns real 301/404/200 etc.
         # Skip on ?check=b CMS variants — those don't follow the same URL patterns.
         from app.utils.canonical import url_has_check_b  # noqa: PLC0415
+        pre_status: int = 0
         if not url_has_check_b(url):
             pre_status, pre_location = await forbes_status_check(url)
             logger.info(
@@ -1979,7 +2111,11 @@ async def _run_extraction_background(
         # access error is recorded on the run so it's not invisible (task #22).
         fetch_meta: dict[str, Any] = {}
         status_code, html, resolved_url = await fetch_html(
-            url, render_js=True, force_live=force_live, meta=fetch_meta
+            url, render_js=True, force_live=force_live, meta=fetch_meta,
+            # Already ran forbes_status_check above — pass the result so the
+            # S3-hit redirect guard doesn't repeat the request. 0 (inconclusive,
+            # e.g. rate-limited) makes the guard re-check inside fetch_html.
+            precheck_status=pre_status,
         )
         arch_dbg: dict[str, Any] = {}
         if fetch_meta.get("archive_status") == "error":
@@ -2063,14 +2199,29 @@ async def _run_extraction_background(
         )
         _elapsed = time.perf_counter() - _t0
         cards = result.get("cards", []) or []
+        # Blank name-as-id / free-text junk in the item_id slot BEFORE the debug
+        # summaries below are computed and the cards persist. Post-extraction
+        # only — item_id is a dedup key inside the extractors (see helper doc).
+        _junk_ids = _scrub_junk_item_ids(cards)
         debug = result.get("debug", {}) or {}
+        if _junk_ids:
+            debug["item_ids_scrubbed"] = _junk_ids
         debug["engine"] = engine
         debug["status"] = "complete" if cards else "no_data"
         debug["finished_at"] = datetime.utcnow().isoformat()
         # Self-heal: the page resolved cleanly, so refresh the inventory row.
         # A page previously marked 3xx/4xx that now returns 200 becomes
-        # samplable again; a 200 stays 200.
-        await asyncio.to_thread(_persist_page_http_status,url, status_code or 200, resolved_url)
+        # samplable again; a 200 stays 200. BUT only when the live status was
+        # actually verified — an S3 archive hit served while the free status
+        # check was inconclusive (rate limit → 0) must not overwrite a
+        # possibly-redirected/dead page row with 200 (hurricane-erin bug).
+        if fetch_meta.get("status_verified", True):
+            await asyncio.to_thread(_persist_page_http_status,url, status_code or 200, resolved_url)
+        else:
+            debug["status_unverified"] = True
+            logger.warning(
+                f"[extract] Skipping page-status self-heal — live status unverified | run_id={run_id} url={url}"
+            )
         logger.info(f"[extract] Done | run_id={run_id} url={url} cards={len(cards)} status={debug['status']} took={_elapsed:.1f}s")
         # Preserve the raw card count for evals/diagnostics; the user-facing
         # `cards_returned` is the deduped value so the status badge ("X cards")
@@ -2089,6 +2240,10 @@ async def _run_extraction_background(
         # overview can show the "products by component type" breakdown at every
         # level without the cards blob.
         debug["product_pids_by_component"] = _card_product_pids_by_component(cards)
+        # Precompute distinct brand + product names so the consumer /pages brand
+        # dropdown facet and the product-name typeahead never load the cards blob.
+        debug["brands"] = _card_brands(cards)
+        debug["products"] = _card_product_names(cards)
         # Record an S3 archive access error even on success: extraction worked via
         # the ScrapingBee fallback, but the archive path was degraded — surface it
         # so a credential outage isn't invisible just because cards came back.
@@ -3095,6 +3250,92 @@ def _split_multi(value: Optional[str]) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
 
+def _name_set(value: Optional[str]) -> set[str]:
+    """Comma-separated multi-value param → casefolded set for exact matching.
+
+    Used by the brand and product-name filters: values come from dropdowns of
+    real stored values, so matching is exact (case-insensitive) with OR
+    semantics across selections. Values are passed through _clean_facet_name so
+    stale links from before a hygiene-rule change (e.g. "SoFi®" bookmarked
+    pre-trademark-stripping) still match. Known limitation: a name containing a
+    comma can't round-trip this param (none observed in extracted brand/product
+    names to date).
+    """
+    return {_clean_facet_name(v).casefold() for v in _split_multi(value)}
+
+
+def _fold_searchable(s: str) -> str:
+    """Collapse a name for punctuation/spacing-insensitive SEARCH: casefold and
+    drop every non-alphanumeric character, so a user typing "US Bank" finds
+    "U.S. Bank" (both fold to "usbank"). Search-time only — the actual filter
+    values stay exact stored strings (see _name_set). Mirrored by foldName in
+    frontend/app/content/page.tsx for the brand dropdown's client-side search."""
+    return re.sub(r"[^0-9a-z]+", "", (s or "").casefold())
+
+
+def _card_brand_matches(card: dict, brand_set: set[str]) -> bool:
+    # Clean the card side the same way the dropdown values were cleaned when
+    # debug.brands was computed, so "Chase" (dropdown) matches a card whose
+    # stored brand_name is "1. Chase".
+    return _clean_facet_name(card.get("brand_name") or "").casefold() in brand_set
+
+
+def _card_product_matches(card: dict, product_set: set[str]) -> bool:
+    return _clean_facet_name(card.get("product_name") or "").casefold() in product_set
+
+
+def _like_escape(value: str) -> str:
+    """Escape LIKE wildcards in a user-supplied value (used with escape='\\\\')."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _matched_products(
+    scoped: list[dict],
+    *,
+    brand_set: set[str],
+    product_set: set[str],
+    product_pid: Optional[str],
+    cap: int = 15,
+) -> tuple[list[dict], int]:
+    """Cards matching the active brand/product/PID criteria, one entry per
+    product (deduped by item_id, mobile/desktop table renders collapse).
+
+    Powers the "Matching products" column on the /pages table: when someone
+    filters by brand X they see which products on each page matched, without
+    opening the page report. Union across the active criteria (the criteria
+    themselves AND at page level, but the column shows every card any of them
+    hit). Returns (first ``cap`` entries, total matched)."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    total = 0
+    for c in scoped:
+        # Cleaned like the dropdown/summary values (rank prefixes stripped) so
+        # matching works and the column shows the same form the user selected.
+        b = _clean_facet_name(c.get("brand_name") or "")
+        p = _clean_facet_name(c.get("product_name") or "")
+        iid = (c.get("item_id") or "").strip()
+        hit = (
+            (brand_set and b.casefold() in brand_set)
+            or (product_set and p.casefold() in product_set)
+            or (product_pid and iid == product_pid)
+        )
+        if not hit:
+            continue
+        key = (iid or f"{b}|{p}").casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        total += 1
+        if len(out) < cap:
+            out.append({
+                "brand_name": b or None,
+                "product_name": p or None,
+                "item_id": iid or None,
+                "component": _card_type_norm(c) or None,
+            })
+    return out, total
+
+
 def _selected_component_types(component_filters: Optional[str]) -> set[str]:
     """Positive component selection → the set of card_type strings requested.
 
@@ -3122,6 +3363,134 @@ def _cards_in_scope(cards: list[dict], selected_types: set[str]) -> list[dict]:
     return [c for c in cards if _card_type_norm(c) in selected_types]
 
 
+def _facet_summary_candidate(
+    dbg: dict,
+    *,
+    brand_set: set[str],
+    product_set: set[str],
+    product_pid: Optional[str],
+) -> bool:
+    """Cheap page-level prefilter for the brand/product/PID filters using the
+    run's precomputed debug summaries (brands / products / product_pids), so we
+    never load cards — even slim ones — for pages that can't possibly match.
+
+    OR across the active criteria (a superset of the exact AND applied against
+    real cards afterwards — over-inclusion is fine, the card-level check is
+    authoritative). A row whose summary key is MISSING (older run not yet
+    backfilled) is always a candidate: we can't rule it out. Summary values are
+    re-cleaned at read time so stale summaries written before a hygiene-rule
+    change still match."""
+    if brand_set:
+        vals = dbg.get("brands")
+        if vals is None:
+            return True
+        if any(_clean_facet_name(v or "").casefold() in brand_set for v in vals):
+            return True
+    if product_set:
+        vals = dbg.get("products")
+        if vals is None:
+            return True
+        if any(_clean_facet_name(v or "").casefold() in product_set for v in vals):
+            return True
+    if product_pid:
+        pids = dbg.get("product_pids")
+        if pids is None:
+            return True
+        if any(product_pid == str(p or "").strip() for p in pids):
+            return True
+    return False
+
+
+# Summary keys every /pages-style request needs (widget chips + network filter).
+_SUMMARY_BASE_KEYS = ("card_type_counts", "networks")
+
+
+def _debug_summary_col(*extra_keys: str):
+    """SELECT only the debug-summary keys a request actually needs, as a tiny
+    JSON_OBJECT, instead of the whole debug blob.
+
+    debug has grown fat (brands / products / product_pids / per-component pids
+    on every run) and /pages fetches one per catalogued page — pulling full
+    debug for ~18k rows was ~20s over the VPN by itself. A key missing from
+    debug comes back as JSON null (not absent), which _facet_summary_candidate
+    treats the same as "no summary — can't rule out", so older non-backfilled
+    rows still behave correctly. NOTE: a function result isn't a typed JSON
+    column, so it arrives as a *string* — always go through
+    _parse_debug_summary (this is the same sa.text()/JSON-as-str trap that
+    caused the July backfill incident)."""
+    args: list = []
+    for k in _SUMMARY_BASE_KEYS + tuple(extra_keys):
+        args.append(k)
+        args.append(sa.func.json_extract(ContentBetaRun.debug, f"$.{k}"))
+    return sa.func.json_object(*args).label("debug")
+
+
+def _parse_debug_summary(raw) -> dict:
+    """Parse the _debug_summary_col result (str on MySQL + SQLite; dict never
+    hurts to accept)."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, (str, bytes)):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+# The four card fields brand/product/PID matching + the matched_products column
+# actually need. Everything else in the ~40MB cards blob stays server-side.
+_SLIM_CARD_FIELDS = ("card_type", "brand_name", "product_name", "item_id")
+
+_SLIM_CARDS_SQL = sa.text(
+    """
+    SELECT r.id AS run_id, jt.card_type, jt.brand_name, jt.product_name, jt.item_id
+    FROM content_beta_runs r
+    JOIN JSON_TABLE(COALESCE(r.cards, '[]'), '$[*]' COLUMNS (
+        card_type    VARCHAR(64)   PATH '$.card_type',
+        brand_name   VARCHAR(2048) PATH '$.brand_name',
+        product_name VARCHAR(2048) PATH '$.product_name',
+        item_id      VARCHAR(512)  PATH '$.item_id'
+    )) AS jt
+    WHERE r.id IN :ids
+    """
+).bindparams(sa.bindparam("ids", expanding=True))
+
+
+def _slim_cards_by_run(session, run_ids: list[int]) -> dict[int, list[dict]]:
+    """Fetch ONLY the slim card fields for the given runs, keyed by run id.
+
+    This is what makes the brand/product/PID filters usable over the VPN: the
+    old path selected the FULL cards JSON for every in-scope page (~40MB
+    total), which is why those filters spun forever. JSON_TABLE explodes the
+    cards array server-side and ships back four short columns per card instead.
+    Chunked so the IN-list stays bounded. SQLite (dev) has no JSON_TABLE, so it
+    just loads the cards column — local file, no VPN, doesn't matter."""
+    out: dict[int, list[dict]] = {}
+    ids = [rid for rid in run_ids if rid is not None]
+    if not ids:
+        return out
+    is_mysql = session.get_bind().dialect.name == "mysql"
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        if is_mysql:
+            for rid, ct, bn, pn, iid in session.execute(_SLIM_CARDS_SQL, {"ids": chunk}):
+                out.setdefault(rid, []).append({
+                    "card_type": ct, "brand_name": bn, "product_name": pn, "item_id": iid,
+                })
+        else:
+            rows = session.execute(
+                select(ContentBetaRun.id, ContentBetaRun.cards).where(ContentBetaRun.id.in_(chunk))
+            ).all()
+            for rid, cards in rows:
+                out[rid] = [
+                    {k: c.get(k) for k in _SLIM_CARD_FIELDS}
+                    for c in (cards or []) if isinstance(c, dict)
+                ]
+    return out
+
+
 def _apply_page_scope_filters(
     base,
     *,
@@ -3144,7 +3513,28 @@ def _apply_page_scope_filters(
     if verticals:
         base = base.where(ContentPage.vertical.in_(verticals))
     if categories:
-        base = base.where(ContentPage.primary_category.in_(categories))
+        # Hierarchical match: primary_category values are slash-separated
+        # subfolder paths stored in varying slash shapes ("banking",
+        # "/banking/", "banking/cds", "/banking/cds/"). Normalise the SELECTED
+        # value to its bare form and match every stored shape of it (exact, any
+        # leading/trailing-slash combination) plus everything nested under it —
+        # so picking "banking" (or "/banking/") also matches "/banking/cds/".
+        # Flat values degrade gracefully to the old exact-IN behaviour.
+        cat_clauses = []
+        for c in categories:
+            bare = c.strip("/")
+            if not bare:
+                continue
+            esc = _like_escape(bare)
+            cat_clauses.append(
+                ContentPage.primary_category.in_(
+                    [bare, f"/{bare}", f"{bare}/", f"/{bare}/"]
+                )
+            )
+            cat_clauses.append(ContentPage.primary_category.like(f"{esc}/%", escape="\\"))
+            cat_clauses.append(ContentPage.primary_category.like(f"/{esc}/%", escape="\\"))
+        if cat_clauses:
+            base = base.where(or_(*cat_clauses))
     if page_type_exclude:
         base = base.where(
             or_(
@@ -3165,6 +3555,7 @@ def list_beta_pages(
     component_filters: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
     product_id: Optional[str] = Query(None),
+    product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
     sort: str = Query("recent"),
@@ -3178,34 +3569,55 @@ def list_beta_pages(
     are admin-only and never surface here).
 
     Filter model:
-      * vertical / primary_category — comma-separated multi-select (IN clause).
+      * vertical / primary_category — comma-separated multi-select. Category
+        matching is hierarchical: a parent value matches nested subfolders.
       * page_type_exclude — comma-separated page types to HIDE (negative filter).
+      * brand_name / product_search — comma-separated multi-select of exact
+        (case-insensitive) values chosen from the brand dropdown / product
+        typeahead. OR within a filter, AND between filters.
       * component_filters — positive multi-select; a page must contain at least
         one selected component type. When set, brand/product/affiliate matching
         is scoped to cards of the selected component type(s).
+
+    When a brand/product/PID filter is active, each item also carries
+    ``matched_products`` (+ ``matched_products_total``) so the table can show
+    WHICH products matched without opening the page report.
     """
     verticals = _split_multi(vertical)
     categories = _split_multi(primary_category)
     page_type_excl = _split_multi(page_type_exclude)
     selected_types = _selected_component_types(component_filters)
 
-    brand_q = (brand_name or "").strip().lower() or None
+    brand_set = _name_set(brand_name)
+    product_set = _name_set(product_search)
     product_q = (product_id or "").strip() or None
     network_q = (network or "").strip() or None
     affiliate_q = (affiliate_search or "").strip().lower() or None
-    # The brand/product/affiliate filters need to scan individual cards, so only
-    # then do we pay to load the (large) cards JSON. The default + component +
-    # network paths use the precomputed debug summary (card_type_counts +
-    # networks) and the cards_returned column, so the ~40MB cards blob never
-    # crosses the VPN for the common case. Network filter alone stays on the fast
-    # path via debug.networks.
-    needs_cards = bool(brand_q or product_q or affiliate_q)
+    # Only the affiliate-link substring search still needs the FULL cards blob
+    # (nested link URLs aren't summarised anywhere). Brand / product / PID
+    # filters used to load full cards for every in-scope page too — tens of MB
+    # over the VPN, which is why those filters spun for minutes — but now run
+    # off the debug summaries (prefilter) plus a slim JSON_TABLE fetch of just
+    # four card fields for candidate runs. Everything else (default, component,
+    # network) stays on the pure summary fast path.
+    needs_cards = bool(affiliate_q)
+    needs_slim = bool(brand_set or product_set or product_q) and not needs_cards
+
+    # Only ship the summary keys this request will actually read.
+    summary_extra: list[str] = []
+    if needs_slim:
+        if brand_set:
+            summary_extra.append("brands")
+        if product_set:
+            summary_extra.append("products")
+        if product_q:
+            summary_extra.append("product_pids")
 
     with get_session() as session:
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
         cards_col = (
             ContentBetaRun.cards.label("cards") if needs_cards
-            else ContentBetaRun.debug.label("debug")
+            else ContentBetaRun.id.label("cards_unused")
         )
         base = (
             select(
@@ -3224,9 +3636,7 @@ def list_beta_pages(
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
                 cards_col,
-                # We always need the debug summary for networks; load it
-                # explicitly when the cards blob occupies the cards_col slot.
-                (ContentBetaRun.debug.label("debug2") if needs_cards else ContentBetaRun.id.label("debug2_unused")),
+                _debug_summary_col(*summary_extra),
                 ContentBetaRun.cards_returned.label("cards_returned"),
             )
             .select_from(ContentPage)
@@ -3245,6 +3655,17 @@ def list_beta_pages(
 
         rows = session.execute(base).all()
 
+        slim_map: dict[int, list[dict]] = {}
+        if needs_slim:
+            candidate_ids = [
+                r.run_id for r in rows
+                if _facet_summary_candidate(
+                    _parse_debug_summary(r.debug),
+                    brand_set=brand_set, product_set=product_set, product_pid=product_q,
+                )
+            ]
+            slim_map = _slim_cards_by_run(session, candidate_ids)
+
     def _matches_components(card_types: set[str]) -> bool:
         # Positive selection: page must contain at least one selected component.
         if not selected_types:
@@ -3253,17 +3674,18 @@ def list_beta_pages(
 
     items: list[dict] = []
     for r in rows:
+        dbg = _parse_debug_summary(r.debug)
         if needs_cards:
             cards = r.cards or []
             type_counts = _card_type_counts(cards)
-            dbg = r.debug2 if isinstance(r.debug2, dict) else {}
             networks = _card_networks(cards)
         else:
             # Fast path: counts + networks come from the run's precomputed debug
             # summary. Older rows lacking it show no chips until re-catalogued or
-            # backfilled (cards_returned still reflects total).
-            cards = []
-            dbg = r.debug if isinstance(r.debug, dict) else {}
+            # backfilled (cards_returned still reflects total). Slim cards (only
+            # present for summary-prefiltered candidates) carry just the fields
+            # brand/product/PID matching needs.
+            cards = slim_map.get(r.run_id) or [] if needs_slim else []
             type_counts = dbg.get("card_type_counts") or {}
             networks = dbg.get("networks") or []
         card_types = set(type_counts.keys())
@@ -3276,7 +3698,9 @@ def list_beta_pages(
         # type(s) when a positive component filter is active, so "FPO + brand X"
         # only matches pages where brand X actually appears inside an FPO.
         scoped = _cards_in_scope(cards, selected_types)
-        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in scoped):
+        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+            continue
+        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
@@ -3286,7 +3710,7 @@ def list_beta_pages(
         ):
             continue
 
-        items.append({
+        item = {
             "page_id": r.page_id,
             "url": r.url,
             "vertical": r.vertical,
@@ -3303,7 +3727,16 @@ def list_beta_pages(
             "cards_returned": r.cards_returned or 0,
             "card_type_counts": type_counts,
             "networks": networks,
-        })
+        }
+        # Only when a brand/product/PID filter is live (we're already on the
+        # cards path, so this is free): surface WHICH products matched.
+        if brand_set or product_set or product_q:
+            mp, mp_total = _matched_products(
+                scoped, brand_set=brand_set, product_set=product_set, product_pid=product_q,
+            )
+            item["matched_products"] = mp
+            item["matched_products_total"] = mp_total
+        items.append(item)
 
     # Server-side sort so ordering is consistent across the whole result set, not
     # just the rows on the current page (filtering + pagination both happen in
@@ -3313,6 +3746,11 @@ def list_beta_pages(
         items.sort(key=lambda it: it["cards_returned"], reverse=True)
     elif sort_key == "cards_asc":
         items.sort(key=lambda it: it["cards_returned"])
+    elif sort_key == "sessions_desc":
+        # NULL sessions (not_in_bigquery) sort last in both directions.
+        items.sort(key=lambda it: (it["sessions"] is None, -(it["sessions"] or 0)))
+    elif sort_key == "sessions_asc":
+        items.sort(key=lambda it: (it["sessions"] is None, it["sessions"] or 0))
     elif sort_key == "url":
         items.sort(key=lambda it: (it["url"] or "").lower())
     else:  # "recent" (default): most-recently catalogued first, NULLs last
@@ -3333,6 +3771,7 @@ def list_beta_page_urls(
     component_filters: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
     product_id: Optional[str] = Query(None),
+    product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
     sort: str = Query("recent"),
@@ -3348,25 +3787,40 @@ def list_beta_page_urls(
     page_type_excl = _split_multi(page_type_exclude)
     selected_types = _selected_component_types(component_filters)
 
-    brand_q = (brand_name or "").strip().lower() or None
+    brand_set = _name_set(brand_name)
+    product_set = _name_set(product_search)
     product_q = (product_id or "").strip() or None
     network_q = (network or "").strip() or None
     affiliate_q = (affiliate_search or "").strip().lower() or None
-    needs_cards = bool(brand_q or product_q or affiliate_q)
+    # Same fast-path model as /pages: full cards only for the affiliate search;
+    # brand/product/PID use the summary prefilter + slim JSON_TABLE fetch.
+    needs_cards = bool(affiliate_q)
+    needs_slim = bool(brand_set or product_set or product_q) and not needs_cards
+
+    summary_extra: list[str] = []
+    if needs_slim:
+        if brand_set:
+            summary_extra.append("brands")
+        if product_set:
+            summary_extra.append("products")
+        if product_q:
+            summary_extra.append("product_pids")
 
     with get_session() as session:
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
         cards_col = (
             ContentBetaRun.cards.label("cards") if needs_cards
-            else ContentBetaRun.debug.label("debug")
+            else ContentBetaRun.id.label("cards_unused")
         )
         base = (
             select(
                 ContentPage.url,
+                ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
                 cards_col,
-                (ContentBetaRun.debug.label("debug2") if needs_cards else ContentBetaRun.id.label("debug2_unused")),
+                _debug_summary_col(*summary_extra),
                 ContentBetaRun.cards_returned.label("cards_returned"),
+                ContentPage.sessions.label("sessions"),
             )
             .select_from(ContentPage)
             .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
@@ -3383,21 +3837,31 @@ def list_beta_page_urls(
         )
         rows = session.execute(base).all()
 
+        slim_map: dict[int, list[dict]] = {}
+        if needs_slim:
+            candidate_ids = [
+                r.run_id for r in rows
+                if _facet_summary_candidate(
+                    _parse_debug_summary(r.debug),
+                    brand_set=brand_set, product_set=product_set, product_pid=product_q,
+                )
+            ]
+            slim_map = _slim_cards_by_run(session, candidate_ids)
+
     def _matches_components(card_types: set[str]) -> bool:
         if not selected_types:
             return True
         return bool(card_types & selected_types)
 
-    matched: list[tuple[str, str, int]] = []
+    matched: list[tuple[str, str, int, Optional[int]]] = []
     for r in rows:
+        dbg = _parse_debug_summary(r.debug)
         if needs_cards:
             cards = r.cards or []
             type_counts = _card_type_counts(cards)
-            dbg = r.debug2 if isinstance(r.debug2, dict) else {}
             networks = _card_networks(cards)
         else:
-            cards = []
-            dbg = r.debug if isinstance(r.debug, dict) else {}
+            cards = slim_map.get(r.run_id) or [] if needs_slim else []
             type_counts = dbg.get("card_type_counts") or {}
             networks = dbg.get("networks") or []
         card_types = set(type_counts.keys())
@@ -3407,7 +3871,9 @@ def list_beta_page_urls(
         if network_q and network_q not in networks:
             continue
         scoped = _cards_in_scope(cards, selected_types)
-        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in scoped):
+        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+            continue
+        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
@@ -3417,13 +3883,17 @@ def list_beta_page_urls(
         ):
             continue
 
-        matched.append((r.url, r.run_at.isoformat() if r.run_at else "", r.cards_returned or 0))
+        matched.append((r.url, r.run_at.isoformat() if r.run_at else "", r.cards_returned or 0, r.sessions))
 
     sort_key = (sort or "recent").strip().lower()
     if sort_key == "cards_desc":
         matched.sort(key=lambda t: t[2], reverse=True)
     elif sort_key == "cards_asc":
         matched.sort(key=lambda t: t[2])
+    elif sort_key == "sessions_desc":
+        matched.sort(key=lambda t: (t[3] is None, -(t[3] or 0)))
+    elif sort_key == "sessions_asc":
+        matched.sort(key=lambda t: (t[3] is None, t[3] or 0))
     elif sort_key == "url":
         matched.sort(key=lambda t: (t[0] or "").lower())
     else:  # recent
@@ -3478,8 +3948,11 @@ def list_beta_pages_facets():
             if vert and cat:
                 vertical_categories.setdefault(vert, set()).add(cat)
 
-        # Networks come from the precomputed debug.networks summary on the latest
-        # deterministic run per URL — small JSON, no cards blob over the VPN.
+        # Networks + brands come from the precomputed debug summaries on the
+        # latest deterministic run per URL — small JSON, no cards blob over the
+        # VPN. Brands power the brand-filter dropdown: real stored values only,
+        # so users pick exact spellings instead of free-typing (and can tick
+        # both "US Bank" and "U.S. Bank" when the data carries variants).
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
         debug_rows = session.execute(
             select(ContentBetaRun.debug)
@@ -3489,11 +3962,19 @@ def list_beta_pages_facets():
             .where(ContentBetaRun.id.isnot(None))
         ).scalars().all()
         networks: set[str] = set()
+        brands: dict[str, str] = {}  # casefold → first-seen display form
         for dbg in debug_rows:
             if isinstance(dbg, dict):
                 for net in dbg.get("networks") or []:
                     if net:
                         networks.add(net)
+                for b in dbg.get("brands") or []:
+                    # Re-apply hygiene at read time too: summaries written
+                    # before the cleaning rules existed may still carry rank
+                    # prefixes / footnote junk until the --force backfill lands.
+                    b = _clean_facet_name(b or "")
+                    if b and not _is_junk_facet_name(b):
+                        brands.setdefault(b.casefold(), b)
 
         return {
             "verticals": sorted({v for v in verts if v}),
@@ -3501,7 +3982,75 @@ def list_beta_pages_facets():
             "vertical_categories": {v: sorted(cs) for v, cs in sorted(vertical_categories.items())},
             "page_types": sorted({p for p in ptypes if p}),
             "networks": sorted(networks),
+            "brands": sorted(brands.values(), key=str.casefold),
         }
+
+
+# Product-name typeahead: the full distinct product-name set is too large to
+# ship in the facets payload, so we search it server-side. The set is built
+# from the denormalised debug.products summaries (same scan the facets endpoint
+# does) and cached in-process for a few minutes — product names only change
+# when pages are re-catalogued.
+_PRODUCT_FACET_CACHE: dict[str, Any] = {"at": 0.0, "products": []}
+_PRODUCT_FACET_TTL_S = 300.0
+_PRODUCT_FACET_LOCK = threading.Lock()
+
+
+def _all_product_names() -> list[str]:
+    now = time.monotonic()
+    with _PRODUCT_FACET_LOCK:
+        if _PRODUCT_FACET_CACHE["products"] and now - _PRODUCT_FACET_CACHE["at"] < _PRODUCT_FACET_TTL_S:
+            return _PRODUCT_FACET_CACHE["products"]
+    with get_session() as session:
+        latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        debug_rows = session.execute(
+            select(ContentBetaRun.debug)
+            .select_from(ContentPage)
+            .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
+            .where(ContentBetaRun.id.isnot(None))
+        ).scalars().all()
+    seen: dict[str, str] = {}
+    for dbg in debug_rows:
+        if isinstance(dbg, dict):
+            for p in dbg.get("products") or []:
+                # Same read-time hygiene as the brands facet (stale summaries).
+                p = _clean_facet_name(p or "")
+                if p and not _is_junk_facet_name(p):
+                    seen.setdefault(p.casefold(), p)
+    products = sorted(seen.values(), key=str.casefold)
+    with _PRODUCT_FACET_LOCK:
+        _PRODUCT_FACET_CACHE["at"] = time.monotonic()
+        _PRODUCT_FACET_CACHE["products"] = products
+    return products
+
+
+@router.get("/pages/facets/products")
+def list_beta_pages_product_facet(
+    q: str = Query(..., min_length=2),
+    limit: int = Query(50, le=200),
+):
+    """Search real product names for the product-filter typeahead.
+
+    Substring match, punctuation/spacing-insensitive via _fold_searchable —
+    typing "us bank cash" finds "U.S. Bank Cash+ Visa..." — with prefix matches
+    ranked first. Returned values are the exact stored product_name strings so
+    the /pages product_search filter can match them exactly. NOTE: registered
+    before /pages/{page_id} (route order matters — see other /pages/* subroutes).
+    """
+    needle = _fold_searchable(q)
+    if not needle:
+        return {"products": [], "total": 0}
+    prefix: list[str] = []
+    contains: list[str] = []
+    for name in _all_product_names():
+        folded = _fold_searchable(name)
+        if folded.startswith(needle):
+            prefix.append(name)
+        elif needle in folded:
+            contains.append(name)
+    matches = prefix + contains
+    return {"products": matches[:limit], "total": len(matches)}
 
 
 @router.get("/pages/export.csv")
@@ -3514,6 +4063,7 @@ def export_beta_pages(
     component_filters: Optional[str] = Query(None),
     brand_name: Optional[str] = Query(None),
     product_id: Optional[str] = Query(None),
+    product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
 ):
@@ -3526,8 +4076,19 @@ def export_beta_pages(
     page_type_excl = _split_multi(page_type_exclude)
     selected_types = _selected_component_types(component_filters)
 
+    brand_set = _name_set(brand_name)
+    product_set = _name_set(product_search)
+    product_q = (product_id or "").strip() or None
+    network_q = (network or "").strip() or None
+    affiliate_q = (affiliate_search or "").strip().lower() or None
+
     with get_session() as session:
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
+        # No cards in the page query: the export DOES need full cards for its
+        # output rows, but only for pages that survive the filters. We prefilter
+        # via the debug summaries below, then pull cards in bounded chunks for
+        # the survivors only — with a brand/product filter active that's a few
+        # dozen pages instead of the entire catalogue's ~40MB over the VPN.
         base = (
             select(
                 ContentPage.page_id,
@@ -3541,7 +4102,11 @@ def export_beta_pages(
                 ContentPage.last_seen,
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
-                ContentBetaRun.cards.label("cards"),
+                _debug_summary_col(
+                    *(["brands"] if brand_set else []),
+                    *(["products"] if product_set else []),
+                    *(["product_pids"] if product_q else []),
+                ),
             )
             .select_from(ContentPage)
             .join(latest_sq, latest_sq.c.url == ContentPage.url, isouter=True)
@@ -3557,12 +4122,36 @@ def export_beta_pages(
             region=region,
         )
 
-        rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
+        all_rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
 
-    brand_q = (brand_name or "").strip().lower() or None
-    product_q = (product_id or "").strip() or None
-    network_q = (network or "").strip() or None
-    affiliate_q = (affiliate_search or "").strip().lower() or None
+        # Summary-based prefilter (superset of the exact card-level filters
+        # applied in the output loop; rows lacking a summary key pass through).
+        rows = []
+        for r in all_rows:
+            dbg = _parse_debug_summary(r.debug)
+            if selected_types:
+                counts = dbg.get("card_type_counts")
+                if counts is not None and not (set(counts.keys()) & selected_types):
+                    continue
+            if network_q:
+                networks = dbg.get("networks")
+                if networks is not None and network_q not in networks:
+                    continue
+            if (brand_set or product_set or product_q) and not _facet_summary_candidate(
+                dbg, brand_set=brand_set, product_set=product_set, product_pid=product_q,
+            ):
+                continue
+            rows.append(r)
+
+        # Pull full cards for the survivors only, in bounded chunks.
+        cards_map: dict[int, list] = {}
+        surviving_ids = [r.run_id for r in rows if r.run_id is not None]
+        for i in range(0, len(surviving_ids), 100):
+            chunk = surviving_ids[i:i + 100]
+            for rid, cards in session.execute(
+                select(ContentBetaRun.id, ContentBetaRun.cards).where(ContentBetaRun.id.in_(chunk))
+            ):
+                cards_map[rid] = cards or []
 
     def _matches_components(card_types: set[str]) -> bool:
         if not selected_types:
@@ -3631,7 +4220,7 @@ def export_beta_pages(
     ])
 
     for r in rows:
-        cards = r.cards or []
+        cards = cards_map.get(r.run_id) or []
 
         # Apply component + brand + product filters (same as list endpoint)
         card_types: set[str] = set()
@@ -3645,7 +4234,9 @@ def export_beta_pages(
         if not _matches_components(card_types):
             continue
         scoped = _cards_in_scope(cards, selected_types)
-        if brand_q and not any(brand_q in ((c.get("brand_name") or "").lower()) for c in scoped):
+        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+            continue
+        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue

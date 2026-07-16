@@ -46,12 +46,21 @@ if _is_sqlite:
     engine = create_engine(settings.database_url, **_base_kwargs)
     bg_engine = engine
 else:
+    # Socket-level timeouts (PyMySQL). pool_pre_ping only detects dead
+    # connections at CHECKOUT; if the VPN drops MID-QUERY the socket blocks
+    # until the kernel TCP timeout (~15 min) with no error raised. These make
+    # a dead socket fail fast as OperationalError so callers' retry logic
+    # (e.g. the backfill/scrub scripts) can reconnect and resume. 120s read
+    # leaves ample headroom — the slowest observed query (facets over VPN)
+    # is ~25s.
+    _mysql_connect_args = {"connect_timeout": 10, "read_timeout": 120, "write_timeout": 120}
     engine = create_engine(
         settings.database_url,
         **_base_kwargs,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,
+        connect_args=_mysql_connect_args,
     )
     bg_engine = create_engine(
         settings.database_url,
@@ -59,6 +68,7 @@ else:
         pool_size=settings.db_bg_pool_size,
         max_overflow=settings.db_bg_max_overflow,
         pool_timeout=settings.db_pool_timeout,
+        connect_args=_mysql_connect_args,
     )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
