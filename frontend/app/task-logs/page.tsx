@@ -6,8 +6,8 @@ import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface TaskLog {
   id: number;
@@ -51,7 +51,7 @@ export default function TaskLogsPage() {
       if (taskFilter) params.task_name = taskFilter;
       if (statusFilter) params.status = statusFilter;
 
-      const res = await axios.get<TaskLogsResponse>(`${API_BASE}/task-logs`, { params });
+      const res = await axios.get<TaskLogsResponse>(`${getApiBase()}/task-logs`, { params });
       setData(res.data);
     } catch (error) {
       console.error("Failed to fetch task logs:", error);

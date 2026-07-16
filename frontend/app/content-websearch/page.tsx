@@ -9,12 +9,10 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { GlobalOutlined, ThunderboltOutlined, LinkOutlined } from "@ant-design/icons";
+import { getWebsearchBase } from "@/src/lib/api";
 
 const { Title, Paragraph, Text, Link } = Typography;
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const WBASE = `${API_BASE}/content-websearch-api`;
 
 // ─── types (mirror routes_websearch.run_websearch_extraction output) ─────────
 
@@ -97,7 +95,7 @@ function Inner() {
     setError(null);
     setResult(null);
     try {
-      const r = await axios.post<WebSearchResult>(`${WBASE}/extract`, {
+      const r = await axios.post<WebSearchResult>(`${getWebsearchBase()}/extract`, {
         url: u,
         model: model.trim() || undefined,
       });

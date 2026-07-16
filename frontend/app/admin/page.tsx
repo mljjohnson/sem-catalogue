@@ -16,9 +16,8 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
 
 type AdminRow = Record<string, any>;
 
@@ -104,7 +103,7 @@ export default function AdminPage() {
       payload.order_by = [{ field: "last_seen", direction: "desc" }];
 
       const res = await axios.post<AdminQueryResponse>(
-        `${API_BASE}/admin/query`,
+        `${getApiBase()}/admin/query`,
         payload,
         {
           headers: {

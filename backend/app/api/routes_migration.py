@@ -1,20 +1,20 @@
-"""Admin API: file-based DB migration (bundled seeds + SQL upload).
+"""Admin API: file-based DB migration (staging export, SQL upload, optional local seeds).
 
 Workflow
 --------
-1. On a machine that CAN reach staging, export seed files::
+1. On a machine that CAN reach staging, export seed files locally (not committed)::
 
      cd backend && PYTHONPATH=. python scripts/database/export_migration_files.py --scope content
 
    Writes ``migration/seeds/content/*.sql`` + ``manifest.json``.
 
-2. Either commit small tables to the repo, OR upload large files (``content_beta_runs``)
-   via ``POST /admin/migration/upload-sql`` or the ``/admin/migration`` UI.
+2. Upload large files via ``POST /admin/migration/upload-sql`` or the UI.
 
-3. On prod/staging target (app DB only — no staging connection needed)::
+3. On prod/staging target::
 
-     POST /admin/migration/apply-bundled  {"scope":"content","tables":["content_pages"]}
-     POST /admin/migration/upload-sql     (multipart .sql / .sql.gz for big tables)
+     POST /admin/migration/apply-prod-gap   (schema + staging copy when STAGING_MYSQL_* set)
+     POST /admin/migration/apply-bundled    (only when local seed files exist)
+     POST /admin/migration/upload-sql       (multipart .sql / .sql.gz)
 
 Auth: ``ADMIN_API_TOKEN`` + ``X-Admin-Token`` header on every call.
 """

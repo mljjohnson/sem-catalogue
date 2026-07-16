@@ -12,6 +12,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 import {
   SearchOutlined, DownloadOutlined, IdcardOutlined, TableOutlined,
   SwapOutlined, StarOutlined, BuildOutlined, VerticalAlignTopOutlined,
@@ -21,7 +22,6 @@ import {
 
 const { Text } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -299,7 +299,7 @@ function PreviewModal({
     // page_id is not unique (redirect-pinned ids collide across URLs), so
     // disambiguate on the exact URL we already know from the table row.
     const qs = url ? `?url=${encodeURIComponent(url)}` : "";
-    axios.get(`${API_BASE}/content-api/pages/${pageId}${qs}`)
+    axios.get(`${getApiBase()}/content-api/pages/${pageId}${qs}`)
       .then((r) => { if (!cancelled) setDetail(r.data); })
       .catch(() => { if (!cancelled) setDetail(null); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -559,13 +559,13 @@ function buildQS(filters: Filters): string {
 }
 
 function buildExportUrl(filters: Filters): string {
-  return `${API_BASE}/content-api/pages/export.csv?${filterParams(filters).toString()}`;
+  return `${getApiBase()}/content-api/pages/export.csv?${filterParams(filters).toString()}`;
 }
 
 function buildUrlsUrl(filters: Filters): string {
   const usp = filterParams(filters);
   if (filters.sort) usp.set("sort", filters.sort);
-  return `${API_BASE}/content-api/pages/urls?${usp.toString()}`;
+  return `${getApiBase()}/content-api/pages/urls?${usp.toString()}`;
 }
 
 // Browser-URL serialisation: same param names as the API, but defaults are
@@ -750,8 +750,8 @@ function ContentBetaPagesInner() {
     (async () => {
       try {
         const [meRes, prefRes] = await Promise.all([
-          axios.get(`${API_BASE}/admin/me`, authConfig()).catch(() => null),
-          axios.get(`${API_BASE}/me/preferences`, authConfig()).catch(() => null),
+          axios.get(`${getApiBase()}/admin/me`, authConfig()).catch(() => null),
+          axios.get(`${getApiBase()}/me/preferences`, authConfig()).catch(() => null),
         ]);
         if (cancelled) return;
         if (meRes) setMe(meRes.data as Me);
@@ -774,7 +774,7 @@ function ContentBetaPagesInner() {
     setSavingDefault(true);
     try {
       const df: Filters = { ...filters, offset: 0 };
-      await axios.put(`${API_BASE}/me/preferences`, { preferences: { default_filters: df } }, authConfig());
+      await axios.put(`${getApiBase()}/me/preferences`, { preferences: { default_filters: df } }, authConfig());
       setSavedDefault(df);
       messageApi.success("Saved as your default filters");
     } catch {
@@ -836,7 +836,7 @@ function ContentBetaPagesInner() {
     (async () => {
       setLoading(true);
       try {
-        const res = await axios.get(`${API_BASE}/content-api/pages?${buildQS(filters)}`);
+        const res = await axios.get(`${getApiBase()}/content-api/pages?${buildQS(filters)}`);
         if (cancelled) return;
         setPages(res.data.items);
         setTotal(res.data.total);
@@ -850,7 +850,7 @@ function ContentBetaPagesInner() {
   }, [filters]);
 
   React.useEffect(() => {
-    axios.get(`${API_BASE}/content-api/pages/facets`).then((r) => {
+    axios.get(`${getApiBase()}/content-api/pages/facets`).then((r) => {
       setFacets(r.data);
       try { window.localStorage.setItem("cx_pages_facets", JSON.stringify(r.data)); } catch { /* quota / disabled storage */ }
     }).catch(() => {});

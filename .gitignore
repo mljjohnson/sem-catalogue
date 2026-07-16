@@ -17,8 +17,10 @@ data/
 !backend/scripts/daily_tasks/data/**
 *.db
 
-# Migration seed data — large .sql chunks committed on migration branches (each file <100MB)
-backend/migration/seeds/**/*.data.*.sql.gz
+# Migration seed data — removed from git after prod migration (July 2026).
+# Re-export locally with export_migration_files.py; do not commit unless on a migration branch.
+backend/migration/seeds/**/*
+!backend/migration/seeds/README.md
 backend/migration-export.log
 
 # Environment files (root and app folders)

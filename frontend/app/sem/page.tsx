@@ -9,6 +9,7 @@ import { CopyOutlined, ExportOutlined, LinkOutlined, SearchOutlined, BarcodeOutl
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
 import Image from "next/image";
+import { getApiBase } from "@/src/lib/api";
 
 // Logo mapping for different domains
 const DOMAIN_LOGOS: Record<string, string> = {
@@ -76,6 +77,7 @@ type PageItem = {
   sessions?: number | null;
   page_groups?: string[];
   item_ids?: string[];
+  inventory_source?: "airtable" | "manual";
 };
 
 type PagesResponse = {
@@ -104,12 +106,20 @@ type Filters = {
   limit?: number;
   offset?: number;
   sort?: string;
+  inventory_scope?: "all" | "airtable" | "manual";
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 export default function HomePage() {
-  const [filters, setFilters] = React.useState<Filters>({ limit: 50, offset: 0, status: 200, promotions: null, coupons: null, page_status: "Active" });
+  const [filters, setFilters] = React.useState<Filters>({
+    limit: 50,
+    offset: 0,
+    status: 200,
+    promotions: null,
+    coupons: null,
+    page_status: "Active",
+    inventory_scope: "all",
+  });
   const [data, setData] = React.useState<PagesResponse>({ items: [], total: 0, limit: 50, offset: 0 });
   const [loading, setLoading] = React.useState(false);
   const [facets, setFacets] = React.useState<{ brands: string[]; primary_categories: string[]; verticals: string[]; departments: string[]; page_groups: Array<{name: string; count: number}> }>({ brands: [], primary_categories: [], verticals: [], departments: [], page_groups: [] });
@@ -142,12 +152,13 @@ export default function HomePage() {
         status: filters.status,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        inventory_scope: filters.inventory_scope || "all",
         limit: filters.limit ?? 50,
         offset: filters.offset ?? 0,
         sort: filters.sort || "last_seen:desc",
       }
     );
-    const res = await axios.get<PagesResponse>(`${API_BASE}/pages?${query}`);
+    const res = await axios.get<PagesResponse>(`${getApiBase()}/pages?${query}`);
     setData(res.data);
     setLoading(false);
   }, [filters]);
@@ -156,30 +167,13 @@ export default function HomePage() {
     fetchPages();
   }, [fetchPages]);
 
-  // Track dashboard view
-  React.useEffect(() => {
-    const trackDashboardView = async () => {
-      try {
-        await axios.post(`${API_BASE}/track/dashboard`, {}, {
-          headers: {
-            'Authorization': typeof window !== 'undefined' ? localStorage.getItem('auth_token') || '' : ''
-          }
-        });
-      } catch (err) {
-        // Silently fail - tracking is non-critical
-        console.debug('Dashboard tracking failed:', err);
-      }
-    };
-    trackDashboardView();
-  }, []);
-
   // Load global facets so filters search across all rows, not just the current page
   React.useEffect(() => {
     (async () => {
       try {
         const [facetsRes, groupsRes] = await Promise.all([
-          axios.get(`${API_BASE}/facets`),
-          axios.get(`${API_BASE}/page-groups`)
+          axios.get(`${getApiBase()}/facets`),
+          axios.get(`${getApiBase()}/page-groups`)
         ]);
         setFacets({
           brands: facetsRes.data?.brands || [],
@@ -279,7 +273,7 @@ export default function HomePage() {
                 {display}
               </a>
             </div>
-            {r.airtable_id && (
+            {r.airtable_id ? (
               <Tooltip title="In Airtable">
                 <div style={{
                   width: 6,
@@ -289,7 +283,17 @@ export default function HomePage() {
                   flexShrink: 0
                 }} />
               </Tooltip>
-            )}
+            ) : r.inventory_source === "manual" ? (
+              <Tooltip title="Direct-add SEM page (not in Airtable)">
+                <div style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  backgroundColor: "#3b82f6",
+                  flexShrink: 0
+                }} />
+              </Tooltip>
+            ) : null}
           </div>
         );
       },
@@ -541,10 +545,11 @@ export default function HomePage() {
         item_id: filters.item_id || undefined,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        inventory_scope: filters.inventory_scope || "all",
         sort: filters.sort || "last_seen:desc",
       }
     );
-    return `${API_BASE}/pages/export.csv?${query}`;
+    return `${getApiBase()}/pages/export.csv?${query}`;
   })();
 
   const exportFullUrl = (() => {
@@ -564,10 +569,11 @@ export default function HomePage() {
         item_id: filters.item_id || undefined,
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
+        inventory_scope: filters.inventory_scope || "all",
         sort: filters.sort || "last_seen:desc",
       }
     );
-    return `${API_BASE}/pages/export-full.csv?${query}`;
+    return `${getApiBase()}/pages/export-full.csv?${query}`;
   })();
 
   return (
@@ -711,28 +717,41 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Row 3: Toggles */}
-            <div className="filters-row-2" style={{ marginTop: 4 }}>
-              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 50 }}>HTTP</Typography.Text>
+            {/* Row 3: Toggle pills — single horizontal row */}
+            <div className="filters-row-toggles">
+              <div className="filter-toggle">
+                <span className="filter-toggle-label">Source</span>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Airtable", value: "airtable" },
+                    { label: "Direct add", value: "manual" },
+                  ]}
+                  value={filters.inventory_scope || "all"}
+                  onChange={(v) => setFilters((f) => ({ ...f, inventory_scope: v as Filters["inventory_scope"], offset: 0 }))}
+                />
+              </div>
+              <div className="filter-toggle">
+                <span className="filter-toggle-label">HTTP</span>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "200", value: 200 }, { label: "All", value: null }]}
                   value={filters.status as any}
                   onChange={(v) => setFilters((f) => ({ ...f, status: v as any, offset: 0 }))}
                 />
-              </Space>
-              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 50 }}>Status</Typography.Text>
+              </div>
+              <div className="filter-toggle">
+                <span className="filter-toggle-label">Status</span>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "Active", value: "Active" }, { label: "Paused", value: "Paused" }, { label: "All", value: "all" }]}
                   value={filters.page_status === undefined ? "all" : filters.page_status}
                   onChange={(v) => setFilters((f) => ({ ...f, page_status: v === "all" ? undefined : v as string, offset: 0 }))}
                 />
-              </Space>
-              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 60 }}>Coupons</Typography.Text>
+              </div>
+              <div className="filter-toggle">
+                <span className="filter-toggle-label">Coupons</span>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
@@ -742,9 +761,9 @@ export default function HomePage() {
                     setFilters((f) => ({ ...f, coupons: map[v as string] ?? undefined, offset: 0 }));
                   }}
                 />
-              </Space>
-              <Space align="center" size={6} style={{ gridColumn: "span 3", flexWrap: "nowrap", whiteSpace: "nowrap" }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: "nowrap", minWidth: 55 }}>Promos</Typography.Text>
+              </div>
+              <div className="filter-toggle">
+                <span className="filter-toggle-label">Promos</span>
                 <Segmented
                   className="segmented-gradient"
                   options={[{ label: "All", value: "all" }, { label: "Yes", value: "yes" }, { label: "No", value: "no" }]}
@@ -754,7 +773,7 @@ export default function HomePage() {
                     setFilters((f) => ({ ...f, promotions: map[v as string] ?? undefined, offset: 0 }));
                   }}
                 />
-              </Space>
+              </div>
             </div>
           </div>
           <div style={{ marginTop: 14 }}>

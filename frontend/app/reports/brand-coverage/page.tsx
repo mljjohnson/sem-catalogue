@@ -22,6 +22,7 @@ import { SearchOutlined, ExportOutlined, LeftOutlined, RightOutlined, ReloadOutl
 import dayjs, { Dayjs } from "dayjs";
 import type { ColumnsType } from "antd/es/table";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title, Text } = Typography;
 
@@ -41,7 +42,6 @@ type Row = {
   network?: string | null;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const CACHE_PREFIX = "brand-coverage:";
 
@@ -122,7 +122,7 @@ export default function BrandCoveragePage() {
     setLoading(true);
     try {
       const res = await axios.get<{ items: Row[]; total: number }>(
-        `${API_BASE}/reports/brand-coverage?${params.toString()}`,
+        `${getApiBase()}/reports/brand-coverage?${params.toString()}`,
         { timeout: 600000 }
       );
       setAllRows(res.data.items);
@@ -296,7 +296,7 @@ export default function BrandCoveragePage() {
     if (brandSearch) params.set("brand_search", brandSearch);
     if (month) params.set("month", month.format("YYYY-MM"));
     if (includeInactive) params.set("include_inactive", "true");
-    window.location.href = `${API_BASE}/reports/brand-coverage.csv?${params.toString()}`;
+    window.location.href = `${getApiBase()}/reports/brand-coverage.csv?${params.toString()}`;
   };
 
   const shiftMonth = (delta: number) => {
@@ -328,7 +328,7 @@ export default function BrandCoveragePage() {
           sem_active: boolean;
         }[];
       }>(
-        `${API_BASE}/reports/brand-coverage/pages?${params.toString()}`,
+        `${getApiBase()}/reports/brand-coverage/pages?${params.toString()}`,
         { timeout: 300000 }
       );
       setModalUrls(res.data.items);

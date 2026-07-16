@@ -14,13 +14,13 @@ import {
 import dayjs, { Dayjs } from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 dayjs.extend(relativeTime);
 
 const { Text, Title } = Typography;
 const { RangePicker } = DatePicker;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -90,7 +90,7 @@ function UrlFreshness() {
 
   const renderSrc =
     data && data.s3.status === "hit"
-      ? `${API_BASE}/crawler/s3-html?url=${encodeURIComponent(data.url)}`
+      ? `${getApiBase()}/crawler/s3-html?url=${encodeURIComponent(data.url)}`
       : "";
 
   const lookup = async () => {
@@ -103,7 +103,7 @@ function UrlFreshness() {
     setData(null);
     setShowRender(false);
     try {
-      const res = await fetch(`${API_BASE}/crawler/page-freshness?url=${encodeURIComponent(u)}`);
+      const res = await fetch(`${getApiBase()}/crawler/page-freshness?url=${encodeURIComponent(u)}`);
       const json = (await res.json()) as Freshness;
       setData(json);
     } catch (e) {
@@ -255,7 +255,7 @@ function UpdatedPages() {
         end: r[1].format("YYYY-MM-DD"),
       });
       if (s) params.set("site_name", s);
-      const res = await fetch(`${API_BASE}/crawler/updated-pages?${params.toString()}`);
+      const res = await fetch(`${getApiBase()}/crawler/updated-pages?${params.toString()}`);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         message.error(err.error || `Request failed (${res.status})`);

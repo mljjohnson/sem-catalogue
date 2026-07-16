@@ -1,7 +1,9 @@
 {
   "family": "sem-catalogue-daily-tasks-prod",
   "networkMode": "awsvpc",
-  "requiresCompatibilities": ["FARGATE"],
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
   "cpu": "1024",
   "memory": "2048",
   "executionRoleArn": "arn:aws:iam::570772633570:role/MarketplaceInnovate-Prod-SEM-CAT-BE-ECS-TASK-EXEC-ROLE",
@@ -105,6 +107,38 @@
         {
           "name": "PROD_CAT",
           "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:PROD_CAT::"
+        },
+        {
+          "name": "AIRTABLE_SEO_TABLE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_SEO_TABLE_ID::"
+        },
+        {
+          "name": "AIRTABLE_SEO_BASE_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:AIRTABLE_SEO_BASE_ID::"
+        },
+        {
+          "name": "DEVELOPER_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:DEVELOPER_TOKEN::"
+        },
+        {
+          "name": "CLIENT_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:CLIENT_ID::"
+        },
+        {
+          "name": "CLIENT_SECRET",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:CLIENT_SECRET::"
+        },
+        {
+          "name": "REFRESH_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:REFRESH_TOKEN::"
+        },
+        {
+          "name": "LOGIN_CUSTOMER_ID",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:LOGIN_CUSTOMER_ID::"
+        },
+        {
+          "name": "USE_PROTO_PLUS",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-2:570772633570:secret:sem-catalogue-dailytask-prod-secrets-k5DW1y:USE_PROTO_PLUS::"
         }
       ],
       "logConfiguration": {

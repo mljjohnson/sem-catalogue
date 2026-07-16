@@ -128,6 +128,7 @@ class PageView(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     page_id = Column(String(64), nullable=False, index=True)
+    route_path = Column(String(512), nullable=True, index=True)
     user_email = Column(String(255), nullable=True)
     user_name = Column(String(255), nullable=True)
     viewed_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)

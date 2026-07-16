@@ -10,12 +10,10 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import { ExperimentOutlined, ThunderboltOutlined, EyeOutlined } from "@ant-design/icons";
 import { GroupedCards, type Card_ } from "../content/cardsTable";
+import { getVisionBase } from "@/src/lib/api";
 
 const { Title, Paragraph, Text } = Typography;
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const VBASE = `${API_BASE}/content-vision-api`;
 
 // ─── types (mirror routes_vision.run_vision_extraction output) ───────────────
 
@@ -105,7 +103,7 @@ function Inner() {
     setError(null);
     setResult(null);
     try {
-      const r = await axios.post<VisionResult>(`${VBASE}/extract`, {
+      const r = await axios.post<VisionResult>(`${getVisionBase()}/extract`, {
         url: u,
         model: model.trim() || undefined,
         force_live: forceLive,

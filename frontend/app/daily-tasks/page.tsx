@@ -6,7 +6,7 @@ import { Alert, Badge, Button, Card, Col, DatePicker, Descriptions, Input, messa
 import { ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import dayjs, { Dayjs } from "dayjs";
-import { API_BASE } from "@/src/lib/api";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title, Text } = Typography;
 const LABEL_COL_WIDTH = 360; // keep all stats tables aligned
@@ -70,15 +70,28 @@ interface DailyMetricsResponse {
     crawler_updated: number;
     crawler_updated_normal?: number;
     crawler_updated_cms_variant?: number;
+    crawler_updated_direct_add?: number;
+    crawler_updated_direct_add_urls?: string[];
     catalogued_today: number;
     catalogued_from_airtable?: number;
     catalogued_from_crawler?: number;
+    catalogued_from_direct_add?: number;
+    catalogued_from_direct_add_urls?: string[];
     catalogued_from_backlog?: number;
     status_breakdown: { "200": number; "3xx": number; "404": number };
     airtable_has_null_sessions: number;
     zero_brands_count?: number;
   };
   sessions_sync_status: { enabled_recently: boolean; last_run_at: string | null };
+  content_catalogue?: {
+    marked_for_refresh?: number;
+    catalogued_refresh?: number;
+    catalogued_new?: number;
+    total_urls?: number;
+    completed_via_batch?: number;
+    skipped?: boolean;
+    skip_reason?: string | null;
+  };
 }
 
 interface ZeroBrandsUrl {
@@ -130,11 +143,16 @@ export default function DailyTasksDashboard() {
   const [killSwitchLoading, setKillSwitchLoading] = useState(false);
   const [killActionNote, setKillActionNote] = useState("");
   const [killRequestModal, setKillRequestModal] = useState(false);
+  const [urlListModal, setUrlListModal] = useState<{ open: boolean; title: string; urls: string[] }>({
+    open: false,
+    title: "",
+    urls: [],
+  });
 
   const fetchMetrics = async (d: Dayjs) => {
     setLoading(true);
     try {
-      const res = await axios.get<DailyMetricsResponse>(`${API_BASE}/metrics/daily`, {
+      const res = await axios.get<DailyMetricsResponse>(`${getApiBase()}/metrics/daily`, {
         params: { d: d.format("YYYY-MM-DD") },
       });
       setData(res.data);
@@ -150,7 +168,7 @@ export default function DailyTasksDashboard() {
   const fetchBigqueryStatus = async () => {
     setBigqueryLoading(true);
     try {
-      const res = await axios.get<BigQueryStatusResponse>(`${API_BASE}/metrics/bigquery-status`);
+      const res = await axios.get<BigQueryStatusResponse>(`${getApiBase()}/metrics/bigquery-status`);
       setBigqueryStatus(res.data);
     } catch (err) {
       setBigqueryStatus({
@@ -172,7 +190,7 @@ export default function DailyTasksDashboard() {
     setKillSwitchLoading(true);
     setKillSwitchError(null);
     try {
-      const res = await axios.get<DailyTasksKillSwitchState>(`${API_BASE}/metrics/daily-tasks-control`);
+      const res = await axios.get<DailyTasksKillSwitchState>(`${getApiBase()}/metrics/daily-tasks-control`);
       setKillSwitch(res.data);
     } catch (e) {
       console.error(e);
@@ -196,7 +214,7 @@ export default function DailyTasksDashboard() {
   const postRequestStop = async (note: string | null) => {
     setKillSwitchLoading(true);
     try {
-      await axios.post(`${API_BASE}/metrics/daily-tasks-control/request-stop`, { note: note || null });
+      await axios.post(`${getApiBase()}/metrics/daily-tasks-control/request-stop`, { note: note || null });
       message.success("Stop requested. The next database commit in the running job will abort.");
       setKillRequestModal(false);
       setKillActionNote("");
@@ -211,7 +229,7 @@ export default function DailyTasksDashboard() {
   const postClearStop = async () => {
     setKillSwitchLoading(true);
     try {
-      await axios.post(`${API_BASE}/metrics/daily-tasks-control/clear`, {});
+      await axios.post(`${getApiBase()}/metrics/daily-tasks-control/clear`, {});
       message.success("Stop flag cleared.");
       await fetchKillSwitch();
     } catch (e: any) {
@@ -245,12 +263,30 @@ export default function DailyTasksDashboard() {
   const fetchUrlsNotInBq = async () => {
     setNaBqModal({ open: true, loading: true, data: null });
     try {
-      const res = await axios.get<UrlsNotInBqResponse>(`${API_BASE}/metrics/urls-not-in-bq`);
+      const res = await axios.get<UrlsNotInBqResponse>(`${getApiBase()}/metrics/urls-not-in-bq`);
       setNaBqModal({ open: true, loading: false, data: res.data });
     } catch (e) {
       console.error("Failed to fetch URLs not in BQ:", e);
       setNaBqModal({ open: true, loading: false, data: { total: 0, urls: [] } });
     }
+  };
+
+  const openUrlListModal = (title: string, urls: string[] | undefined) => {
+    if (!urls || urls.length === 0) return;
+    setUrlListModal({ open: true, title, urls });
+  };
+
+  const renderClickableUrlCount = (label: string, count: number | undefined, urls: string[] | undefined) => {
+    if (count === undefined || count <= 0) return null;
+    const hasUrls = Boolean(urls && urls.length > 0);
+    return (
+      <div
+        style={{ cursor: hasUrls ? "pointer" : "default", textDecoration: hasUrls ? "underline" : "none" }}
+        onClick={() => openUrlListModal(label, urls)}
+      >
+        {label}: {count}
+      </div>
+    );
   };
 
   const fetchZeroBrandsUrls = async (statusCode: number | null = null) => {
@@ -260,7 +296,7 @@ export default function DailyTasksDashboard() {
       if (statusCode !== null) {
         params.status_code = statusCode;
       }
-      const res = await axios.get<ZeroBrandsResponse>(`${API_BASE}/metrics/zero-brands-urls`, { params });
+      const res = await axios.get<ZeroBrandsResponse>(`${getApiBase()}/metrics/zero-brands-urls`, { params });
       setZeroBrandsModal({ open: true, loading: false, data: res.data, statusFilter: statusCode });
     } catch (error) {
       console.error("Failed to fetch zero brands URLs:", error);
@@ -303,6 +339,10 @@ export default function DailyTasksDashboard() {
       if (key === "updated_urls_from_crawler_in_db") return "URLs from crawler (in DB)";
       if (key === "updated_urls_from_partner_hub_in_db") return "URLs from Partner Hubs (in DB)";
       if (key === "from_backlog") return "Marked for Catalogue (from Backlog)";
+      if (key === "marked_direct_add") return "Marked for Recatalogue (Direct Add)";
+      if (key === "marked_direct_add_urls") return "Direct Add URLs Marked";
+      if (key === "from_direct_add") return "Catalogued (Direct Add Recatalogue)";
+      if (key === "from_direct_add_urls") return "Direct Add URLs Catalogued";
       return formatLabel(key);
     };
 
@@ -619,7 +659,9 @@ export default function DailyTasksDashboard() {
               title="Updated Pages (Crawler + Partner Hubs)" 
               value={data?.inventory.crawler_updated || 0}
               suffix={
-                (data?.inventory.crawler_updated_normal !== undefined || data?.inventory.crawler_updated_cms_variant !== undefined) ? (
+                (data?.inventory.crawler_updated_normal !== undefined
+                  || data?.inventory.crawler_updated_cms_variant !== undefined
+                  || (data?.inventory.crawler_updated_direct_add ?? 0) > 0) ? (
                   <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
                     {data?.inventory.crawler_updated_normal !== undefined && (
                       <div>Normal: {data.inventory.crawler_updated_normal}</div>
@@ -627,8 +669,19 @@ export default function DailyTasksDashboard() {
                     {data?.inventory.crawler_updated_cms_variant !== undefined && (
                       <div>CMS Variant: {data.inventory.crawler_updated_cms_variant}</div>
                     )}
+                    {renderClickableUrlCount(
+                      "Direct add marked",
+                      data?.inventory.crawler_updated_direct_add,
+                      data?.inventory.crawler_updated_direct_add_urls,
+                    )}
                   </div>
-                ) : null
+                ) : (
+                  renderClickableUrlCount(
+                    "Direct add marked",
+                    data?.inventory.crawler_updated_direct_add,
+                    data?.inventory.crawler_updated_direct_add_urls,
+                  )
+                )
               }
             />
           </Col>
@@ -646,7 +699,10 @@ export default function DailyTasksDashboard() {
               title="Catalogued Today" 
               value={data?.inventory.catalogued_today || 0}
               suffix={
-                (data?.inventory.catalogued_from_airtable !== undefined || data?.inventory.catalogued_from_crawler !== undefined || data?.inventory.catalogued_from_backlog !== undefined) ? (
+                (data?.inventory.catalogued_from_airtable !== undefined
+                  || data?.inventory.catalogued_from_crawler !== undefined
+                  || data?.inventory.catalogued_from_backlog !== undefined
+                  || (data?.inventory.catalogued_from_direct_add ?? 0) > 0) ? (
                   <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
                     {data?.inventory.catalogued_from_airtable !== undefined && data.inventory.catalogued_from_airtable > 0 && (
                       <div>From Airtable: {data.inventory.catalogued_from_airtable}</div>
@@ -657,8 +713,19 @@ export default function DailyTasksDashboard() {
                     {data?.inventory.catalogued_from_backlog !== undefined && data.inventory.catalogued_from_backlog > 0 && (
                       <div>From Backlog: {data.inventory.catalogued_from_backlog}</div>
                     )}
+                    {renderClickableUrlCount(
+                      "Direct add recatalogued",
+                      data?.inventory.catalogued_from_direct_add,
+                      data?.inventory.catalogued_from_direct_add_urls,
+                    )}
                   </div>
-                ) : null
+                ) : (
+                  renderClickableUrlCount(
+                    "Direct add recatalogued",
+                    data?.inventory.catalogued_from_direct_add,
+                    data?.inventory.catalogued_from_direct_add_urls,
+                  )
+                )
               }
             />
           </Col>
@@ -685,6 +752,41 @@ export default function DailyTasksDashboard() {
             </Col>
           )}
         </Row>
+      </Card>
+
+      <Card loading={loading} title="Content Catalogue" variant="outlined">
+        {data?.content_catalogue?.skipped ? (
+          <Text type="secondary">
+            Skipped{data.content_catalogue.skip_reason ? `: ${data.content_catalogue.skip_reason}` : ""}
+          </Text>
+        ) : (
+          <Row gutter={[16, 16]}>
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic
+                title="Marked for refresh (A3)"
+                value={data?.content_catalogue?.marked_for_refresh || 0}
+              />
+            </Col>
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic
+                title="C1 total URLs"
+                value={data?.content_catalogue?.total_urls || 0}
+                suffix={
+                  <div style={{ fontSize: 12, color: "#8c8c8c", marginTop: 4 }}>
+                    <div>Refresh (crawler): {data?.content_catalogue?.catalogued_refresh || 0}</div>
+                    <div>New (uncatalogued): {data?.content_catalogue?.catalogued_new || 0}</div>
+                  </div>
+                }
+              />
+            </Col>
+            <Col xs={12} sm={8} md={6} lg={4}>
+              <Statistic
+                title="C1 jobs run"
+                value={data?.content_catalogue?.completed_via_batch || 0}
+              />
+            </Col>
+          </Row>
+        )}
       </Card>
 
       <Card loading={loading} title="Sessions Sync" variant="outlined">
@@ -819,6 +921,32 @@ export default function DailyTasksDashboard() {
           </div>
         </Space>
       </Card>
+
+      <Modal
+        open={urlListModal.open}
+        title={`${urlListModal.title} (${urlListModal.urls.length})`}
+        onCancel={() => setUrlListModal({ open: false, title: "", urls: [] })}
+        footer={<Button onClick={() => setUrlListModal({ open: false, title: "", urls: [] })}>Close</Button>}
+        width={900}
+      >
+        <div style={{ maxHeight: "60vh", overflow: "auto" }}>
+          {urlListModal.urls.map((url, i) => (
+            <div
+              key={`${url}-${i}`}
+              style={{
+                background: "#f3f4f6",
+                borderRadius: 6,
+                padding: "8px 10px",
+                marginBottom: 8,
+                fontSize: 12,
+                wordBreak: "break-all",
+              }}
+            >
+              <a href={url} target="_blank" rel="noreferrer">{url}</a>
+            </div>
+          ))}
+        </div>
+      </Modal>
 
       <Modal
         open={statsModal.open}

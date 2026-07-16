@@ -342,6 +342,8 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
         crawler_updated_count = 0
         crawler_updated_normal = 0
         crawler_updated_cms_variant = 0
+        crawler_updated_direct_add = 0
+        crawler_updated_direct_add_urls: list[str] = []
         has_crawler_run = False
         
         def _parse_stats(stats_val):
@@ -352,6 +354,16 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 except:
                     return {}
             return stats_val if isinstance(stats_val, dict) else {}
+
+        def _merge_url_lists(existing: list[str], new_urls) -> list[str]:
+            if not isinstance(new_urls, list):
+                return existing
+            seen = set(existing)
+            for url in new_urls:
+                if isinstance(url, str) and url and url not in seen:
+                    existing.append(url)
+                    seen.add(url)
+            return existing
         
         for run in task_runs:
             if not run.get("stats"):
@@ -408,6 +420,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                     crawler_updated_normal += int(marked_normal)
                 if isinstance(marked_cms, (int, float)):
                     crawler_updated_cms_variant += int(marked_cms)
+                marked_direct_add = stats.get("marked_direct_add", 0)
+                if isinstance(marked_direct_add, (int, float)):
+                    crawler_updated_direct_add += int(marked_direct_add)
+                crawler_updated_direct_add_urls = _merge_url_lists(
+                    crawler_updated_direct_add_urls,
+                    stats.get("marked_direct_add_urls", []),
+                )
             
             # Or from orchestrator (nested stats)
             elif run["task_name"] == "daily_tasks_orchestrator" and "crawler" in stats:
@@ -424,6 +443,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                         crawler_updated_normal += int(marked_normal)
                     if isinstance(marked_cms, (int, float)):
                         crawler_updated_cms_variant += int(marked_cms)
+                    marked_direct_add = crawler_stats.get("marked_direct_add", 0)
+                    if isinstance(marked_direct_add, (int, float)):
+                        crawler_updated_direct_add += int(marked_direct_add)
+                    crawler_updated_direct_add_urls = _merge_url_lists(
+                        crawler_updated_direct_add_urls,
+                        crawler_stats.get("marked_direct_add_urls", []),
+                    )
 
         # Inventory deltas
         inv_counts = session.execute(
@@ -476,6 +502,8 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
         # Extract cataloguer stats (from llm_cataloguing task or orchestrator)
         catalogued_from_airtable = 0
         catalogued_from_crawler = 0
+        catalogued_from_direct_add = 0
+        catalogued_from_direct_add_urls: list[str] = []
         catalogued_from_backlog = 0
         for run in task_runs:
             if not run.get("stats"):
@@ -486,11 +514,18 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
             if run["task_name"] == "llm_cataloguing":
                 from_airtable = stats.get("from_airtable", 0)
                 from_crawler = stats.get("from_crawler", 0)
+                from_direct_add = stats.get("from_direct_add", 0)
                 from_backlog = stats.get("from_backlog", 0)
                 if isinstance(from_airtable, (int, float)):
                     catalogued_from_airtable += int(from_airtable)
                 if isinstance(from_crawler, (int, float)):
                     catalogued_from_crawler += int(from_crawler)
+                if isinstance(from_direct_add, (int, float)):
+                    catalogued_from_direct_add += int(from_direct_add)
+                catalogued_from_direct_add_urls = _merge_url_lists(
+                    catalogued_from_direct_add_urls,
+                    stats.get("from_direct_add_urls", []),
+                )
                 if isinstance(from_backlog, (int, float)):
                     catalogued_from_backlog += int(from_backlog)
             
@@ -500,11 +535,18 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 if isinstance(cataloguer_stats, dict):
                     from_airtable = cataloguer_stats.get("from_airtable", 0)
                     from_crawler = cataloguer_stats.get("from_crawler", 0)
+                    from_direct_add = cataloguer_stats.get("from_direct_add", 0)
                     from_backlog = cataloguer_stats.get("from_backlog", 0)
                     if isinstance(from_airtable, (int, float)):
                         catalogued_from_airtable += int(from_airtable)
                     if isinstance(from_crawler, (int, float)):
                         catalogued_from_crawler += int(from_crawler)
+                    if isinstance(from_direct_add, (int, float)):
+                        catalogued_from_direct_add += int(from_direct_add)
+                    catalogued_from_direct_add_urls = _merge_url_lists(
+                        catalogued_from_direct_add_urls,
+                        cataloguer_stats.get("from_direct_add_urls", []),
+                    )
                     if isinstance(from_backlog, (int, float)):
                         catalogued_from_backlog += int(from_backlog)
 
@@ -516,9 +558,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
             "crawler_updated": crawler_updated_count,
             "crawler_updated_normal": crawler_updated_normal,
             "crawler_updated_cms_variant": crawler_updated_cms_variant,
+            "crawler_updated_direct_add": crawler_updated_direct_add,
+            "crawler_updated_direct_add_urls": crawler_updated_direct_add_urls,
             "catalogued_today": inv_counts[1] or 0,
             "catalogued_from_airtable": catalogued_from_airtable,
             "catalogued_from_crawler": catalogued_from_crawler,
+            "catalogued_from_direct_add": catalogued_from_direct_add,
+            "catalogued_from_direct_add_urls": catalogued_from_direct_add_urls,
             "catalogued_from_backlog": catalogued_from_backlog,
             "status_breakdown": {
                 "200": inv_counts[2] or 0,

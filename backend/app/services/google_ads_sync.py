@@ -20,7 +20,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
 from google.ads.googleads.client import GoogleAdsClient
@@ -30,6 +29,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.models.db import engine, get_session
 from app.services.google_ads_accounts import AdsAccount, load_leaf_accounts
+from app.services.google_ads_client import get_google_ads_client
 from app.services.url_normalize import normalize_url
 
 log = logging.getLogger(__name__)
@@ -42,8 +42,6 @@ DEFAULT_BACKFILL_START = date(2025, 9, 1)
 # a wallclock guard rather than a quota guard.
 DATE_CHUNK_DAYS = 30
 PARALLEL_WORKERS = 8  # CIDs queried concurrently
-
-YAML_PATH = Path(__file__).resolve().parents[2] / "google-ads.yaml"
 
 
 @dataclass
@@ -203,7 +201,7 @@ def sync_all(
     max_workers: int = PARALLEL_WORKERS,
 ) -> List[SyncStats]:
     """Sync every leaf account in accounts_map.json over [start, end]."""
-    client = GoogleAdsClient.load_from_storage(str(YAML_PATH))
+    client = get_google_ads_client()
 
     accounts = load_leaf_accounts(only_with_campaigns=only_with_campaigns)
     if customer_ids:

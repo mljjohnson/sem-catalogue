@@ -116,10 +116,11 @@ def _apply_changes(session, changes, chunk_size: int = 500, max_retries: int = 4
     return applied
 
 
-def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False) -> dict:
+def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False, df=None) -> dict:
     # Force the BigQuery aggregate to cover ALL paths (content pages aren't only
-    # /l/ listicles) unless the caller explicitly asks for listicle-only.
-    if not listicle_only:
+    # /l/ listicles) unless the caller explicitly asks for listicle-only or
+    # already supplied a pre-fetched dataframe.
+    if df is None and not listicle_only:
         os.environ["BQ_SESSIONS_LISTICLE_PATH_ONLY"] = "false"
 
     from app.services.bigquery_integration import BigQueryIntegrationService
@@ -129,8 +130,9 @@ def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False) 
 
     logger.info("Starting content sessions sync from BigQuery...")
 
-    bq = BigQueryIntegrationService()
-    df = bq.get_page_sessions_data(force_refresh=not use_cache, use_disk_cache=use_cache)
+    if df is None:
+        bq = BigQueryIntegrationService()
+        df = bq.get_page_sessions_data(force_refresh=not use_cache, use_disk_cache=use_cache)
     logger.info(f"Fetched {len(df)} records from BigQuery")
 
     # Build path -> max(sessions) lookup. content_pages are all forbes.com, so a

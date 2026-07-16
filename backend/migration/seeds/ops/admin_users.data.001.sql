@@ -1,1 +1,0 @@
-INSERT INTO `admin_users` (`id`, `email`, `name`, `is_active`, `created_at`, `updated_at`) VALUES (1, 'ssembiyan@forbesadvisor.com', 'Sidd', 1, '2026-04-28 09:01:00', '2026-04-28 09:01:00'), (2, 'mjohnson@forbesadvisor.com', 'Marcus', 1, '2026-04-28 09:01:01', '2026-04-28 09:01:01'), (3, 'chathaway@forbesadvisor.com', 'Caitlin', 1, '2026-04-28 09:01:01', '2026-04-28 09:01:01');

@@ -196,22 +196,29 @@ def query_pages(
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = None,  # New: filter by page groups
     department: Optional[str] = None,
+    inventory_scope: Optional[str] = "all",
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
 ) -> Tuple[List[Dict[str, Any]], int]:
-    # IMPORTANT: Only get the latest catalogued version of each URL
-    # AND only show URLs that exist in Airtable (airtable_id IS NOT NULL)
-    latest_subq = (
+    # Latest catalogued row per page_id. inventory_scope controls Airtable vs
+    # direct-add SEM pages (add_url.py / bulk URL lists — no airtable_id).
+    scope = (inventory_scope or "all").strip().lower()
+    if scope not in ("all", "airtable", "manual"):
+        scope = "all"
+
+    latest_q = (
         select(
             PageSEMInventory.page_id,
             func.max(PageSEMInventory.id).label('max_id')
         )
         .where(PageSEMInventory.catalogued == 1)
-        .where(PageSEMInventory.airtable_id.isnot(None))
-        .group_by(PageSEMInventory.page_id)
-        .subquery()
     )
+    if scope == "airtable":
+        latest_q = latest_q.where(PageSEMInventory.airtable_id.isnot(None))
+    elif scope == "manual":
+        latest_q = latest_q.where(PageSEMInventory.airtable_id.is_(None))
+    latest_subq = latest_q.group_by(PageSEMInventory.page_id).subquery()
     
     q = select(PageSEMInventory).join(
         latest_subq,
@@ -616,6 +623,7 @@ def query_pages(
                 "brand": getattr(r, "brand", None),
                 "page_status": getattr(r, "page_status", None),
                 "item_ids": page_item_ids,
+                "inventory_source": "airtable" if getattr(r, "airtable_id", None) else "manual",
             }
         )
     return items, int(total)

@@ -13,7 +13,7 @@ import {
   DatabaseOutlined, ThunderboltOutlined, DownOutlined, FlagOutlined,
   CheckCircleOutlined, CheckCircleFilled, DownloadOutlined,
 } from "@ant-design/icons";
-import { CBASE, WBASE, urlLabel } from "../../workspace/shared";
+import { getCBase, getWBase, urlLabel } from "../../workspace/shared";
 import { GroupedCards, Card_, cardsByType } from "../../cardsTable";
 
 const { Text } = Typography;
@@ -90,7 +90,7 @@ function RunDetailInner() {
     if (!id) return null;
     if (!silent) setLoading(true);
     try {
-      const r = await axios.get(`${CBASE}/runs/${id}`);
+      const r = await axios.get(`${getCBase()}/runs/${id}`);
       setRun(r.data);
       return r.data as RunDetail;
     } catch {
@@ -109,7 +109,7 @@ function RunDetailInner() {
     if (!url) return;
     setHistoryLoading(true);
     try {
-      const r = await axios.get(`${CBASE}/runs`, { params: { url, limit: 50, engine: "deterministic", slim: 1 } });
+      const r = await axios.get(`${getCBase()}/runs`, { params: { url, limit: 50, engine: "deterministic", slim: 1 } });
       const rows: RunSummary[] = (r.data || []).slice().sort(
         (a: RunSummary, b: RunSummary) => (b.run_at || "").localeCompare(a.run_at || ""),
       );
@@ -146,7 +146,7 @@ function RunDetailInner() {
 
   const recatalogue = (forceLive: boolean) => act("recatalogue", async () => {
     if (!run) return;
-    const r = await axios.post(`${CBASE}/runs/extract`, {
+    const r = await axios.post(`${getCBase()}/runs/extract`, {
       url: run.url, engine: "deterministic", force_live: forceLive,
     });
     const newId = r.data?.id;
@@ -168,7 +168,7 @@ function RunDetailInner() {
   const approved = run?.human_review_status === "pass";
   const setApproval = (pass: boolean) => act("approve", async () => {
     if (!run) return;
-    await axios.post(`${CBASE}/review/runs/${run.id}/human-review`, {
+    await axios.post(`${getCBase()}/review/runs/${run.id}/human-review`, {
       status: pass ? "pass" : "clear",
     });
     message.success(pass ? "Approved" : "Approval cleared");
@@ -179,7 +179,7 @@ function RunDetailInner() {
   const refreshIssueCount = React.useCallback(async () => {
     if (!id) return;
     try {
-      const r = await axios.get(`${WBASE}/issues`, { params: { status: "open", engine: "deterministic" } });
+      const r = await axios.get(`${getWBase()}/issues`, { params: { status: "open", engine: "deterministic" } });
       const mine = (r.data?.issues || []).filter(
         (it: { run_id: number | null }) => String(it.run_id ?? "") === String(id),
       );
@@ -202,7 +202,7 @@ function RunDetailInner() {
     if (!run || !flagComment.trim()) return;
     setFlagSaving(true);
     try {
-      await axios.post(`${WBASE}/issues`, {
+      await axios.post(`${getWBase()}/issues`, {
         run_id: run.id,
         url: run.url,
         vertical: vertical || null,
@@ -434,10 +434,10 @@ function RunDetailInner() {
         }
         extra={
           <Space size="middle">
-            <a href={`${CBASE}/runs/${run.id}/s3-html?download=1`} style={{ fontSize: 12 }}>
+            <a href={`${getCBase()}/runs/${run.id}/s3-html?download=1`} style={{ fontSize: 12 }}>
               <DownloadOutlined style={{ fontSize: 11 }} /> Download HTML
             </a>
-            <a href={`${CBASE}/runs/${run.id}/s3-html`} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+            <a href={`${getCBase()}/runs/${run.id}/s3-html`} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
               Open in new tab <ExportOutlined style={{ fontSize: 11 }} />
             </a>
           </Space>
@@ -448,7 +448,7 @@ function RunDetailInner() {
         {htmlOpen && (
           <iframe
             title={`s3-html-${run.id}`}
-            src={`${CBASE}/runs/${run.id}/s3-html`}
+            src={`${getCBase()}/runs/${run.id}/s3-html`}
             style={{ width: "100%", height: "100%", border: "none" }}
             sandbox="allow-same-origin allow-popups"
           />

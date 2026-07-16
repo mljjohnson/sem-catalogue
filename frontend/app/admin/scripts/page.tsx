@@ -8,10 +8,10 @@ import {
 } from "antd";
 import { PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title, Text, Paragraph } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 type ArgSpec = {
   name: string;
@@ -84,7 +84,7 @@ export default function AdminScriptsPage() {
 
   const loadRegistry = React.useCallback(async () => {
     try {
-      const res = await axios.get(`${API_BASE}/admin/scripts`, {
+      const res = await axios.get(`${getApiBase()}/admin/scripts`, {
         headers: authHeaders(),
         withCredentials: true,
       });
@@ -132,7 +132,7 @@ export default function AdminScriptsPage() {
     const poll = async () => {
       try {
         const res = await axios.get<RunPoll>(
-          `${API_BASE}/admin/scripts/runs/${runId}?since=${offsetRef.current}`,
+          `${getApiBase()}/admin/scripts/runs/${runId}?since=${offsetRef.current}`,
           { headers: authHeaders(), withCredentials: true },
         );
         if (!active) return;
@@ -177,7 +177,7 @@ export default function AdminScriptsPage() {
     setRunId(null);
     try {
       const res = await axios.post(
-        `${API_BASE}/admin/scripts/run`,
+        `${getApiBase()}/admin/scripts/run`,
         { script: selectedSpec.key, args: argValues },
         { headers: authHeaders(), withCredentials: true },
       );

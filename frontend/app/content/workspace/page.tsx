@@ -6,7 +6,7 @@ import axios from "axios";
 import { Segmented, Spin, Empty, Tooltip, Input } from "antd";
 import { StarFilled, SearchOutlined } from "@ant-design/icons";
 import {
-  WBASE, SectionCard, StatusFunnel,
+  getWBase, SectionCard, StatusFunnel,
 } from "./shared";
 
 type Region = "us" | "uk" | "ca" | "au" | "all";
@@ -122,7 +122,7 @@ export default function WorkspaceDashboard() {
   const load = React.useCallback(async (rg: Region) => {
     setLoading(true);
     try {
-      const r = await axios.get(`${WBASE}/sections`, { params: { region: rg } });
+      const r = await axios.get(`${getWBase()}/sections`, { params: { region: rg } });
       setData(r.data);
     } catch {
       setData(null);

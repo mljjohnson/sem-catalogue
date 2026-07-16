@@ -1869,6 +1869,49 @@ def _lookup_path_for_url(url: str) -> tuple[str | None, str | None]:
     return (row.page_type, row.vertical)
 
 
+def _catalogued_for_extract_status(status: str | None) -> int | None:
+    """Map a terminal extract status to ``content_pages.catalogued``.
+
+    0=pending, 1=done, 2=error (legacy convention shared with process_content).
+    """
+    if not status or status in ("pending", "running", "queued", "cancelled"):
+        return None
+    if status == "failed":
+        return 2
+    return 1
+
+
+def _persist_page_catalogued(url: str, catalogued: int) -> None:
+    """Write ``content_pages.catalogued`` after a finished extraction run."""
+    if catalogued not in (0, 1, 2):
+        return
+    try:
+        from app.utils.canonical import normalize_url  # noqa: PLC0415
+
+        normalized = normalize_url(url)
+    except Exception:  # noqa: BLE001
+        normalized = url
+    try:
+        with get_bg_session() as session:
+            page = session.execute(
+                select(ContentPage).where(ContentPage.url == normalized).limit(1)
+            ).scalar_one_or_none()
+            if page is None and normalized != url:
+                page = session.execute(
+                    select(ContentPage).where(ContentPage.url == url).limit(1)
+                ).scalar_one_or_none()
+            if page is None:
+                return
+            page.catalogued = catalogued
+            page.last_seen = date.today()
+            session.commit()
+            logger.info(
+                f"[extract] persisted content_pages.catalogued={catalogued} for {normalized}"
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[extract] could not persist catalogued for {url}: {e}")
+
+
 def _persist_page_http_status(
     url: str,
     status_code: int | None,
@@ -2063,6 +2106,13 @@ async def _run_extraction_background(
         # loading. asyncio.to_thread keeps the loop free to serve foreground work.
         await asyncio.to_thread(_patch_sync, d_updates, **row_updates)
 
+    async def _finish(d_updates: dict[str, Any], **row_updates: Any) -> None:
+        """Persist run row and flip ``content_pages.catalogued`` when terminal."""
+        await _patch(d_updates, **row_updates)
+        flag = _catalogued_for_extract_status(d_updates.get("status"))
+        if flag is not None:
+            await asyncio.to_thread(_persist_page_catalogued, url, flag)
+
     # Queue-sourced runs were already flipped to status="running" (and stamped
     # with claimed_at/worker/claim_token) by _claim_pending_sync in the SAME
     # UPDATE that won the row — re-writing it here is a wasted ~700ms round-trip
@@ -2086,7 +2136,7 @@ async def _run_extraction_background(
             )
             if pre_status == 404:
                 await asyncio.to_thread(_persist_page_http_status,url, 404)
-                await _patch({
+                await _finish({
                     "status": "unreachable",
                     "http_status": 404,
                     "error": "Page not found (HTTP 404)",
@@ -2095,7 +2145,7 @@ async def _run_extraction_background(
                 return
             if 300 <= pre_status < 400:
                 await asyncio.to_thread(_persist_page_http_status,url, pre_status, pre_location)
-                await _patch({
+                await _finish({
                     "status": "redirected",
                     "redirect_status": pre_status,
                     "redirect_location": pre_location,
@@ -2134,7 +2184,7 @@ async def _run_extraction_background(
         )
         if 300 <= (status_code or 0) < 400:
             await asyncio.to_thread(_persist_page_http_status,url, status_code, resolved_url)
-            await _patch({
+            await _finish({
                 "status": "redirected",
                 "redirect_status": status_code,
                 "redirect_location": resolved_url,
@@ -2152,7 +2202,7 @@ async def _run_extraction_background(
             # excludes it — the page IS a not-found template regardless of
             # the status code Forbes wrapped it in.
             await asyncio.to_thread(_persist_page_http_status,url, 404)
-            await _patch({
+            await _finish({
                 "status": "unreachable",
                 "http_status": status_code if status_code else 200,
                 "soft_404": True,
@@ -2166,7 +2216,7 @@ async def _run_extraction_background(
 
         if status_code and 400 <= status_code < 500:
             await asyncio.to_thread(_persist_page_http_status,url, status_code)
-            await _patch({
+            await _finish({
                 "status": "unreachable",
                 "http_status": status_code,
                 "error": f"Page unreachable (HTTP {status_code})",
@@ -2175,7 +2225,7 @@ async def _run_extraction_background(
             return
         # 5xx or any other non-2xx with no usable html
         if not html or (status_code and status_code >= 500):
-            await _patch({
+            await _finish({
                 "status": "failed",
                 # When S3 access failed, the fallback was our only shot — say so,
                 # since "fetch failed" alone hides that the archive path is broken.
@@ -2250,7 +2300,7 @@ async def _run_extraction_background(
         if arch_dbg:
             debug.update(arch_dbg)
 
-        await _patch(
+        await _finish(
             debug,
             contexts_sent=debug.get("contexts_sent", 0),
             cards_returned=_deduped_card_count(cards),
@@ -2264,7 +2314,7 @@ async def _run_extraction_background(
         # OpenAI call exceeded the asyncio.wait_for budget (200s in
         # extract_beta); means the API was slow, not that our code crashed.
         logger.warning(f"[extract] Timeout | run_id={run_id} url={url}")
-        await _patch({
+        await _finish({
             "status": "failed",
             "error": "OpenAI call timed out (>200s). API was slow or queued — try re-cataloguing.",
             "timeout": True,
@@ -2276,7 +2326,7 @@ async def _run_extraction_background(
         msg = (str(e) or repr(e) or f"{type(e).__name__}: <no message>").strip()
         logger.exception(f"[extract] Unexpected error | run_id={run_id} url={url} error={msg[:200]}")
         try:
-            await _patch({
+            await _finish({
                 "status": "failed",
                 "error": msg[:500],
                 "finished_at": datetime.utcnow().isoformat(),
@@ -5250,30 +5300,6 @@ async def _run_batch_extraction(
     await asyncio.gather(*(_one(j) for j in jobs), return_exceptions=True)
 
 
-# ─── persistent catalogue queue + dispatcher ────────────────────────────────
-#
-# Why this exists: previously /todo/catalogue scheduled an in-memory background
-# task that fanned out extractions. Two problems with that under big batches:
-#   1. The work only lived in the process — a restart orphaned every not-yet-
-#      started 'pending' row (it stayed "pending" forever).
-#   2. Each call spawned its own fan-out, so firing many chunks (e.g. "catalogue
-#      all remaining") dogpiled the box and the workspace froze.
-#
-# Instead, enqueueing now ONLY writes 'pending' rows (tagged source="queue"). A
-# single long-lived dispatcher (started at app startup) claims those rows at a
-# bounded, per-engine rate and processes them. Enqueue is therefore cheap and
-# safe at any size; the queue drains steadily; a restart resumes it.
-
-# Marker that distinguishes queue-managed rows from one-off /runs/extract runs
-# (which keep running directly via their own background task). The dispatcher
-# only ever touches rows carrying this.
-_QUEUE_SOURCE = "queue"
-
-# Unique id for THIS process, so claimed rows are attributable and a restart can
-# tell its own orphans apart.
-_WORKER_ID = f"{os.getpid()}-{int(time.time())}"
-
-
 def _catalogue_concurrency(engine: str) -> int:
     if engine == "deterministic":
         n = settings.catalogue_det_concurrency
@@ -5290,179 +5316,20 @@ def _status_json_path(dialect: str) -> str:
     return "json_extract(content_beta_runs.debug, '$.status')"
 
 
-def _source_json_path(dialect: str) -> str:
-    if dialect == "mysql":
-        return "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.source'))"
-    return "json_extract(content_beta_runs.debug, '$.source')"
+# Tag for workspace / To-Do batch enqueues (distinct from single-run /runs/extract).
+_WORKSPACE_SOURCE = "workspace"
 
 
-def _claim_pending_sync(engine: str, limit: int) -> list[dict[str, Any]]:
-    """Move up to ``limit`` oldest queued+pending rows for ``engine`` into
-    'running' (tagged with this worker) and return their id/url.
-
-    IMPORTANT — why this does NOT use ``SELECT ... FOR UPDATE``: the status and
-    source filters are JSON-extracted (``debug->>'$.status'``), which no index
-    can satisfy. Under ``FOR UPDATE`` MySQL must scan the table and locks EVERY
-    row it examines — including completed runs — holding those locks until the
-    claim transaction commits. While a big batch drained, that blocked unrelated
-    writes (e.g. clicking Approve on a finished run) until the 50s lock-wait
-    timeout fired (run #2972: "Lock wait timeout exceeded").
-
-    Instead: a plain non-locking read picks candidate ids, then a PK-targeted
-    conditional UPDATE claims them — locking ONLY those specific rows. A unique
-    per-claim token stamped into ``debug`` lets us (and a second app instance)
-    learn exactly which rows we won, so concurrent dispatchers never
-    double-process a row even without row locks held across the read.
-    """
-    if limit <= 0:
-        return []
-    token = uuid.uuid4().hex
-    with get_bg_session() as s:
-        dialect = s.bind.dialect.name
-        st = _status_json_path(dialect)
-        src = _source_json_path(dialect)
-        setter = "JSON_SET" if dialect == "mysql" else "json_set"
-        tok_path = (
-            "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.claim_token'))"
-            if dialect == "mysql"
-            else "json_extract(content_beta_runs.debug, '$.claim_token')"
-        )
-
-        # 1. Non-locking read of candidate ids (no row locks taken).
-        sel = text(
-            f"SELECT id FROM content_beta_runs "
-            f"WHERE engine = :e AND {st} = 'pending' AND {src} = :src "
-            f"ORDER BY id ASC LIMIT :n"
-        )
-        ids = [r.id for r in s.execute(sel, {"e": engine, "src": _QUEUE_SOURCE, "n": limit}).all()]
-        if not ids:
-            return []
-
-        # 2. Claim by PK (locks ONLY these rows). The re-checked status guard +
-        #    unique token make this safe against a racing claim.
-        upd = text(
-            f"UPDATE content_beta_runs SET debug = {setter}("
-            f"debug, '$.status', 'running', '$.claimed_at', :ts, "
-            f"'$.worker', :w, '$.claim_token', :tok) "
-            f"WHERE id IN :ids AND {st} = 'pending'"
-        ).bindparams(sa.bindparam("ids", expanding=True))
-        s.execute(
-            upd,
-            {"ts": datetime.utcnow().isoformat(), "w": _WORKER_ID, "tok": token, "ids": ids},
-        )
-        s.commit()
-
-        # 3. Return exactly the rows this call won (token match).
-        chk = text(
-            f"SELECT id, url FROM content_beta_runs "
-            f"WHERE id IN :ids AND {tok_path} = :tok"
-        ).bindparams(sa.bindparam("ids", expanding=True))
-        won = s.execute(chk, {"ids": ids, "tok": token}).all()
-        return [{"id": r.id, "url": r.url} for r in won]
-
-
-async def _process_queued_run(job: dict[str, Any], engine: str, in_flight: dict[str, int]) -> None:
-    """Run one claimed job, then mark its slot free regardless of outcome."""
-    try:
-        url = job["url"]
-        page_type, vertical = _lookup_path_for_url(url)
-        await _run_extraction_background(
-            job["id"], url, None, page_type, vertical, False, engine, pre_claimed=True,
-        )
-    except Exception as e:  # noqa: BLE001
-        try:
-            with get_bg_session() as s:
-                r = s.get(ContentBetaRun, job["id"])
-                if r is not None:
-                    d = dict(r.debug or {})
-                    d["status"] = "failed"
-                    d["error"] = f"queue task crashed: {str(e)[:200]}"
-                    d["finished_at"] = datetime.utcnow().isoformat()
-                    r.debug = d
-                    s.commit()
-        except Exception:
-            pass
-    finally:
-        in_flight[engine] = max(0, in_flight[engine] - 1)
-
-
-_dispatcher_task: Optional["asyncio.Task[None]"] = None
-
-
-async def _dispatcher_loop() -> None:
-    """Forever: keep each engine's in-flight count topped up to its cap by
-    claiming queued 'pending' rows and processing them. Cheap when idle."""
-    in_flight: dict[str, int] = {"deterministic": 0, "llm": 0}
-    logger.info(
-        "[queue] dispatcher started worker={} det_cap={} llm_cap={}",
-        _WORKER_ID, _catalogue_concurrency("deterministic"), _catalogue_concurrency("llm"),
-    )
-    while True:
-        try:
-            launched = 0
-            for engine in ("deterministic", "llm"):
-                cap = _catalogue_concurrency(engine)
-                free = cap - in_flight[engine]
-                if free <= 0:
-                    continue
-                claimed = await asyncio.to_thread(_claim_pending_sync, engine, free)
-                for job in claimed:
-                    in_flight[engine] += 1
-                    launched += 1
-                    asyncio.create_task(_process_queued_run(job, engine, in_flight))
-            # Poll fast while there's work flowing, slowly when the queue is dry.
-            await asyncio.sleep(0.25 if launched else 1.5)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.exception("[queue] dispatcher loop error")
-            await asyncio.sleep(2.0)
-
-
-def _recover_orphaned_queue_runs() -> int:
-    """Requeue rows a previous process left mid-flight back to 'pending'.
-
-    A queue-managed run stuck in 'running' for more than a couple of minutes is
-    an orphan from a crashed/restarted worker (real deterministic runs finish in
-    seconds, LLM in well under a minute). We flip those back to 'pending' so the
-    dispatcher re-processes them, rather than failing them like reap-stale does.
-    The age guard keeps us from snatching a sibling instance's live runs.
-    """
-    cutoff = datetime.utcnow() - timedelta(minutes=2)
-    requeued = 0
-    with get_bg_session() as s:
-        dialect = s.bind.dialect.name
-        st = _status_json_path(dialect)
-        src = _source_json_path(dialect)
-        sel = text(
-            f"SELECT id FROM content_beta_runs "
-            f"WHERE {st} = 'running' AND {src} = :src AND run_at < :cutoff"
-        )
-        ids = [r.id for r in s.execute(sel, {"src": _QUEUE_SOURCE, "cutoff": cutoff}).all()]
-        if ids:
-            setter = "JSON_SET" if dialect == "mysql" else "json_set"
-            upd = text(
-                f"UPDATE content_beta_runs SET debug = {setter}("
-                f"debug, '$.status', 'pending', '$.requeued_at', :ts) WHERE id IN :ids"
-            ).bindparams(sa.bindparam("ids", expanding=True))
-            s.execute(upd, {"ts": datetime.utcnow().isoformat(), "ids": ids})
-            s.commit()
-            requeued = len(ids)
-    if requeued:
-        logger.info("[queue] recovered {} orphaned in-flight run(s) -> pending", requeued)
-    return requeued
-
-
-def start_catalogue_dispatcher() -> None:
-    """Start the single background dispatcher (idempotent). Call from startup."""
-    global _dispatcher_task
-    if _dispatcher_task is not None and not _dispatcher_task.done():
+def _schedule_catalogue_batch(engine: str, jobs: list[dict[str, Any]]) -> None:
+    """Fire-and-forget batch extraction for an explicit UI enqueue only."""
+    if not jobs:
         return
-    try:
-        _recover_orphaned_queue_runs()
-    except Exception:  # noqa: BLE001
-        logger.exception("[queue] orphan recovery failed (continuing)")
-    _dispatcher_task = asyncio.create_task(_dispatcher_loop())
+    concurrency = _catalogue_concurrency(engine)
+    asyncio.create_task(_run_batch_extraction(jobs, concurrency, engine=engine))
+    logger.info(
+        "[catalogue] scheduled batch engine={} jobs={} concurrency={}",
+        engine, len(jobs), concurrency,
+    )
 
 
 # Process-wide cap on how many validations run at once. Each validation is now a
@@ -5504,38 +5371,28 @@ async def _run_batch_validation(jobs: list[dict[str, Any]]) -> None:
 
 
 def _already_queued_urls(session, engine: str, urls: list[str]) -> set[str]:
-    """Return the subset of ``urls`` that already have an in-flight queue run
-    (status pending or running, tagged source="queue") for ``engine``.
-
-    Prevents a re-click of "Catalogue remaining" (or overlapping section +
-    global presses) from enqueueing the same page twice while the first attempt
-    is still draining.
-    """
+    """Return URLs that already have a pending/running run for ``engine``."""
     if not urls:
         return set()
     dialect = session.bind.dialect.name
     st = _status_json_path(dialect)
-    src = _source_json_path(dialect)
     found: set[str] = set()
-    # Chunk the IN list so very large enqueues stay within driver limits.
     for i in range(0, len(urls), 500):
         chunk = urls[i : i + 500]
         sel = text(
             f"SELECT DISTINCT url FROM content_beta_runs "
-            f"WHERE engine = :e AND {src} = :src "
-            f"AND {st} IN ('pending', 'running') AND url IN :urls"
+            f"WHERE engine = :e AND {st} IN ('pending', 'running') AND url IN :urls"
         ).bindparams(sa.bindparam("urls", expanding=True))
-        rows = session.execute(sel, {"e": engine, "src": _QUEUE_SOURCE, "urls": chunk}).all()
+        rows = session.execute(sel, {"e": engine, "urls": chunk}).all()
         found.update(r.url for r in rows)
     return found
 
 
 def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
-    """Shared enqueue path for both /todo/catalogue and /catalogue-remaining.
+    """Insert pending ContentBetaRun rows for workspace / To-Do catalogue clicks.
 
-    Writes one 'pending' ContentBetaRun per URL tagged source="queue"; the
-    startup dispatcher drains them. Drops pruned URLs and URLs already in
-    flight. Returns a summary dict.
+    Returns created job ids; callers schedule ``_schedule_catalogue_batch`` to
+    process only this batch (never auto-drains on API startup).
     """
     urls = [u.strip() for u in (urls or []) if u and u.strip()]
     # De-dup within the request itself.
@@ -5577,7 +5434,7 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
                     "status": "pending",
                     "engine": engine,
                     "queued_at": queued_at,
-                    "source": _QUEUE_SOURCE,
+                    "source": _WORKSPACE_SOURCE,
                     "batch_token": batch_token,
                 },
             }
@@ -5614,13 +5471,8 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
 
 @router.post("/todo/catalogue")
 async def todo_catalogue(body: TodoCatalogueRequest):
-    """Enqueue extraction for selected URLs and return immediately.
-
-    Enqueue-only: writes 'pending' rows tagged source="queue"; the persistent
-    dispatcher (started at app startup) claims and processes them at a bounded
-    per-engine rate. This makes enqueue cheap and safe at any batch size, and
-    lets a restart resume the work rather than dropping in-memory tasks.
-    """
+    """Enqueue extraction for selected URLs and run this batch in-process."""
     engine = "deterministic" if (body.engine or "llm").lower() == "deterministic" else "llm"
     result = _enqueue_catalogue_runs(engine, body.urls or [])
+    _schedule_catalogue_batch(engine, result.get("runs") or [])
     return result

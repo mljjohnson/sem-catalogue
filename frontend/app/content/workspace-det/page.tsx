@@ -7,7 +7,7 @@ import axios from "axios";
 import { Segmented, Spin, Empty, Tooltip, Input, Alert, Button, App, Space } from "antd";
 import { SearchOutlined, ThunderboltOutlined, ReloadOutlined, DownOutlined, RightOutlined } from "@ant-design/icons";
 import {
-  WBASE, SectionCard, StatusFunnel, groupCounts,
+  getWBase, SectionCard, StatusFunnel, groupCounts,
 } from "../workspace/shared";
 
 type Region = "us" | "uk" | "ca" | "au" | "all";
@@ -188,7 +188,7 @@ function DeterministicWorkspaceDashboardInner() {
   const load = React.useCallback(async (rg: Region) => {
     setLoading(true);
     try {
-      const r = await axios.get(`${WBASE}/sections`, { params: { region: rg, engine: "deterministic" } });
+      const r = await axios.get(`${getWBase()}/sections`, { params: { region: rg, engine: "deterministic" } });
       setData(r.data);
     } catch {
       setData(null);
@@ -257,7 +257,7 @@ function DeterministicWorkspaceDashboardInner() {
       const verb = mode === "all" ? "Re-catalogue" : "Catalogue";
       setCatBusy(busyKey);
       try {
-        const r = await axios.post(`${WBASE}/sections/catalogue-remaining`, body);
+        const r = await axios.post(`${getWBase()}/sections/catalogue-remaining`, body);
         const d = r.data || {};
         if (d.needs_confirm) {
           setCatBusy(null);

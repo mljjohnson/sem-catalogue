@@ -189,8 +189,11 @@ that aren't yet in `pages_sem_inventory` so they get catalogued. It's a
   per-account `SyncStats` (rows_fetched / rows_written / error).
 - `recompute_publish_status()` → rebuilds `page_publish_status`. Returns rows
   upserted.
-- Credentials: `google-ads.yaml` (`GoogleAdsClient.load_from_storage`). Must be
-  present in the container + egress to `googleads.googleapis.com` allowed.
+- Credentials: env/SM keys (`DEVELOPER_TOKEN`, `CLIENT_ID`, `CLIENT_SECRET`,
+  `REFRESH_TOKEN`, `LOGIN_CUSTOMER_ID`, `USE_PROTO_PLUS`) →
+  `get_google_ads_client()` / `load_from_dict`; falls back to `google-ads.yaml`
+  locally. Taskdefs inject from daily-task SM secrets. Needs egress to
+  `googleads.googleapis.com`.
 - `DEFAULT_BACKFILL_START = 2025-09-01`.
 - CLI: `--start/--end`, `--days N` (last N days), `--customer-id` (repeatable),
   `--status-only` (skip API, just rebuild the derived table),

@@ -13,11 +13,10 @@ import {
   SafetyCertificateOutlined, WarningOutlined, ArrowUpOutlined, ArrowDownOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const RBASE = `${API_BASE}/regression-api`;
 
 // ─── types ────────────────────────────────────────────────────────────────────
 
@@ -154,7 +153,7 @@ function FixturesTab({ onChanged }: { onChanged: () => void }) {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const r = await axios.get(`${RBASE}/fixtures`);
+      const r = await axios.get(`${getApiBase()}/regression-api/fixtures`);
       setData(r.data);
     } catch {
       message.error("Failed to load fixtures");
@@ -170,7 +169,7 @@ function FixturesTab({ onChanged }: { onChanged: () => void }) {
     if (!id) { message.warning("Enter a run ID"); return; }
     setCapturing(true);
     try {
-      const r = await axios.post(`${RBASE}/fixtures/capture`, {
+      const r = await axios.post(`${getApiBase()}/regression-api/fixtures/capture`, {
         run_id: id,
         section: capSection || undefined,
         notes: notes || undefined,
@@ -190,7 +189,7 @@ function FixturesTab({ onChanged }: { onChanged: () => void }) {
 
   const remove = async (section: string, caseId: string) => {
     try {
-      await axios.delete(`${RBASE}/fixtures/${encodeURIComponent(section)}/${encodeURIComponent(caseId)}`);
+      await axios.delete(`${getApiBase()}/regression-api/fixtures/${encodeURIComponent(section)}/${encodeURIComponent(caseId)}`);
       message.success("Deleted");
       await load();
       onChanged();
@@ -451,7 +450,7 @@ function RunsTab({ sections, refreshToken }: { sections: FixtureSection[]; refre
 
   const loadJobs = React.useCallback(async () => {
     try {
-      const r = await axios.get(`${RBASE}/runs`);
+      const r = await axios.get(`${getApiBase()}/regression-api/runs`);
       setJobs(r.data.jobs);
       return r.data.jobs as JobView[];
     } catch { return []; }
@@ -470,7 +469,7 @@ function RunsTab({ sections, refreshToken }: { sections: FixtureSection[]; refre
   const start = async () => {
     setStarting(true);
     try {
-      await axios.post(`${RBASE}/runs`, {
+      await axios.post(`${getApiBase()}/regression-api/runs`, {
         section: section || undefined,
         model: model || undefined,
       });
@@ -486,7 +485,7 @@ function RunsTab({ sections, refreshToken }: { sections: FixtureSection[]; refre
 
   const openJob = async (job: JobView) => {
     try {
-      const r = await axios.get(`${RBASE}/runs/${job.job_id}?full=true`);
+      const r = await axios.get(`${getApiBase()}/regression-api/runs/${job.job_id}?full=true`);
       setSelected(r.data);
     } catch {
       message.error("Could not load run detail");
@@ -587,7 +586,7 @@ function CompareTab() {
 
   const load = React.useCallback(async () => {
     try {
-      const r = await axios.get(`${RBASE}/runs`);
+      const r = await axios.get(`${getApiBase()}/regression-api/runs`);
       setJobs((r.data.jobs as JobView[]).filter((j) => j.status === "complete"));
     } catch { /* ignore */ }
   }, []);
@@ -597,7 +596,7 @@ function CompareTab() {
     if (!baseId || !candId) { message.warning("Pick a baseline and a candidate run"); return; }
     setLoading(true);
     try {
-      const r = await axios.post(`${RBASE}/compare`, { baseline_job_id: baseId, candidate_job_id: candId });
+      const r = await axios.post(`${getApiBase()}/regression-api/compare`, { baseline_job_id: baseId, candidate_job_id: candId });
       setResult(r.data);
     } catch (e: unknown) {
       const detail = axios.isAxiosError(e) ? e.response?.data?.detail : null;
@@ -674,7 +673,7 @@ export default function RegressionPage() {
 
   const loadSections = React.useCallback(async () => {
     try {
-      const r = await axios.get(`${RBASE}/fixtures`);
+      const r = await axios.get(`${getApiBase()}/regression-api/fixtures`);
       setSections(r.data.sections);
     } catch { /* ignore */ }
   }, []);

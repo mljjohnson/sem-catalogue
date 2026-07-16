@@ -18,6 +18,53 @@ Entry format:
 
 ---
 
+## 2026-07-16 — no catalogue dispatcher on uvicorn startup
+- What: Removed `start_catalogue_dispatcher()` from `main.py` startup. Workspace/To-Do use `_schedule_catalogue_batch` only (explicit click batches).
+- Why: Local uvicorn was auto-draining ~10k pending `source=queue` runs left by C1 / prior UI batches.
+- Gotcha: PR #224 merged lazy dispatcher on staging; this branch removes dispatcher entirely in favour of batch scheduling.
+
+## 2026-07-16 — A3 SEM mark loop: batch DB lookups
+- What: `check_updated_urls` no longer does 3 SELECTs per URL when inserting recatalogue rows; batched IN-chunk lookups + bulk INSERT; progress prints.
+- Why: After "Content fan-out" the run looked hung ~5+ min on remote MySQL (N×3 round-trips, no logs).
+- Gotcha: Dream-advisor / casino Partner Hub 404s are preflight noise; A3 continues with the other hubs. Content fan-out can be 0 when PH updates are SEM-only (`/l/` pages not in `content_pages`).
+
+## 2026-07-16 — daily-tasks UI: Content Catalogue summary
+- What: `metrics/daily` exposes `content_catalogue` (A3 marked_for_refresh + C1 refresh/new/total/jobs). `/daily-tasks` page shows a Content Catalogue card.
+- Why: User wanted new vs refresh counts visible in the summary, not only in logs.
+
+## 2026-07-15 — local Secrets Manager bootstrap (innovate playbook)
+- What: `app/core/secrets_loader.py` + bootstrap in `config.py` before Settings. Local fetches SM JSON into env; ECS skips when task-def already injected. `/healthz` exposes `secrets_source` / `secrets_loaded`.
+- Why: User wants local full runs to pull staging SM (playbook SECRETS_MANAGER_ADOPTING_EXISTING_TOOL) instead of hand-copying Ads/keys into `.env`.
+- Gotcha: `.env` wiring only — `SEM_CATALOGUE_SECRET_ID=sem-catalogue-dailytask-staging-secrets` + `AWS_*_STAGING` portal keys. SM overwrites app secret keys in environ. Failures fall back to `.env`.
+
+## 2026-07-15 — preflight gate on daily tasks
+- What: Orchestrator runs `preflight_connectors` first; any FAIL aborts the run (exit 1). Page Groups Airtable is non-blocking (403/missing table ignored). `--skip-preflight` override. ProdCat staging-only key = FAIL (A0 needs prod).
+- Why: User wants connector health checked before burning a full daily run; Page Groups table is deprecated.
+
+## 2026-07-15 — daily-tasks connector preflight
+- What: Added `scripts/daily_tasks/preflight_connectors.py` — hits MySQL, both Airtable tables, crawler GraphQL, all Partner Hubs, ProdCat, BQ, Ads, OpenAI, ScrapingBee, S3, Forbes origin.
+- Why: User wanted a pre-flight list of external deps and live checks before trusting the new orchestrator.
+- Gotcha: Local Ads keys not in `.env` yet (expect FAIL until SM/yaml). Page Groups Airtable 403 is WARN (optional). Casino hub 404 may be a dead endpoint.
+
+## 2026-07-15 — C1 content catalogue: no URL cap
+- What: `CONTENT_CATALOGUE_MAX_URLS = None`; `process_content_deterministic(max_urls=None)`. Optional `--content-catalogue-max N` still available.
+- Why: User does not want a 500/day ceiling on Content deterministic cataloguing.
+
+## 2026-07-15 — Google Ads creds via env/SM dict (not yaml-only)
+- What: `google_ads_client.py` builds config from `DEVELOPER_TOKEN`, `CLIENT_ID`, `CLIENT_SECRET`, `REFRESH_TOKEN`, `LOGIN_CUSTOMER_ID`, `USE_PROTO_PLUS` (or `GOOGLE_ADS_*`) → `load_from_dict`; yaml fallback. Wired into sync + Ads CLI scripts. Settings aliases + staging/prod daily-tasks taskdefs inject those keys + `AIRTABLE_SEO_*`.
+- Why: ECS can't ship `google-ads.yaml`; SM JSON keys → taskdef env → dict.
+- Gotcha: Put the six Ads keys **inside** the SM secret JSON, then redeploy taskdef. BQ creds do not cover Ads. `accounts_map.json` / leaf list is still separate.
+
+## 2026-07-15 — daily-tasks v4.0.0 phased restructure (local)
+- What: Branch `feat/daily-tasks-restructure` = staging + `feat/sem-ads-inventory-sync`. Wired `run_daily_tasks.py` v4.0.0 (A0–A8 / B1 / C1–C2). Helpers: `run_prodcat_refresh`, shared BQ `df=`, content crawler fan-out in `check_updated_urls`, `process_content_deterministic`. Content inventory = `content_pages`.
+- Why: SEM Ads discovery + Brand Coverage freshness + Content deterministic + brand refresh + prodcat in one orchestrator.
+- Gotcha: Not pushed yet — local try first. Smoke with `--skip-ads --skip-prodcat --skip-bq --no-content-catalogue`. Crawler content rows use `source=crawler`; C1 drains via `_run_batch_extraction` directly.
+
+## 2026-07-15 — daily tasks: direct-add recatalogue in inventory summary
+- What: `check_updated_urls` tracks `marked_direct_add` + URLs; `process_uncatalogued` splits `from_direct_add` (no `airtable_id`, crawler refresh) from `from_crawler`; `metrics/daily` exposes counts + URL lists; `/daily-tasks` Inventory card shows clickable "Direct add marked" / "Direct add recatalogued" with URL modal.
+- Why: User wanted non-Airtable SEM pages picked up by the crawler recatalogue loop visible in the overall daily summary, not buried in task stats.
+- Gotcha: Direct-add recatalogue only shows for runs **after** deploy; historical task_logs lack the new fields.
+
 ## 2026-07-14 — Learned blocked phrases + generic hidden-content reveal (fundamental fixes)
 
 - **User verdict on round 3**: the faq-v2 CSS whitelist and the `BLOCKED_FOLLOWERS`
@@ -324,6 +371,10 @@ Entry format:
   tag mentions with their container (card title) instead.
 - Gotcha: paragraph text is full of ` ` NBSPs — normalise whitespace before
   lexicon matching.
+
+---
+
+## 2026-07-01 — beta: recover WordPress "Ninja Tables" (footable) comparison tables
 - What: New `_synthesize_ninja_table_rows(html, contexts)` in `extract_beta.py`
   (+ `_NINJA_TABLE_CLASS_RE`, `_ninja_clmn_key()` helper). Wired into `extract_beta`
   right after `_synthesize_missing_table_rows`. Emits one `table_widget` context per
@@ -3286,6 +3337,55 @@ Two distinct bugs, both in `backend/app/ai/extract_beta.py`:
   Three finder/synth passes are now disjoint (no double-count): external-widget
   (`data-ecom-external-widget`), finder-iframe (`<iframe>` with `/network/` src),
   finder-banner (`finder_network_frbs_bnnr` class).
+
+## 2026-07-13 — adoption tracking for /catalogue routes
+
+- **`PageView.route_path`** column + `POST /track/page-view` records in-app navigations (`/sem`, `/content`, workspace, etc.).
+- **`PageViewTracker`** in root layout fires on every route change; removed duplicate tracker from `/sem` page.
+- **`GET /adoption/events`** and **`/adoption/page-breakdown`** — page-views dashboard now shows recent user + page activity and top pages.
+- **`ensure_page_views_columns()`** in `main.py` — startup auto-adds `route_path` on existing DBs (same pattern as `content_pages`); no manual alembic step required for deploy.
+
+## 2026-07-13 — same-origin API base (www + non-www CORS fix)
+
+- **`frontend/src/lib/api.ts`** — `getApiBase()` returns `window.location.origin + '/sem-api'` in the browser on deployed hosts; localhost/SSR still uses `NEXT_PUBLIC_API_URL`.
+- **All frontend API callers** migrated from hardcoded `NEXT_PUBLIC_API_URL` constants to `getApiBase()` (or workspace getters `getCBase()`, `getWBase()`, etc. in `workspace/shared.tsx`).
+- **Why:** Prod users on `www.marketplaceinnovate.co` hit cross-origin requests to bare `marketplaceinnovate.co/sem-api` → ALB auth redirect with no CORS headers. Same-origin fixes both hostnames without env churn.
+
+## 2026-07-14 — remove migration seeds from repo
+
+- Deleted `backend/migration/seeds/{content,sem,ops,new}/` (~0.84 GB SQL) after prod-gap migration completed.
+- **`backend/migration/seeds/README.md`** — documents staging copy / upload / local re-export paths.
+- **`db_migration.py` + admin UI** — prod-gap and upload still work; bundled apply only when local export exists.
+- **`.gitignore`** — ignores seed SQL under `migration/seeds/` (README kept).
+
+## 2026-07-14 — page-views SEM vs Content filter
+
+- **`frontend/app/page-views/page.tsx`** — Catalogue segmented filter (All / SEM / Content); passes `route_prefix` to chart, events, and breakdown APIs; Surface column on recent activity.
+- **`backend/app/api/adoption.py`** — `GET /adoption/data` accepts `route_prefix`; SEM filter includes legacy `/sem-catalogue` paths and `page_id=dashboard`; `_catalogue_surface()` on events for display tags.
+- **Why:** User wanted to split adoption on `/catalogue/page-views` without losing pre-migration `/sem-catalogue` traffic.
+
+## 2026-07-01 — prod-gap one-click migration
+
+  - **`apply_prod_gap()`** now loads data from bundled seeds **or** live staging copy (`STAGING_MYSQL_*` on backend). Skips tables that already have rows. Export all: `export_migration_files.py --scope all`.
+- **`backend/app/api/routes_migration.py`** — `GET /admin/migration/prod-gap`, `POST /admin/migration/apply-prod-gap`.
+- **`frontend/app/admin/migration/page.tsx`** — "Create all missing tables (one click)" card with scope labels (content / sem / ops explained).
+- **Why:** User ran content scope apply but only `content_beta_runs` had seeds; `/catalogue/content` 500'd because `content_pages` etc. were still missing. Column drift on existing tables stays a later step.
+
+## 2026-07-16 — content_pages.catalogued maintained by det extraction
+
+- **`routes_content_beta.py`** — `_persist_page_catalogued()` + `_finish()` set `content_pages.catalogued` when any extract run finishes (1=done/no_data/redirect/unreachable, 2=failed).
+- **`scripts/database/backfill_content_pages_catalogued_from_runs.py`** — one-off align flag from latest *finished* deterministic run (`--apply` to write).
+- **`process_content_deterministic.py`** — C1 uncatalogued bucket back to `catalogued=0` (safe now that extraction maintains the flag). A3 crawler refreshes still via `source=crawler` pending rows.
+- **Why:** C1 used `catalogued=0` before det ever flipped it → 23k false positives. Backfill + ongoing persist makes AT new inserts (`catalogued=0`) the daily backlog signal.
+
+## 2026-07-16 — defer never-run backlog (mark catalogued=1)
+
+- **`scripts/database/mark_content_pages_catalogued_done.py`** — one-off: set `catalogued=1` on all `catalogued=0` rows (deferred manual cataloguing; empty C1 new backlog).
+- Applied on staging: 3,337 rows → `catalogued=0` after = 0.
+
+## 2026-07-16 — C2 brand_refresh nested asyncio fix
+
+- **`refresh_brands.py`** — `_run_async()` helper: LLM clean runs in a worker thread when called from `asyncio.run(main())` daily orchestrator (fixes `asyncio.run() cannot be called from a running event loop`).
 
 ---
 

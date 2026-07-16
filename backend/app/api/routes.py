@@ -1373,33 +1373,75 @@ async def track_dashboard_view(
     authorization: str | None = Header(None),
     user_info: dict = Depends(extract_user_info)
 ):
-    """Track dashboard views for analytics."""
+    """Track SEM dashboard views (legacy — prefer /track/page-view)."""
+    return await _record_app_page_view(
+        request=request,
+        user_info=user_info,
+        route_path="/sem",
+        page_id="dashboard",
+    )
+
+
+class PageViewTrackRequest(BaseModel):
+    route_path: str
+
+
+@router.post("/track/page-view")
+async def track_app_page_view(
+    body: PageViewTrackRequest,
+    request: Request,
+    authorization: str | None = Header(None),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Track an in-app route view for adoption analytics."""
+    route = (body.route_path or "").strip()
+    if not route:
+        return {"status": "skipped", "message": "empty route_path"}
+    return await _record_app_page_view(
+        request=request,
+        user_info=user_info,
+        route_path=route,
+    )
+
+
+async def _record_app_page_view(
+    *,
+    request: Request,
+    user_info: dict,
+    route_path: str,
+    page_id: str | None = None,
+) -> dict:
+    """Persist an app navigation view. Non-fatal on failure."""
     try:
-        # Get user info from the dependency
         user_email = user_info.get("email")
         user_name = user_info.get("name")
-        
-        # Get user agent
         user_agent = request.headers.get("User-Agent")
-        
-        # Create dashboard view record (using special page_id for dashboard)
+        pid = page_id or _route_page_id(route_path)
+
         with get_session() as session:
-            dashboard_view = PageView(
-                page_id="dashboard",  # Special identifier for dashboard
+            session.add(PageView(
+                page_id=pid,
+                route_path=route_path,
                 user_email=user_email,
                 user_name=user_name,
-                user_agent=user_agent
-            )
-            session.add(dashboard_view)
+                user_agent=user_agent,
+            ))
             session.commit()
-        
-        return {"status": "tracked"}
+        return {"status": "tracked", "route_path": route_path}
     except Exception as e:
-        # Log error but don't fail the request if tracking fails
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.warning(f"Failed to track dashboard view: {e}")
+        logging.getLogger(__name__).warning("Failed to track page view for %s: %s", route_path, e)
         return {"status": "error", "message": str(e)}
+
+
+def _route_page_id(route_path: str) -> str:
+    """Stable short page_id for app routes (page_id column is varchar(64))."""
+    route = route_path.strip().rstrip("/") or "/"
+    candidate = f"route:{route}"
+    if len(candidate) <= 64:
+        return candidate
+    import hashlib
+    digest = hashlib.sha256(route.encode()).hexdigest()[:56]
+    return f"route:{digest}"
 
 
 # Mount AI routes
@@ -1433,6 +1475,10 @@ def list_pages(
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
+    inventory_scope: Optional[str] = Query(
+        "all",
+        description="all | airtable (Airtable-linked only) | manual (direct-add SEM pages, no airtable_id)",
+    ),
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -1455,6 +1501,7 @@ def list_pages(
             page_status=page_status,
             page_groups=page_groups,
             department=department,
+            inventory_scope=inventory_scope,
             limit=limit,
             offset=offset,
             sort=sort,
@@ -1491,6 +1538,7 @@ def export_pages_csv(
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
+    inventory_scope: Optional[str] = Query("all"),
     sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
@@ -1511,6 +1559,7 @@ def export_pages_csv(
             page_status=page_status,
             department=department,
             page_groups=page_groups,
+            inventory_scope=inventory_scope,
             limit=100000,
             offset=0,
             sort=sort,
@@ -1590,6 +1639,7 @@ def export_pages_full_csv(
     page_status: Optional[str] = None,
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
+    inventory_scope: Optional[str] = Query("all"),
     sort: Optional[str] = "page_id:asc",
 ):
     """Export filtered pages + their per-listing detail as CSV.
@@ -1616,6 +1666,7 @@ def export_pages_full_csv(
             page_status=page_status,
             department=department,
             page_groups=page_groups,
+            inventory_scope=inventory_scope,
             limit=100000,
             offset=0,
             sort=sort,

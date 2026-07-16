@@ -8,9 +8,9 @@ import {
 import type { UploadFile } from "antd/es/upload";
 import { CloudUploadOutlined, PlayCircleOutlined, ReloadOutlined } from "@ant-design/icons";
 import axios from "axios";
+import { getApiBase } from "@/src/lib/api";
 
 const { Title, Text, Paragraph } = Typography;
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 const TOKEN_KEY = "admin_api_token";
 
 type BundledTable = {
@@ -93,7 +93,7 @@ export default function AdminMigrationPage() {
     setError(null);
     try {
       const res = await axios.get<BundledResponse>(
-        `${API_BASE}/admin/migration/bundled?scope=${scope}`,
+        `${getApiBase()}/admin/migration/bundled?scope=${scope}`,
         { headers: adminHeaders() },
       );
       setBundled(res.data);
@@ -110,7 +110,7 @@ export default function AdminMigrationPage() {
   const loadProdGap = React.useCallback(async () => {
     try {
       const res = await axios.get<ProdGapResponse>(
-        `${API_BASE}/admin/migration/prod-gap`,
+        `${getApiBase()}/admin/migration/prod-gap`,
         { headers: adminHeaders() },
       );
       setProdGap(res.data);
@@ -133,7 +133,7 @@ export default function AdminMigrationPage() {
     const poll = async () => {
       try {
         const res = await axios.get<RunPoll>(
-          `${API_BASE}/admin/migration/runs/${runId}?since=${offsetRef.current}`,
+          `${getApiBase()}/admin/migration/runs/${runId}?since=${offsetRef.current}`,
           { headers: adminHeaders() },
         );
         if (!active) return;
@@ -167,19 +167,19 @@ export default function AdminMigrationPage() {
       let res;
       if (kind === "apply") {
         res = await axios.post(
-          `${API_BASE}/admin/migration/apply-bundled`,
+          `${getApiBase()}/admin/migration/apply-bundled`,
           { scope, tables: selectedTables.length ? selectedTables : null },
           { headers: { ...adminHeaders(), "Content-Type": "application/json" } },
         );
       } else if (kind === "prod-gap") {
         res = await axios.post(
-          `${API_BASE}/admin/migration/apply-prod-gap`,
+          `${getApiBase()}/admin/migration/apply-prod-gap`,
           {},
           { headers: { ...adminHeaders(), "Content-Type": "application/json" } },
         );
       } else {
         res = await axios.post(
-          `${API_BASE}/admin/migration/upload-sql${uploadTable ? `?table=${encodeURIComponent(uploadTable)}` : ""}`,
+          `${getApiBase()}/admin/migration/upload-sql${uploadTable ? `?table=${encodeURIComponent(uploadTable)}` : ""}`,
           body,
           { headers: { ...adminHeaders(), "Content-Type": "multipart/form-data" } },
         );
@@ -208,8 +208,8 @@ export default function AdminMigrationPage() {
       key: "seed",
       render: (_: unknown, r: ProdGapTable) =>
         r.data_present
-          ? `${r.rows != null ? r.rows.toLocaleString() : "?"} rows in repo`
-          : "schema only",
+          ? `${r.rows != null ? r.rows.toLocaleString() : "?"} rows (local export)`
+          : "upload or staging",
     },
     {
       title: "Target",
@@ -250,8 +250,9 @@ export default function AdminMigrationPage() {
       <div style={{ maxWidth: 960, margin: "0 auto", padding: "24px 16px" }}>
         <Title level={3}>DB migration</Title>
         <Paragraph type="secondary">
-          Bring staging tables into a prod DB that is missing them. Column drift on existing
-          tables (e.g. <Text code>pages_sem_inventory.department</Text>) is a separate step later.
+          Schema and column drift for prod-gap tables. Data loads via staging copy
+          (<Text code>STAGING_MYSQL_*</Text>) or SQL upload — bundled seed files are
+          no longer stored in git.
         </Paragraph>
 
         <Card title="Admin token" style={{ marginBottom: 16 }} size="small">
@@ -269,7 +270,7 @@ export default function AdminMigrationPage() {
         {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
 
         <Card
-          title="Prod gap — all missing tables (14)"
+          title="Prod gap — all missing tables (19)"
           extra={
             <Button icon={<ReloadOutlined />} onClick={loadProdGap} disabled={!token} />
           }
@@ -282,8 +283,9 @@ export default function AdminMigrationPage() {
             {" "}<strong>sem</strong> = ads traffic + brand coverage;
             {" "}<strong>ops</strong> = admin users + task control.
             {" "}
-            One click creates all 14 tables and loads data from bundled seed files, or copies
-            live from staging when <Text code>STAGING_MYSQL_*</Text> is set on the backend.
+            One click creates missing tables (SQLAlchemy / staging DDL), applies column
+            drift, and loads row data when staging credentials or local seed files are
+            available.
           </Paragraph>
           {prodGap ? (
             <Alert
@@ -299,7 +301,7 @@ export default function AdminMigrationPage() {
               message={
                 prodGap.missing_on_target
                   ? `${prodGap.missing_on_target} table(s) still missing on target DB`
-                  : "All 14 prod-gap tables exist on target"
+                  : "All 19 prod-gap tables exist on target"
               }
               description={
                 prodGap.data_strategy ||
@@ -328,7 +330,7 @@ export default function AdminMigrationPage() {
         </Card>
 
         <Card
-          title="Bundled seeds (repo)"
+          title="Local seed files (optional export)"
           extra={
             <Space>
               <Select
@@ -348,8 +350,12 @@ export default function AdminMigrationPage() {
                     label: "ops — admin users, task control (3)",
                   },
                   {
+                    value: "new",
+                    label: "new — brand_overrides, mentions, sem_engine_trials, user_preferences (5)",
+                  },
+                  {
                     value: "all",
-                    label: "all — per-scope folder (needs export)",
+                    label: "all — all 19 prod-gap tables",
                   },
                 ]}
                 style={{ width: 320 }}
@@ -359,6 +365,11 @@ export default function AdminMigrationPage() {
           }
           style={{ marginBottom: 16 }}
         >
+          <Paragraph type="secondary" style={{ marginBottom: 12, fontSize: 12 }}>
+            Prod migration seeds were removed from git. Export with{" "}
+            <Text code>export_migration_files.py</Text> on a machine that can reach staging,
+            then apply here — or use SQL upload below.
+          </Paragraph>
           <Table
             size="small"
             rowKey="table"
@@ -378,7 +389,7 @@ export default function AdminMigrationPage() {
             onClick={() => startRun("apply")}
             disabled={!token}
           >
-            Apply selected bundled tables
+            Apply selected tables (local seeds only)
           </Button>
         </Card>
 
@@ -390,7 +401,10 @@ export default function AdminMigrationPage() {
               style={{ width: 280 }}
               value={uploadTable}
               onChange={setUploadTable}
-              options={(bundled?.tables || []).map((t) => ({ value: t.table, label: t.table }))}
+              options={(prodGap?.tables || bundled?.tables || []).map((t) => ({
+                value: t.table,
+                label: t.table,
+              }))}
             />
             <Upload
               beforeUpload={(file) => {
@@ -417,7 +431,7 @@ export default function AdminMigrationPage() {
               Upload and execute
             </Button>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              Use for large tables (e.g. content_beta_runs ~1GB) not committed to git.
+              Use for large tables (e.g. content_beta_runs) or one-off data restores.
             </Text>
           </Space>
         </Card>

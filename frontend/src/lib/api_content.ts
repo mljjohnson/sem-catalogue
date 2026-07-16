@@ -5,29 +5,21 @@ import type {
   ContentPagesResponse,
   NofollowIssuesResponse,
 } from "../types_content";
+import { getApiBase } from "./api";
 
-function deriveContentApiBase(): string {
+export function getContentApiBase(): string {
   // 1) Explicit content API URL wins
   const explicitContentBase = process.env.NEXT_PUBLIC_CONTENT_API_URL;
   if (explicitContentBase) return explicitContentBase;
 
-  // 2) Follow SEM app base when available
-  const semBase = process.env.NEXT_PUBLIC_API_URL;
-  if (semBase) {
-    if (semBase.includes("/sem-api")) {
-      // TEMP COMPAT: route content through /sem-api until edge/proxy exposes /content-v1-api.
-      // Expected path becomes /sem-api/content-v1-api/*.
-      // TODO: Switch back to /content-v1-api once staging/prod routing is updated.
-      return semBase.replace(/\/sem-api\/?$/, "/sem-api/content-v1-api");
-    }
-    return `${semBase.replace(/\/$/, "")}/content-v1-api`;
+  // 2) Follow SEM app base (same-origin /sem-api on deployed hosts)
+  const semBase = getApiBase();
+  if (semBase.includes("/sem-api")) {
+    // TEMP COMPAT: route content through /sem-api until edge/proxy exposes /content-v1-api.
+    return semBase.replace(/\/sem-api\/?$/, "/sem-api/content-v1-api");
   }
-
-  // 3) Local default
-  return "http://localhost:8083/content-v1-api";
+  return `${semBase.replace(/\/$/, "")}/content-v1-api`;
 }
-
-export const CONTENT_API_BASE = deriveContentApiBase();
 
 function buildQuery(params: Record<string, unknown>): string {
   const usp = new URLSearchParams();
@@ -60,12 +52,12 @@ export async function fetchContentPages(filters: ContentFilters): Promise<Conten
     limit: filters.limit ?? 50,
     offset: filters.offset ?? 0,
   });
-  const { data } = await axios.get<ContentPagesResponse>(`${CONTENT_API_BASE}/pages?${query}`);
+  const { data } = await axios.get<ContentPagesResponse>(`${getContentApiBase()}/pages?${query}`);
   return data;
 }
 
 export async function fetchContentFacets(): Promise<ContentFacetsResponse> {
-  const { data } = await axios.get<ContentFacetsResponse>(`${CONTENT_API_BASE}/facets`);
+  const { data } = await axios.get<ContentFacetsResponse>(`${getContentApiBase()}/facets`);
   return data;
 }
 
@@ -74,7 +66,7 @@ export async function fetchNofollowIssuePages(
   offset = 0,
 ): Promise<NofollowIssuesResponse> {
   const query = buildQuery({ limit, offset });
-  const { data } = await axios.get<NofollowIssuesResponse>(`${CONTENT_API_BASE}/utils/nofollow-issues?${query}`);
+  const { data } = await axios.get<NofollowIssuesResponse>(`${getContentApiBase()}/utils/nofollow-issues?${query}`);
   return data;
 }
 
@@ -93,10 +85,10 @@ export function buildContentExportCsvUrl(filters: ContentFilters): string {
     is_monetised: filters.is_monetised ?? undefined,
     catalogued: filters.catalogued ?? undefined,
   });
-  return `${CONTENT_API_BASE}/pages/export.csv?${query}`;
+  return `${getContentApiBase()}/pages/export.csv?${query}`;
 }
 
 /** Full nofollow-issues list (latest extract, up to 50k rows) — not limited to the current table page. */
 export function buildNofollowIssuesExportCsvUrl(): string {
-  return `${CONTENT_API_BASE}/utils/nofollow-issues/export.csv`;
+  return `${getContentApiBase()}/utils/nofollow-issues/export.csv`;
 }

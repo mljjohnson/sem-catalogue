@@ -1,3 +1,5 @@
+"""SEM Catalogue FastAPI application."""
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import logging
@@ -7,7 +9,6 @@ from app.core.config import settings
 from app.api.routes import router as api_router
 from app.api.routes_content import router as content_router
 from app.api.routes_content_beta import router as content_beta_router
-from app.api.routes_content_beta import start_catalogue_dispatcher
 from app.api.routes_regression import router as regression_router
 from app.api.routes_vision import router as vision_router
 from app.api.routes_websearch import router as websearch_router
@@ -187,10 +188,52 @@ def ensure_content_beta_columns():
         logger.error(f"❌ Failed to ensure content_beta_runs columns: {e}", exc_info=True)
 
 
+def ensure_page_views_columns():
+    """Add columns introduced after page_views first shipped (e.g. route_path)."""
+    try:
+        inspector = inspect(engine)
+        if "page_views" not in set(inspector.get_table_names()):
+            return
+        existing = {c["name"] for c in inspector.get_columns("page_views")}
+        wanted = {
+            "route_path": "VARCHAR(512) NULL",
+        }
+        to_add = {c: ddl for c, ddl in wanted.items() if c not in existing}
+        if not to_add:
+            return
+        dialect = engine.dialect.name
+        with engine.begin() as conn:
+            for col, ddl in to_add.items():
+                conn.execute(text(f"ALTER TABLE page_views ADD COLUMN {col} {ddl}"))
+                logger.info(f"Added page_views.{col}")
+            if "route_path" in to_add:
+                try:
+                    if dialect == "mysql":
+                        result = conn.execute(text("""
+                            SELECT COUNT(*) FROM information_schema.statistics
+                            WHERE table_schema = DATABASE()
+                            AND table_name = 'page_views'
+                            AND index_name = 'idx_page_views_route_path'
+                        """))
+                        if result.scalar() == 0:
+                            conn.execute(text(
+                                "CREATE INDEX idx_page_views_route_path ON page_views(route_path)"
+                            ))
+                    else:
+                        conn.execute(text(
+                            "CREATE INDEX IF NOT EXISTS idx_page_views_route_path "
+                            "ON page_views(route_path)"
+                        ))
+                except Exception as idx_e:
+                    logger.debug(f"Index idx_page_views_route_path may already exist: {idx_e}")
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Failed to ensure page_views columns: {e}", exc_info=True)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ACE-SEM API",
-        version="3.3.0",
+        version="3.4.0",
         docs_url="/sem-api/docs",
         redoc_url="/sem-api/redoc",
         openapi_url="/sem-api/openapi.json",
@@ -235,19 +278,7 @@ def create_app() -> FastAPI:
         check_and_create_tables()
         ensure_content_page_columns()
         ensure_content_beta_columns()
-        # Launch the persistent catalogue queue dispatcher. It recovers any
-        # orphaned in-flight runs from a previous process, then drains pending
-        # queued rows at a bounded per-engine rate. Must run inside the event
-        # loop, hence here rather than at import time.
-        # Gated by CATALOGUE_DISPATCHER_ENABLED so a local dev backend pointed at
-        # the shared staging DB can opt out and not compete for staging's queue.
-        if settings.catalogue_dispatcher_enabled:
-            start_catalogue_dispatcher()
-        else:
-            logger.warning(
-                "⏸️  Catalogue dispatcher DISABLED (CATALOGUE_DISPATCHER_ENABLED=false) — "
-                "this process will NOT claim or process queued catalogue runs."
-            )
+        ensure_page_views_columns()
 
     return app
 

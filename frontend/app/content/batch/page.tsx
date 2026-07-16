@@ -13,10 +13,10 @@ import {
   UnorderedListOutlined, SearchOutlined,
 } from "@ant-design/icons";
 import { NavBar } from "../page";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text, Title } = Typography;
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 const MAX_URLS = 50;
 const CONCURRENCY = 10;
@@ -123,7 +123,7 @@ async function fetchJSON(url: string, init?: RequestInit) {
 
 async function lookupExistingRun(url: string): Promise<any | null> {
   try {
-    return await fetchJSON(`${API_BASE}/content-api/runs/by-url?url=${encodeURIComponent(url)}`);
+    return await fetchJSON(`${getApiBase()}/content-api/runs/by-url?url=${encodeURIComponent(url)}`);
   } catch {
     return null;
   }
@@ -134,7 +134,7 @@ async function pollRunUntilDone(runId: number, pickStatus: (r: any) => string | 
   while (Date.now() - start < timeoutMs) {
     await new Promise((res) => setTimeout(res, POLL_INTERVAL_MS));
     try {
-      const updated = await fetchJSON(`${API_BASE}/content-api/runs/${runId}`);
+      const updated = await fetchJSON(`${getApiBase()}/content-api/runs/${runId}`);
       const status = pickStatus(updated);
       if (status && status !== "pending" && status !== "running" && status !== "queued") {
         return updated;
@@ -413,7 +413,7 @@ export default function BatchValidatePage() {
       params.set("bucket", "all");
       params.set("limit", "200");
       if (q.trim()) params.set("q", q.trim());
-      const res = await fetch(`${API_BASE}/content-api/todo?${params.toString()}`);
+      const res = await fetch(`${getApiBase()}/content-api/todo?${params.toString()}`);
       const data = await res.json();
       setPickerItems(data.items || []);
     } catch (e) {
@@ -441,7 +441,7 @@ export default function BatchValidatePage() {
   const fetchCombinations = React.useCallback(async () => {
     setCombinationsLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/content-api/paths/known`);
+      const res = await fetch(`${getApiBase()}/content-api/paths/known`);
       const data = await res.json();
       setCombinations(data.combinations || []);
     } catch (e) {
@@ -467,7 +467,7 @@ export default function BatchValidatePage() {
     }
     setPathStatusLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/content-api/prompts/path-status`);
+      const res = await fetch(`${getApiBase()}/content-api/prompts/path-status`);
       const data = await res.json();
       const statuses: PathStatusRow[] = data.statuses || [];
       const match = statuses.find(
@@ -493,7 +493,7 @@ export default function BatchValidatePage() {
   const handlePathStatusSave = async (newStatus: PathStatus) => {
     if (!selectedVertical || !selectedPageType) return;
     try {
-      const res = await fetch(`${API_BASE}/content-api/prompts/path-status`, {
+      const res = await fetch(`${getApiBase()}/content-api/prompts/path-status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -525,7 +525,7 @@ export default function BatchValidatePage() {
       params.set("page_type", selectedPageType);
       params.set("bucket", loadBucket);
       params.set("limit", String(loadCount));
-      const res = await fetch(`${API_BASE}/content-api/todo?${params.toString()}`);
+      const res = await fetch(`${getApiBase()}/content-api/todo?${params.toString()}`);
       const data = await res.json();
       const urls = (data.items || [])
         .map((it: { url: string }) => it.url)
@@ -554,7 +554,7 @@ export default function BatchValidatePage() {
       const params = new URLSearchParams();
       if (selectedPageType) params.set("page_type", selectedPageType);
       if (selectedVertical) params.set("vertical", selectedVertical);
-      const res = await fetch(`${API_BASE}/content-api/prompts/${kind}?${params.toString()}`);
+      const res = await fetch(`${getApiBase()}/content-api/prompts/${kind}?${params.toString()}`);
       const data = await res.json();
       setPromptPreviewText(data.full_prompt || data.base_prompt || "");
       setPromptPreviewMeta(
@@ -702,7 +702,7 @@ export default function BatchValidatePage() {
 
         // 2. extract
         setRow(i, { status: "extracting" });
-        const queued = await fetchJSON(`${API_BASE}/content-api/runs/extract`, {
+        const queued = await fetchJSON(`${getApiBase()}/content-api/runs/extract`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url, model: catalogueModel }),
@@ -763,7 +763,7 @@ export default function BatchValidatePage() {
     await runWithConcurrency(targets, CONCURRENCY, async ({ r, i }) => {
       try {
         setRow(i, { status: "validating" });
-        await fetchJSON(`${API_BASE}/content-api/runs/${r.run_id}/validate`, {
+        await fetchJSON(`${getApiBase()}/content-api/runs/${r.run_id}/validate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model: validationModel }),

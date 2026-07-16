@@ -16,9 +16,8 @@ import {
   Card, Typography, Tag, Table, Skeleton, Space, Select, ConfigProvider, Tooltip, Empty, Button,
 } from "antd";
 import { ExportOutlined } from "@ant-design/icons";
+import { getApiBase } from "@/src/lib/api";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
-const MENTIONS = `${API_BASE}/mentions-api`;
 
 type HistoryItem = { extract_id: number; created_at: string; url: string };
 
@@ -101,7 +100,7 @@ function PageDetailInner() {
     async function loadHistory() {
       try {
         const res = await axios.get<{ items: HistoryItem[] }>(
-          `${API_BASE}/ai/extracts/${pageId}/history`
+          `${getApiBase()}/ai/extracts/${pageId}/history`
         );
         setHistory(res.data.items || []);
       } catch (err) {
@@ -120,8 +119,8 @@ function PageDetailInner() {
       try {
         const url =
           selectedExtractId !== undefined
-            ? `${API_BASE}/ai/extracts/${pageId}?extract_id=${selectedExtractId}`
-            : `${API_BASE}/ai/extracts/${pageId}`;
+            ? `${getApiBase()}/ai/extracts/${pageId}?extract_id=${selectedExtractId}`
+            : `${getApiBase()}/ai/extracts/${pageId}`;
         const res = await axios.get(url);
         if (res.data.error) {
           setError(res.data.message || res.data.error);
@@ -145,7 +144,7 @@ function PageDetailInner() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await axios.get<MentionData>(`${MENTIONS}/by-url`, { params: { url } });
+        const res = await axios.get<MentionData>(`${getApiBase()}/mentions-api/by-url`, { params: { url } });
         if (!cancelled) setMentionData(res.data);
       } catch {
         // 404 = no run yet; anything else — degrade silently, section shows CTA

@@ -12,7 +12,7 @@ import {
   WarningOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
-import { CBASE, urlLabel } from "../../../workspace/shared";
+import { getCBase, urlLabel } from "../../../workspace/shared";
 
 const { Text } = Typography;
 
@@ -131,7 +131,7 @@ function SignalDetailInner() {
         params.signal = signal;
         params.match = match;
       }
-      const r = await axios.get(`${CBASE}/component-signals`, { params });
+      const r = await axios.get(`${getCBase()}/component-signals`, { params });
       setDrill(r.data);
     } catch {
       message.error("Could not load component instances");

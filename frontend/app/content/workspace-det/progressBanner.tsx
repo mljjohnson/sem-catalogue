@@ -4,7 +4,7 @@ import React from "react";
 import axios from "axios";
 import { Progress, Button, Space, App, Popconfirm } from "antd";
 import { ClearOutlined } from "@ant-design/icons";
-import { CBASE } from "../workspace/shared";
+import { getCBase } from "../workspace/shared";
 
 type ActiveProgress = {
   active: boolean;
@@ -30,7 +30,7 @@ export default function DeterministicProgressBanner() {
   // heartbeat). EventSource reconnects on its own if the stream drops, so there's
   // no client-side polling loop to manage. One-shot fallback fetch on error.
   React.useEffect(() => {
-    const url = `${CBASE}/active-progress/stream?engine=deterministic`;
+    const url = `${getCBase()}/active-progress/stream?engine=deterministic`;
     const es = new EventSource(url, { withCredentials: true });
     es.onmessage = (ev) => {
       try { setProg(JSON.parse(ev.data)); } catch { /* ignore malformed frame */ }
@@ -43,7 +43,7 @@ export default function DeterministicProgressBanner() {
 
   const refresh = React.useCallback(async () => {
     try {
-      const r = await axios.get(`${CBASE}/active-progress`, {
+      const r = await axios.get(`${getCBase()}/active-progress`, {
         params: { engine: "deterministic" },
       });
       setProg(r.data);
@@ -55,7 +55,7 @@ export default function DeterministicProgressBanner() {
   const clearStuck = async () => {
     setClearing(true);
     try {
-      const r = await axios.post(`${CBASE}/runs/reap-stale`, {
+      const r = await axios.post(`${getCBase()}/runs/reap-stale`, {
         older_than_minutes: 0, engine: "deterministic",
       });
       const n = r.data?.reaped ?? 0;
