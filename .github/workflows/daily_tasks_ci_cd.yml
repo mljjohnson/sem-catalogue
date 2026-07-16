@@ -6,6 +6,7 @@ on:
     branches: [staging]
     paths:
       - 'backend/scripts/daily_tasks/**'
+      - 'requirements.txt'
       - '.github/workflows/daily_tasks_ci_cd.yml'
   workflow_dispatch:
 
