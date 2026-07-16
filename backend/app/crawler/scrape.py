@@ -340,6 +340,7 @@ async def fetch_html(
     timeout_s: int = DEFAULT_HTML_READ_TIMEOUT_S,
     force_live: bool = False,
     meta: Optional[dict] = None,
+    precheck_status: Optional[int] = None,
 ) -> tuple[int, str, Optional[str]]:
     """HTML for cataloguing and tools.
 
@@ -348,6 +349,9 @@ async def fetch_html(
       the S3 archive is stale (e.g. page was updated after the last crawl).
     - Other URLs: read from the S3 archive first; fall back to ScrapingBee
       only if the archive is missing or smaller than MIN_S3_HTML_BYTES.
+    - precheck_status: if the caller already ran forbes_status_check for this
+      URL, pass its result here (200 skips the redirect guard's duplicate
+      request; 0/None means unknown → the guard checks itself).
 
     The S3 path is what's protecting us from Forbes anti-bot blocks while ScrapingBee
     is being aggressively rate-limited.
@@ -399,12 +403,49 @@ async def fetch_html(
         )
 
     if html_s3 and len(html_s3) >= MIN_S3_HTML_BYTES:
+        # REDIRECT GUARD (hurricane-erin bug). The archive stores whatever HTML
+        # the crawl landed on under the ORIGINAL URL key — when a URL 301s, the
+        # archived HTML is the redirect TARGET's page. Serving that as a 200
+        # catalogued a dead URL with another page's content. So never trust an
+        # S3 hit without confirming the URL still resolves 200 on the first
+        # hop. The check is free (whitelisted UA, no ScrapingBee credits).
+        live_status = precheck_status or 0
+        live_location: Optional[str] = None
+        if not live_status:
+            live_status, live_location = await forbes_status_check(url)
+        if 300 <= live_status < 400:
+            logger.warning(
+                "fetch_html: S3 hit DISCARDED — URL redirects (first-hop {}) | url={} -> {}",
+                live_status, url, live_location or "?",
+            )
+            if meta is not None:
+                meta["archive_status"] = "redirected"
+                meta["status_verified"] = True
+            return live_status, "", live_location
+        if live_status == 404:
+            logger.warning("fetch_html: S3 hit DISCARDED — URL is 404 | url={}", url)
+            if meta is not None:
+                meta["status_verified"] = True
+            return 404, "", None
+        status_verified = 200 <= live_status < 300
+        if meta is not None:
+            meta["status_verified"] = status_verified
+        if not status_verified:
+            # Both the caller's pre-check and ours came back inconclusive
+            # (0 = network failure / rate limit) or some odd status. Still
+            # serve the archive so cataloguing isn't blocked, but flag it so
+            # callers don't self-heal the page row to 200 on this evidence.
+            logger.warning(
+                "fetch_html: serving S3 archive with UNVERIFIED live status ({}) | url={}",
+                live_status, url,
+            )
         logger.info(
-            "fetch_html: S3 hit | url={} bytes={} last_modified={} render_js={}",
+            "fetch_html: S3 hit | url={} bytes={} last_modified={} render_js={} live_status={}",
             url,
             len(html_s3),
             s3_last_modified.isoformat() if s3_last_modified else None,
             render_js,
+            live_status,
         )
         return 200, html_s3, url
 
