@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-16 — Dependabot fixes: bump 4 pinned deps
+- What: lxml 5.3.0→6.1.0, python-dotenv 1.0.1→1.2.2, cryptography 46.0.5→48.0.1, python-multipart 0.0.22→0.0.31 in root `requirements.txt`; mirrored in `backend/requirements.txt` (lxml, dotenv, multipart floor →0.0.31; cryptography already 48.0.1; removed dup dotenv line). Clears all 11 open Dependabot alerts (4 high) once merged to the default branch.
+- Why: `be_ci_cd.yml` gates deploys on `Check-dependabot` — open alerts block both staging and prod.
+- Gotcha: root `requirements.txt` is what the **daily-tasks** image ships (build context = repo root); the backend ECS image builds with `work_dir: backend` so it ships `backend/requirements.txt`. Keep both in sync. lxml 6.x is safe here: only used as bs4's HTML parser backend, no direct `lxml.etree`/`iterparse` usage. Dev venv upgraded to match; smoke test + `pip check` clean.
+
 ## 2026-07-16 — staging merge + feature-gating pass before push
 - What: Merged `origin/staging` into `feat/sem-ads-inventory-sync` (merge commit ad7014b). 5 conflicts resolved: `sync_content_sessions_from_bigquery.py` (kept batched CASE-update `_apply_changes` + staging's `df=None` signature), `refresh_brands.py` (staging's `_run_async` ThreadPoolExecutor helper), `daily_tasks_restructure.md` (staging's newer creds block), `page/[page_id]/page.tsx` (our imports + staging's `getApiBase()`), `memory.md` (union merge, restored lost "2026-07-01 Ninja Tables" heading).
 - Also: Gated the per-page mentions card — renders only when a mentions run already exists for the URL; removed all `/mentions` nav links (workbench stays direct-URL-only until it ships). Verified deterministic SEM engine is inert (opt-in via `SEM_EXTRACT_ENGINE`, unset everywhere; B1 daily cataloguing uses LLM default). Verified daily cataloguing redirect chain: free `forbes_status_check` pre-check → S3 redirect guard w/ `precheck_status` → ScrapingBee origin-3xx short-circuit → `_persist_page_http_status` → seeding skips `status_code >= 300`.
