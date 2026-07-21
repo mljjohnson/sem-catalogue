@@ -277,14 +277,15 @@ export default function DailyTasksDashboard() {
   };
 
   const renderClickableUrlCount = (label: string, count: number | undefined, urls: string[] | undefined) => {
-    if (count === undefined || count <= 0) return null;
+    const displayCount = urls && urls.length > 0 ? urls.length : (count ?? 0);
+    if (displayCount <= 0) return null;
     const hasUrls = Boolean(urls && urls.length > 0);
     return (
       <div
         style={{ cursor: hasUrls ? "pointer" : "default", textDecoration: hasUrls ? "underline" : "none" }}
         onClick={() => openUrlListModal(label, urls)}
       >
-        {label}: {count}
+        {label}: {displayCount}
       </div>
     );
   };
@@ -343,7 +344,22 @@ export default function DailyTasksDashboard() {
       if (key === "marked_direct_add_urls") return "Direct Add URLs Marked";
       if (key === "from_direct_add") return "Catalogued (Direct Add Recatalogue)";
       if (key === "from_direct_add_urls") return "Direct Add URLs Catalogued";
+      if (key === "content_marked_for_recatalogue") return "Content Marked For Recatalogue";
+      if (key === "content_marked_urls") return "Content Marked Urls";
+      if (key === "content_skipped_already_pending") return "Content Skipped (Already Pending)";
       return formatLabel(key);
+    };
+
+    const formatStatItem = (v: unknown): string => {
+      if (v === null || v === undefined) return "";
+      if (typeof v === "object") {
+        const o = v as Record<string, unknown>;
+        if ("customer_id" in o && "error" in o) {
+          return `${o.customer_id}: ${o.error}`;
+        }
+        return JSON.stringify(v, null, 2);
+      }
+      return String(v);
     };
 
     const renderValue = (val: any): any => {
@@ -364,7 +380,9 @@ export default function DailyTasksDashboard() {
                   wordBreak: "break-all",
                 }}
               >
-                <code style={{ background: "transparent" }}>{String(v)}</code>
+                <code style={{ background: "transparent", whiteSpace: "pre-wrap" }}>
+                  {formatStatItem(v)}
+                </code>
               </div>
             ))}
           </div>

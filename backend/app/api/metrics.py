@@ -550,6 +550,13 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                     if isinstance(from_backlog, (int, float)):
                         catalogued_from_backlog += int(from_backlog)
 
+        # Counts summed across runs can exceed unique URLs when the same page is
+        # catalogued in multiple orchestrator runs the same day — align with list.
+        if catalogued_from_direct_add_urls:
+            catalogued_from_direct_add = len(catalogued_from_direct_add_urls)
+        if crawler_updated_direct_add_urls:
+            crawler_updated_direct_add = len(crawler_updated_direct_add_urls)
+
         inventory = {
             "new_pages": new_pages,
             "new_pages_normal": new_pages_normal,
