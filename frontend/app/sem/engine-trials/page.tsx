@@ -24,7 +24,7 @@ import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ExperimentOutlined, ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import axios from "axios";
-import { API_BASE } from "@/src/lib/api";
+import { getApiBase } from "@/src/lib/api";
 
 const { Text } = Typography;
 
@@ -148,7 +148,7 @@ export default function EngineTrialsPage() {
         if (verticalFilter) params.vertical = verticalFilter;
         if (statusFilter) params.status = statusFilter;
         if (verdictFilter) params.verdict = verdictFilter;
-        const res = await axios.get<TrialsResponse>(`${API_BASE}/ai/trials`, { params });
+        const res = await axios.get<TrialsResponse>(`${getApiBase()}/ai/trials`, { params });
         setData(res.data);
       } catch (e) {
         console.error("Failed to fetch trials:", e);
@@ -177,7 +177,7 @@ export default function EngineTrialsPage() {
   const runSample = async () => {
     setRunning(true);
     try {
-      const sample = await axios.get(`${API_BASE}/ai/trials/sample`, {
+      const sample = await axios.get(`${getApiBase()}/ai/trials/sample`, {
         params: { per_vertical: perVertical },
       });
       const pageIds: string[] = (sample.data.items || []).map((i: any) => i.page_id);
@@ -185,7 +185,7 @@ export default function EngineTrialsPage() {
         message.warning("No untrialled catalogued pages found to sample.");
         return;
       }
-      const res = await axios.post(`${API_BASE}/ai/trials/run`, {
+      const res = await axios.post(`${getApiBase()}/ai/trials/run`, {
         page_ids: pageIds,
         force_live: forceLive,
       });
@@ -210,7 +210,7 @@ export default function EngineTrialsPage() {
     }
     setRunning(true);
     try {
-      const res = await axios.post(`${API_BASE}/ai/trials/run`, {
+      const res = await axios.post(`${getApiBase()}/ai/trials/run`, {
         urls,
         force_live: forceLive,
       });
@@ -234,7 +234,7 @@ export default function EngineTrialsPage() {
     setDetail(null);
     setDetailLoading(true);
     try {
-      const res = await axios.get<TrialDetail>(`${API_BASE}/ai/trials/${id}`);
+      const res = await axios.get<TrialDetail>(`${getApiBase()}/ai/trials/${id}`);
       setDetail(res.data);
       setVerdict(res.data.verdict);
       setVerdictNotes(res.data.verdict_notes || "");
@@ -250,7 +250,7 @@ export default function EngineTrialsPage() {
     if (detailId == null) return;
     setSavingVerdict(true);
     try {
-      await axios.post(`${API_BASE}/ai/trials/${detailId}/verdict`, {
+      await axios.post(`${getApiBase()}/ai/trials/${detailId}/verdict`, {
         verdict,
         notes: verdictNotes || null,
       });
