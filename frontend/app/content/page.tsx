@@ -914,7 +914,7 @@ function ContentBetaPagesInner() {
     productSearchTimer.current = setTimeout(async () => {
       const seq = ++productSearchSeq.current;
       try {
-        const res = await axios.get(`${API_BASE}/content-api/pages/facets/products`, { params: { q: query } });
+        const res = await axios.get(`${getApiBase()}/content-api/pages/facets/products`, { params: { q: query } });
         if (seq === productSearchSeq.current) setProductOptions(res.data?.products || []);
       } catch {
         if (seq === productSearchSeq.current) setProductOptions([]);
