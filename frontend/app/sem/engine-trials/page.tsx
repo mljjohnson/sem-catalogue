@@ -26,6 +26,8 @@ import Link from "next/link";
 import axios from "axios";
 import { getApiBase } from "@/src/lib/api";
 
+const API_BASE = getApiBase();
+
 const { Text } = Typography;
 
 interface TrialMetrics {

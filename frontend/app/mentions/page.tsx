@@ -38,6 +38,18 @@ type SectionsResponse = {
   sections: MSection[];
 };
 
+// One page row inside a section drill-in (GET /sections/detail).
+type DetailPage = {
+  page_id: number | string;
+  url: string;
+  vertical: string | null;
+  page_type: string | null;
+  primary_category: string | null;
+  status: "catalogued" | "failed" | "untried";
+  run_id: number | null;
+  latest_run_id: number | null;
+};
+
 type MentionRow = {
   id?: number;
   kind: "brand" | "product";
@@ -248,6 +260,11 @@ export default function MentionsPage() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [catBusy, setCatBusy] = useState<string | null>(null);
 
+  // ── section drill-in (click a card) ──
+  const [openSec, setOpenSec] = useState<MSection | null>(null);
+  const [secPages, setSecPages] = useState<DetailPage[]>([]);
+  const [secPagesLoading, setSecPagesLoading] = useState(false);
+
   // ── ad-hoc paste drawer + batch state ──
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [urlText, setUrlText] = useState("");
@@ -315,6 +332,32 @@ export default function MentionsPage() {
       }
     },
     [showDetail, msg],
+  );
+
+  // Open a section card → load its per-page rows (status + latest run) so the
+  // user can drill in, click through to a page's mentions, or see why it failed.
+  const openSection = useCallback(
+    async (s: MSection) => {
+      setOpenSec(s);
+      setSecPages([]);
+      setSecPagesLoading(true);
+      try {
+        const params: Record<string, unknown> = { region };
+        if (s.subfolder !== undefined && s.subfolder !== null) {
+          params.subfolder = s.subfolder;
+        } else {
+          params.vertical = s.vertical || "";
+          params.page_type = s.page_type || "";
+        }
+        const r = await axios.get(`${API_BASE}/mentions-api/sections/detail`, { params });
+        setSecPages(r.data.pages || []);
+      } catch {
+        msg.error("Failed to load section pages");
+      } finally {
+        setSecPagesLoading(false);
+      }
+    },
+    [region, msg],
   );
 
   // Map a batch progress payload → the drawer queue rows + the top summary banner.
@@ -755,7 +798,7 @@ export default function MentionsPage() {
                 s={s}
                 onCatalogue={() => runCatalogue({ vertical: s.vertical || "", page_type: s.page_type || "" }, s.key, `${s.label} pages`, "remaining")}
                 onRecatalogue={() => runCatalogue({ vertical: s.vertical || "", page_type: s.page_type || "" }, `${s.key}:all`, `${s.label} pages`, "all")}
-                onOpen={() => { setQ(s.label); }}
+                onOpen={() => openSection(s as MSection)}
                 busyRemaining={catBusy === s.key}
                 busyRecat={catBusy === `${s.key}:all`}
               />
@@ -843,7 +886,7 @@ export default function MentionsPage() {
               s={s}
               onCatalogue={() => runCatalogue({ subfolder: s.subfolder || "" }, s.key, `${s.label} pages`, "remaining")}
               onRecatalogue={() => runCatalogue({ subfolder: s.subfolder || "" }, `${s.key}:all`, `${s.label} pages`, "all")}
-              onOpen={() => { setQ(s.label); }}
+              onOpen={() => openSection(s)}
               busyRemaining={catBusy === s.key}
               busyRecat={catBusy === `${s.key}:all`}
             />
@@ -1009,6 +1052,110 @@ export default function MentionsPage() {
           )}
         </Col>
       </Row>
+
+      {/* ── section drill-in drawer (click a card) ── */}
+      <Drawer
+        title={
+          openSec ? (
+            <Space direction="vertical" size={2}>
+              <Text strong style={{ fontSize: 15 }}>{openSec.label}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {openSec.total_pages} page{openSec.total_pages === 1 ? "" : "s"} in this section
+              </Text>
+            </Space>
+          ) : "Section"
+        }
+        placement="right"
+        width={620}
+        open={!!openSec}
+        onClose={() => setOpenSec(null)}
+        extra={
+          openSec && (
+            <Button
+              size="small"
+              type="primary"
+              icon={<ThunderboltOutlined />}
+              loading={catBusy === openSec.key}
+              disabled={groupCounts(openSec.status_counts).todo === 0}
+              onClick={() => {
+                const sc = openSec;
+                const scope = sc.subfolder !== undefined && sc.subfolder !== null
+                  ? { subfolder: sc.subfolder || "" }
+                  : { vertical: sc.vertical || "", page_type: sc.page_type || "" };
+                runCatalogue(scope, sc.key, `${sc.label} pages`, "remaining");
+              }}
+            >
+              {groupCounts(openSec.status_counts).todo === 0
+                ? "All catalogued"
+                : `Catalogue remaining (${groupCounts(openSec.status_counts).todo})`}
+            </Button>
+          )
+        }
+      >
+        {secPagesLoading ? (
+          <div style={{ textAlign: "center", padding: 60 }}><Spin /></div>
+        ) : (
+          <Table<DetailPage>
+            rowKey="page_id"
+            size="small"
+            pagination={{ pageSize: 25, size: "small" }}
+            dataSource={secPages}
+            columns={[
+              {
+                title: "Page",
+                dataIndex: "url",
+                ellipsis: true,
+                render: (url: string) => (
+                  <Tooltip title={url}>
+                    <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+                      {shortUrl(url)}
+                    </a>
+                  </Tooltip>
+                ),
+              },
+              {
+                title: "Status",
+                dataIndex: "status",
+                width: 110,
+                filters: [
+                  { text: "catalogued", value: "catalogued" },
+                  { text: "failed", value: "failed" },
+                  { text: "untried", value: "untried" },
+                ],
+                onFilter: (v, r) => r.status === v,
+                render: (s: DetailPage["status"]) => (
+                  <Tag color={s === "catalogued" ? "green" : s === "failed" ? "red" : "default"}>{s}</Tag>
+                ),
+              },
+              {
+                title: "",
+                width: 150,
+                align: "right" as const,
+                render: (_: unknown, r: DetailPage) => {
+                  const rid = r.run_id ?? r.latest_run_id;
+                  if (!rid) return <Text type="secondary" style={{ fontSize: 12 }}>not run yet</Text>;
+                  return (
+                    <Space size={4}>
+                      <Button
+                        size="small"
+                        type="link"
+                        onClick={() => { loadDetail(rid); setOpenSec(null); }}
+                      >
+                        {r.status === "failed" ? "View error" : "View mentions"}
+                      </Button>
+                      {r.status === "catalogued" && r.run_id && (
+                        <Link href={`/content/mentions/highlight/${r.run_id}`} target="_blank">
+                          <Tooltip title="Highlight on page"><HighlightOutlined style={{ color: "#94a3b8" }} /></Tooltip>
+                        </Link>
+                      )}
+                    </Space>
+                  );
+                },
+              },
+            ]}
+          />
+        )}
+      </Drawer>
 
       {/* ── ad-hoc URL paste drawer ── */}
       <Drawer
