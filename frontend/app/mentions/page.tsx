@@ -3,16 +3,18 @@
 import "@ant-design/v5-patch-for-react-19";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert, Button, Card, Checkbox, Col, ConfigProvider, Empty, Input, Row, Segmented,
-  Space, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Checkbox, Col, ConfigProvider, Drawer, Empty, Input, InputNumber,
+  Modal, Row, Segmented, Space, Spin, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import {
   ArrowLeftOutlined, ExportOutlined, HighlightOutlined, LinkOutlined,
-  PlayCircleOutlined, ReloadOutlined, RightOutlined,
+  PlayCircleOutlined, ReloadOutlined, RightOutlined, DownOutlined, ThunderboltOutlined,
+  SearchOutlined, CloudUploadOutlined,
 } from "@ant-design/icons";
 import Link from "next/link";
 import axios from "axios";
+import { StatusFunnel, groupCounts, type SectionCard } from "@/app/content/workspace/shared";
 
 const { Text } = Typography;
 const { TextArea } = Input;
@@ -20,6 +22,21 @@ const { TextArea } = Input;
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/sem-api";
 
 // ─── types ────────────────────────────────────────────────────────────────────
+
+type Region = "us" | "uk" | "ca" | "au" | "all";
+type GroupBy = "vertical" | "subfolder";
+
+// The dashboard reuses workspace SectionCard, plus a subfolder tag when the
+// sections are grouped by URL subfolder instead of vertical · page-type.
+type MSection = SectionCard & { subfolder?: string | null };
+
+type SectionsResponse = {
+  region: string;
+  engine: string;
+  group_by?: GroupBy;
+  totals: { sections: number; pages: number; goldens: number; catalogued: number };
+  sections: MSection[];
+};
 
 type MentionRow = {
   id?: number;
@@ -71,15 +88,46 @@ type RunDetail = RunSummary & {
 
 type QueueItem = { url: string; state: "pending" | "running" | "done" | "failed"; note?: string };
 
+type BatchItem = {
+  url: string;
+  state: "pending" | "running" | "done" | "failed";
+  run_id: number | null;
+  mention_count: number | null;
+  error: string | null;
+  secs: number | null;
+};
+
+type BatchProgress = {
+  id: string;
+  status: "running" | "complete";
+  total: number;
+  done: number;
+  ok: number;
+  fail: number;
+  skipped_complete: number;
+  concurrency: number;
+  items: BatchItem[];
+};
+
+type BatchInfo = {
+  total: number;
+  done: number;
+  ok: number;
+  fail: number;
+  skipped: number;
+  status: "running" | "complete";
+};
+
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
 const METHOD_COLOR: Record<string, string> = { lexicon: "green", link: "blue", llm: "purple" };
-// Dot colours for the de-pilled Methods column (hex, not AntD palette names).
 const METHOD_DOT: Record<string, string> = { lexicon: "#16a34a", link: "#2563eb", llm: "#9333ea" };
 const CONTAINER_COLOR: Record<string, string> = {
   body: "default", card: "gold", faq: "cyan", methodology: "geekblue", table: "magenta",
   ask_the_expert: "orange", article_section: "default", accordion: "volcano",
 };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function shortUrl(url: string): string {
   try {
@@ -94,27 +142,145 @@ function mentionKey(r: MentionRow): string {
   return String(r.id ?? `${r.seg_idx}-${r.char_start}-${r.surface_text}`);
 }
 
+// Coverage = fraction of a section's pages that have a complete mentions run.
+function coverageOf(s: SectionCard): number {
+  const g = groupCounts(s.status_counts);
+  return s.total_pages ? g.catalogued / s.total_pages : 0;
+}
+
+// ─── coverage ring ──────────────────────────────────────────────────────────────
+function CoverageRing({ pct }: { pct: number }) {
+  const size = 50, stroke = 5, r = (size - stroke) / 2, c = 2 * Math.PI * r;
+  const done = pct >= 1;
+  const col = done ? "#15803d" : pct > 0 ? "#ea580c" : "#cbd5e1";
+  return (
+    <div style={{ position: "relative", width: size, height: size, flexShrink: 0 }}>
+      <svg width={size} height={size}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#f1eae4" strokeWidth={stroke} />
+        <circle
+          cx={size / 2} cy={size / 2} r={r} fill="none" stroke={col} strokeWidth={stroke}
+          strokeDasharray={c} strokeDashoffset={c * (1 - pct)} strokeLinecap="round"
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        />
+      </svg>
+      <div style={{
+        position: "absolute", inset: 0, display: "flex", flexDirection: "column",
+        alignItems: "center", justifyContent: "center", lineHeight: 1,
+      }}>
+        <span style={{ fontSize: 12.5, fontWeight: 800, color: "#1e293b" }}>{Math.round(pct * 100)}</span>
+        <span style={{ fontSize: 9, color: "#94a3b8" }}>%</span>
+      </div>
+    </div>
+  );
+}
+
+// ─── section tile ─────────────────────────────────────────────────────────────
+function SectionTile({
+  s, onCatalogue, onRecatalogue, onOpen, busyRemaining, busyRecat,
+}: {
+  s: SectionCard;
+  onCatalogue: () => void;
+  onRecatalogue: () => void;
+  onOpen: () => void;
+  busyRemaining: boolean;
+  busyRecat: boolean;
+}) {
+  const pct = coverageOf(s);
+  const g = groupCounts(s.status_counts);
+  const remaining = g.todo;
+  const catalogued = g.catalogued;
+  return (
+    <div
+      className="cx-card"
+      style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12, borderRadius: 14 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 12, cursor: "pointer" }} onClick={onOpen}>
+        <CoverageRing pct={pct} />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: "#1e1b16", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {s.label}
+          </div>
+          <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 2 }}>
+            {s.total_pages} page{s.total_pages === 1 ? "" : "s"} · {catalogued} catalogued
+          </div>
+        </div>
+      </div>
+      <StatusFunnel counts={s.status_counts} total={s.total_pages} compact />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <Button
+          size="small"
+          icon={<ThunderboltOutlined />}
+          disabled={remaining === 0}
+          loading={busyRemaining}
+          onClick={onCatalogue}
+        >
+          {remaining === 0 ? "All catalogued" : `Catalogue remaining (${remaining})`}
+        </Button>
+        <Tooltip title="Re-run the mentions pipeline on every page in this sub-section, including ones already catalogued.">
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined />}
+            disabled={s.total_pages === 0}
+            loading={busyRecat}
+            onClick={onRecatalogue}
+          >
+            Re-catalogue all
+          </Button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
 // ─── page ─────────────────────────────────────────────────────────────────────
 
 export default function MentionsPage() {
-  // Hook-based message so it picks up the ConfigProvider theme (the static
-  // `message.*` API throws the "Static function can not consume context"
-  // console warning and renders unthemed).
   const [msg, msgContextHolder] = message.useMessage();
+  const [modal, modalContextHolder] = Modal.useModal();
+
+  // ── dashboard state ──
+  const [region, setRegion] = useState<Region>("us");
+  const [groupBy, setGroupBy] = useState<GroupBy>("vertical");
+  const [sections, setSections] = useState<SectionsResponse | null>(null);
+  const [sectionsLoading, setSectionsLoading] = useState(false);
+  const [q, setQ] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [catBusy, setCatBusy] = useState<string | null>(null);
+
+  // ── ad-hoc paste drawer + batch state ──
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [urlText, setUrlText] = useState("");
   const [useLlm, setUseLlm] = useState(true);
   const [forceLive, setForceLive] = useState(false);
+  const [concurrency, setConcurrency] = useState(8);
+  const [skipComplete, setSkipComplete] = useState(true);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [running, setRunning] = useState(false);
+  const [batchInfo, setBatchInfo] = useState<BatchInfo | null>(null);
 
+  // ── run detail viewer ──
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-
-  // Overview-first UI: brands overview → click a brand → drill-down.
   const [view, setView] = useState<"overview" | "all">("overview");
   const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
+
+  // ── loaders ──
+  const loadSections = useCallback(async (rg: Region) => {
+    setSectionsLoading(true);
+    try {
+      const r = await axios.get(`${API_BASE}/mentions-api/sections`, { params: { region: rg, group_by: groupBy } });
+      setSections(r.data);
+    } catch {
+      setSections(null);
+    } finally {
+      setSectionsLoading(false);
+    }
+  }, [groupBy]);
+
+  useEffect(() => { loadSections(region); }, [region, loadSections]);
 
   const loadRuns = useCallback(async () => {
     setRunsLoading(true);
@@ -128,9 +294,7 @@ export default function MentionsPage() {
     }
   }, [msg]);
 
-  useEffect(() => {
-    loadRuns();
-  }, [loadRuns]);
+  useEffect(() => { loadRuns(); }, [loadRuns]);
 
   const showDetail = useCallback((d: RunDetail) => {
     setDetail(d);
@@ -153,56 +317,169 @@ export default function MentionsPage() {
     [showDetail, msg],
   );
 
-  const runExtraction = useCallback(async () => {
-    const urls = urlText
-      .split(/\s+/)
-      .map((u) => u.trim())
-      .filter((u) => u.startsWith("http"));
-    if (!urls.length) {
-      msg.warning("Enter at least one http(s) URL");
+  // Map a batch progress payload → the drawer queue rows + the top summary banner.
+  const applyBatch = useCallback((d: BatchProgress) => {
+    setQueue(
+      (d.items || []).slice(0, 300).map((it) => ({
+        url: it.url,
+        state: it.state,
+        note:
+          it.state === "failed"
+            ? it.error || "failed"
+            : it.state === "done"
+              ? `${it.mention_count ?? 0} mentions${it.secs != null ? ` in ${it.secs}s` : ""}`
+              : undefined,
+      })),
+    );
+    setBatchInfo({
+      total: d.total,
+      done: d.done,
+      ok: d.ok,
+      fail: d.fail,
+      skipped: d.skipped_complete,
+      status: d.status,
+    });
+  }, []);
+
+  // Poll a running batch until the server marks it complete. Refresh coverage
+  // rings + recent runs periodically so the dashboard fills in live.
+  const pollBatch = useCallback(
+    async (batchId: string, opts?: { openDetail?: boolean }) => {
+      setRunning(true);
+      let openedDetail = !(opts?.openDetail);
+      let ticks = 0;
+      for (;;) {
+        await sleep(2000);
+        let d: BatchProgress;
+        try {
+          d = (await axios.get(`${API_BASE}/mentions-api/batch/${batchId}`)).data;
+        } catch {
+          continue; // transient — keep polling
+        }
+        applyBatch(d);
+        if (!openedDetail) {
+          const fd = (d.items || []).find((it) => it.state === "done" && it.run_id);
+          if (fd?.run_id) { openedDetail = true; loadDetail(fd.run_id); }
+        }
+        if (++ticks % 5 === 0) loadSections(region);   // ~every 10s
+        if (d.status === "complete") break;
+      }
+      setRunning(false);
+      loadSections(region);
+      loadRuns();
+    },
+    [applyBatch, loadDetail, loadSections, loadRuns, region],
+  );
+
+  // Enqueue a mentions batch for a dashboard scope (region / vertical / sub-section).
+  // Mirrors the content catalogue's workspace-det "Catalogue remaining" flow: the
+  // backend computes the outstanding URLs and fans them out; we just poll.
+  const runCatalogue = useCallback(
+    async (
+      scope: { vertical?: string; page_type?: string; subfolder?: string } | null,
+      busyKey: string,
+      label: string,
+      mode: "remaining" | "all",
+      confirmed = false,
+    ) => {
+      const body: Record<string, unknown> = {
+        region, mode, confirm: confirmed, concurrency, use_llm: useLlm,
+      };
+      if (scope?.vertical !== undefined) body.vertical = scope.vertical;
+      if (scope?.page_type !== undefined) body.page_type = scope.page_type;
+      if (scope?.subfolder !== undefined) body.subfolder = scope.subfolder;
+      const verb = mode === "all" ? "Re-catalogue" : "Catalogue";
+      setCatBusy(busyKey);
+      try {
+        const d = (await axios.post(`${API_BASE}/mentions-api/sections/catalogue-remaining`, body)).data;
+        if (d.needs_confirm) {
+          setCatBusy(null);
+          modal.confirm({
+            title: `${verb} ${d.remaining} pages?`,
+            content: `Queues ${d.remaining} ${label} through the mentions pipeline (~90s each, ${concurrency} in parallel). Runs in the background — you can keep working.`,
+            okText: "Queue them",
+            onOk: () => runCatalogue(scope, busyKey, label, mode, true),
+          });
+          return;
+        }
+        if (!d.queued) {
+          msg.info(mode === "all"
+            ? "Nothing to queue — everything is already in flight."
+            : "Nothing to queue — everything is already catalogued or in flight.");
+          return;
+        }
+        msg.success(`Queued ${d.queued} page${d.queued === 1 ? "" : "s"} for ${mode === "all" ? "re-cataloguing" : "cataloguing"}.`);
+        setBatchInfo(null);
+        if (d.batch_id) pollBatch(d.batch_id, { openDetail: true });
+      } catch {
+        msg.error("Failed to queue cataloguing.");
+      } finally {
+        setCatBusy(null);
+      }
+    },
+    [region, concurrency, useLlm, modal, msg, pollBatch],
+  );
+
+  // Ad-hoc paste flow (the drawer): POST /batch then poll.
+  const runPasteBatch = useCallback(async () => {
+    const urls = urlText.split(/\s+/).map((u) => u.trim()).filter((u) => u.startsWith("http"));
+    if (!urls.length) { msg.warning("Enter at least one http(s) URL"); return; }
+    setRunning(true);
+    setBatchInfo(null);
+    setQueue(urls.map((url) => ({ url, state: "pending" })));
+    let batchId: string;
+    try {
+      const d0: BatchProgress = (await axios.post(`${API_BASE}/mentions-api/batch`, {
+        urls, use_llm: useLlm, force_live: forceLive, concurrency, skip_complete: skipComplete,
+      })).data;
+      batchId = d0.id;
+      applyBatch(d0);
+      if (d0.skipped_complete > 0) {
+        msg.info(`${d0.skipped_complete} URL(s) already complete — skipped. Running ${d0.total}.`);
+      }
+      if (!d0.total) { setRunning(false); return; }
+    } catch (e: unknown) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string };
+      msg.error(err?.response?.data?.detail || err?.message || "Failed to start batch");
+      setRunning(false);
       return;
     }
-    setRunning(true);
-    setQueue(urls.map((url) => ({ url, state: "pending" })));
+    pollBatch(batchId, { openDetail: true });
+  }, [urlText, useLlm, forceLive, concurrency, skipComplete, applyBatch, msg, pollBatch]);
 
-    // Sequential on purpose: Scrapy parse + optional LLM sweep are heavy, and
-    // this is a dev/testing surface, not the 15k-page batch path.
-    for (let i = 0; i < urls.length; i++) {
-      setQueue((q) => q.map((it, j) => (j === i ? { ...it, state: "running" } : it)));
-      try {
-        const res = await axios.post(
-          `${API_BASE}/mentions-api/extract`,
-          { url: urls[i], use_llm: useLlm, force_live: forceLive },
-          { timeout: 600_000 },
-        );
-        const d: RunDetail = res.data;
-        const failed = d.status === "failed";
-        setQueue((q) =>
-          q.map((it, j) =>
-            j === i
-              ? {
-                  ...it,
-                  state: failed ? "failed" : "done",
-                  note: failed
-                    ? d.error || "failed"
-                    : `${d.mention_count} mentions in ${((d.duration_ms || 0) / 1000).toFixed(1)}s`,
-                }
-              : it,
-          ),
-        );
-        if (!failed) showDetail(d);
-      } catch (e: unknown) {
-        const err = e as { response?: { data?: { detail?: string } }; message?: string };
-        const msg = err?.response?.data?.detail || err?.message || String(e);
-        setQueue((q) => q.map((it, j) => (j === i ? { ...it, state: "failed", note: msg } : it)));
-      }
+  // ─── derived: sections grouped by vertical ──────────────────────────────────
+  const allSections = sections?.sections || [];
+  const filtered = useMemo(
+    () => allSections.filter((s) => !q.trim() || s.label.toLowerCase().includes(q.trim().toLowerCase())),
+    [allSections, q],
+  );
+  const totalRemaining = allSections.reduce((acc, s) => acc + groupCounts(s.status_counts).todo, 0);
+
+  const grouped = useMemo(() => {
+    const m = new Map<string, SectionCard[]>();
+    for (const s of filtered) {
+      const key = s.vertical || "—";
+      const arr = m.get(key);
+      if (arr) arr.push(s); else m.set(key, [s]);
     }
-    setRunning(false);
-    loadRuns();
-  }, [urlText, useLlm, forceLive, loadRuns, showDetail, msg]);
+    return Array.from(m.entries())
+      .map(([vertical, subs]) => {
+        const total_pages = subs.reduce((a, s) => a + s.total_pages, 0);
+        const remaining = subs.reduce((a, s) => a + groupCounts(s.status_counts).todo, 0);
+        const catalogued = subs.reduce((a, s) => a + groupCounts(s.status_counts).catalogued, 0);
+        return { vertical, subs, total_pages, remaining, catalogued };
+      })
+      .sort((a, b) => b.remaining - a.remaining || b.total_pages - a.total_pages || a.vertical.localeCompare(b.vertical));
+  }, [filtered]);
+
+  const toggleCollapse = (vertical: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(vertical)) next.delete(vertical); else next.add(vertical);
+      return next;
+    });
 
   // ─── derived data for the drill-down ────────────────────────────────────────
-
   const brandMentions = useMemo<MentionRow[]>(() => {
     if (!detail || !selectedBrand) return [];
     return (detail.mentions || []).filter((m) => (m.brand_name || "(unknown)") === selectedBrand);
@@ -221,7 +498,6 @@ export default function MentionsPage() {
   const brandLinks = useMemo(() => brandMentions.filter((m) => m.link_url), [brandMentions]);
 
   // ─── tables ─────────────────────────────────────────────────────────────────
-
   const runColumns: ColumnsType<RunSummary> = useMemo(
     () => [
       { title: "#", dataIndex: "id", width: 60 },
@@ -409,7 +685,6 @@ export default function MentionsPage() {
     [],
   );
 
-  // Drill-down table: brand column is redundant there.
   const brandMentionColumns = useMemo(
     () => mentionColumns.filter((c) => c.title !== "Brand"),
     [mentionColumns],
@@ -417,9 +692,84 @@ export default function MentionsPage() {
 
   const debug = (detail?.debug || {}) as Record<string, unknown>;
 
+  // ─── batch progress banner ──────────────────────────────────────────────────
+  const batchBanner = batchInfo && (running || batchInfo.status === "running" || batchInfo.done < batchInfo.total) ? (
+    <Alert
+      type={batchInfo.status === "complete" ? "success" : "info"}
+      showIcon
+      style={{ marginBottom: 16 }}
+      message={
+        <Space size={14} wrap>
+          <Text strong>{batchInfo.done}/{batchInfo.total} pages</Text>
+          <Text style={{ color: "#16a34a" }}>ok {batchInfo.ok}</Text>
+          <Text style={{ color: batchInfo.fail ? "#dc2626" : "#94a3b8" }}>fail {batchInfo.fail}</Text>
+          {batchInfo.skipped > 0 && <Text type="secondary">skipped {batchInfo.skipped}</Text>}
+          <Tag color={batchInfo.status === "complete" ? "green" : "blue"}>
+            {batchInfo.status === "complete" ? "done" : "running"}
+          </Tag>
+          {batchInfo.status !== "complete" && <Text type="secondary" style={{ fontSize: 12 }}>coverage updates as pages finish</Text>}
+        </Space>
+      }
+    />
+  ) : null;
+
+  // ─── section grid ───────────────────────────────────────────────────────────
+  const renderGroup = (g: { vertical: string; subs: SectionCard[]; total_pages: number; remaining: number; catalogued: number }) => {
+    const realVertical = g.vertical !== "—";
+    const isCollapsed = collapsed.has(g.vertical);
+    return (
+      <div key={g.vertical}>
+        <div style={{
+          display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap",
+          padding: "10px 14px", background: "#fff7f2", border: "1px solid #fde3d3",
+          borderRadius: 12, marginBottom: 12,
+        }}>
+          <span
+            onClick={() => toggleCollapse(g.vertical)}
+            style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}
+          >
+            {isCollapsed ? <RightOutlined /> : <DownOutlined />}
+            <span style={{ fontSize: 16, fontWeight: 800, color: "#1e1b16" }}>{g.vertical}</span>
+          </span>
+          <span style={{ fontSize: 12, color: "#94a3b8" }}>
+            {g.subs.length} sub-section{g.subs.length === 1 ? "" : "s"} · {g.total_pages} page{g.total_pages === 1 ? "" : "s"} · {g.catalogued} catalogued
+          </span>
+          {realVertical && (
+            <Space style={{ marginLeft: "auto" }}>
+              <Button
+                size="small" type="primary" icon={<ThunderboltOutlined />}
+                disabled={g.remaining === 0}
+                loading={catBusy === `sec:${g.vertical}`}
+                onClick={() => runCatalogue({ vertical: g.vertical }, `sec:${g.vertical}`, `${g.vertical} pages`, "remaining")}
+              >
+                {g.remaining === 0 ? "All catalogued" : `Catalogue section (${g.remaining})`}
+              </Button>
+            </Space>
+          )}
+        </div>
+        {!isCollapsed && (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14 }}>
+            {g.subs.map((s) => (
+              <SectionTile
+                key={s.key}
+                s={s}
+                onCatalogue={() => runCatalogue({ vertical: s.vertical || "", page_type: s.page_type || "" }, s.key, `${s.label} pages`, "remaining")}
+                onRecatalogue={() => runCatalogue({ vertical: s.vertical || "", page_type: s.page_type || "" }, `${s.key}:all`, `${s.label} pages`, "all")}
+                onOpen={() => { setQ(s.label); }}
+                busyRemaining={catBusy === s.key}
+                busyRecat={catBusy === `${s.key}:all`}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <ConfigProvider theme={{ token: { colorPrimary: "#ea580c", borderRadius: 10 } }}>
     {msgContextHolder}
+    {modalContextHolder}
     <div className="cx-scope cx-ember cx-row-zebra" style={{ maxWidth: 1500, margin: "0 auto", padding: "28px 24px 48px" }}>
       <div className="cx-hero" style={{ padding: "20px 24px", marginBottom: 18 }}>
         <span className="cx-eyebrow">Mentions</span>
@@ -427,61 +777,87 @@ export default function MentionsPage() {
           Editorial <span className="cx-gradient-text">Mentions</span>
         </h1>
         <Text style={{ fontSize: 13, color: "#64748b" }}>
-          Brand &amp; product mentions in editorial content — Scrapy segments → lexicon + links + LLM sweep.
+          Catalogue brand &amp; product mentions across the editorial inventory — pick a section and run the pipeline.
         </Text>
       </div>
 
-      <Row gutter={16}>
-        {/* ── left: input + recent runs ── */}
-        <Col xs={24} lg={8}>
-          <Card size="small" className="cx-card" title="Extract pages" style={{ marginBottom: 16 }}>
-            <TextArea
-              rows={5}
-              placeholder={"One URL per line, e.g.\nhttps://www.forbes.com/advisor/credit-cards/best/travel/"}
-              value={urlText}
-              onChange={(e) => setUrlText(e.target.value)}
-              disabled={running}
-            />
-            <Space style={{ marginTop: 10 }} wrap>
-              <Checkbox checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} disabled={running}>
-                LLM sweep (pass C)
-              </Checkbox>
-              <Checkbox checked={forceLive} onChange={(e) => setForceLive(e.target.checked)} disabled={running}>
-                Force live fetch
-              </Checkbox>
-            </Space>
-            <div style={{ marginTop: 10 }}>
-              <Button
-                className="cx-btn-gradient"
-                icon={<PlayCircleOutlined />}
-                onClick={runExtraction}
-                loading={running}
-                block
-              >
-                {running ? "Extracting…" : "Extract mentions"}
-              </Button>
-            </div>
-            {queue.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                {queue.map((it, i) => (
-                  <div key={i} style={{ fontSize: 12, marginBottom: 4, display: "flex", gap: 6 }}>
-                    <Tag
-                      color={
-                        it.state === "done" ? "green" : it.state === "failed" ? "red"
-                        : it.state === "running" ? "blue" : "default"
-                      }
-                      style={{ minWidth: 64, textAlign: "center" }}
-                    >
-                      {it.state}
-                    </Tag>
-                    <Text ellipsis style={{ flex: 1 }} title={it.url}>{shortUrl(it.url)}</Text>
-                    {it.note && <Text type="secondary">{it.note}</Text>}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
+      {/* ── dashboard toolbar ── */}
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+        <Segmented
+          value={region}
+          onChange={(v) => setRegion(v as Region)}
+          options={[
+            { label: "US", value: "us" }, { label: "UK", value: "uk" },
+            { label: "CA", value: "ca" }, { label: "AU", value: "au" }, { label: "All", value: "all" },
+          ]}
+        />
+        <Tooltip title="Group tiles by editorial vertical · page-type, or by URL subfolder (credit-cards, banking, health …).">
+          <Segmented
+            value={groupBy}
+            onChange={(v) => setGroupBy(v as GroupBy)}
+            options={[
+              { label: "By vertical", value: "vertical" },
+              { label: "By subfolder", value: "subfolder" },
+            ]}
+          />
+        </Tooltip>
+        <Input
+          allowClear prefix={<SearchOutlined />} placeholder="Filter sections"
+          value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 240 }}
+        />
+        {sections && (
+          <Space size={20} style={{ marginLeft: 4 }}>
+            <Summary n={sections.totals.catalogued} label="catalogued" />
+            <Summary n={sections.totals.pages} label="pages" />
+            <Summary n={sections.totals.sections} label="sections" />
+          </Space>
+        )}
+        <Space style={{ marginLeft: "auto" }}>
+          <Button icon={<CloudUploadOutlined />} onClick={() => setDrawerOpen(true)}>
+            Paste URLs
+          </Button>
+          <Button icon={<ReloadOutlined />} onClick={() => loadSections(region)} loading={sectionsLoading} />
+          <Button
+            type="primary" className="cx-btn-gradient" icon={<ThunderboltOutlined />}
+            disabled={totalRemaining === 0}
+            loading={catBusy === "__all__"}
+            onClick={() => runCatalogue(null, "__all__", `pages across ${region.toUpperCase()}`, "remaining")}
+          >
+            {totalRemaining === 0 ? "Everything catalogued" : `Catalogue everything remaining (${totalRemaining})`}
+          </Button>
+        </Space>
+      </div>
 
+      {batchBanner}
+
+      {/* ── section grid ── */}
+      {sectionsLoading && !sections ? (
+        <div style={{ textAlign: "center", padding: 80 }}><Spin /></div>
+      ) : filtered.length === 0 ? (
+        <Card className="cx-card"><Empty description="No sections in this region" /></Card>
+      ) : groupBy === "subfolder" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 14, opacity: sectionsLoading ? 0.6 : 1 }}>
+          {filtered.map((s) => (
+            <SectionTile
+              key={s.key}
+              s={s}
+              onCatalogue={() => runCatalogue({ subfolder: s.subfolder || "" }, s.key, `${s.label} pages`, "remaining")}
+              onRecatalogue={() => runCatalogue({ subfolder: s.subfolder || "" }, `${s.key}:all`, `${s.label} pages`, "all")}
+              onOpen={() => { setQ(s.label); }}
+              busyRemaining={catBusy === s.key}
+              busyRecat={catBusy === `${s.key}:all`}
+            />
+          ))}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 22, opacity: sectionsLoading ? 0.6 : 1 }}>
+          {grouped.map(renderGroup)}
+        </div>
+      )}
+
+      {/* ── recent runs + run detail ── */}
+      <Row gutter={16} style={{ marginTop: 26 }}>
+        <Col xs={24} lg={8}>
           <Card
             size="small"
             className="cx-card"
@@ -496,20 +872,17 @@ export default function MentionsPage() {
               dataSource={runs}
               pagination={{ pageSize: 10, size: "small" }}
               onRow={(r: RunSummary) => ({ onClick: () => loadDetail(r.id), style: { cursor: "pointer" } })}
-              rowClassName={(r: RunSummary) =>
-                detail && r.id === detail.id ? "ant-table-row-selected" : ""
-              }
+              rowClassName={(r: RunSummary) => (detail && r.id === detail.id ? "ant-table-row-selected" : "")}
             />
           </Card>
         </Col>
 
-        {/* ── right: run detail ── */}
         <Col xs={24} lg={16}>
           {detailLoading ? (
             <Card className="cx-card"><div className="cx-loading" /></Card>
           ) : !detail ? (
             <Card className="cx-card">
-              <Empty description="Run an extraction or pick a recent run to see mentions" />
+              <Empty description="Pick a recent run to see its mentions, or catalogue a section above" />
             </Card>
           ) : (
             <>
@@ -520,25 +893,15 @@ export default function MentionsPage() {
                       Run #{detail.id}
                       <span style={{ margin: "0 6px" }}>·</span>
                       <span style={{ color: detail.status === "complete" ? "#16a34a" : "#dc2626" }}>{detail.status}</span>
-                      {detail.source && (
-                        <>
-                          <span style={{ margin: "0 6px" }}>·</span>
-                          {detail.source}
-                        </>
-                      )}
-                      {detail.duration_ms != null && (
-                        <>
-                          <span style={{ margin: "0 6px" }}>·</span>
-                          {(detail.duration_ms / 1000).toFixed(1)}s
-                        </>
-                      )}
+                      {detail.source && (<><span style={{ margin: "0 6px" }}>·</span>{detail.source}</>)}
+                      {detail.duration_ms != null && (<><span style={{ margin: "0 6px" }}>·</span>{(detail.duration_ms / 1000).toFixed(1)}s</>)}
                     </div>
                     <a href={detail.url} target="_blank" rel="noreferrer" style={{ fontSize: 15, fontWeight: 700, color: "#0f172a" }}>
                       {shortUrl(detail.url)} <ExportOutlined style={{ fontSize: 12, color: "#94a3b8" }} />
                     </a>
                   </div>
                   {detail.status === "complete" && detail.mention_count > 0 && (
-                    <Link href={`/mentions/highlight/${detail.id}`} target="_blank">
+                    <Link href={`/content/mentions/highlight/${detail.id}`} target="_blank">
                       <Button className="cx-btn-gradient" size="small" icon={<HighlightOutlined />}>
                         Highlight on page
                       </Button>
@@ -569,17 +932,12 @@ export default function MentionsPage() {
               </Card>
 
               {selectedBrand ? (
-                /* ── brand drill-down ── */
                 <Card
                   size="small"
                   className="cx-card"
                   title={
                     <Space>
-                      <Button
-                        size="small"
-                        icon={<ArrowLeftOutlined />}
-                        onClick={() => setSelectedBrand(null)}
-                      >
+                      <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => setSelectedBrand(null)}>
                         Brands
                       </Button>
                       <Text strong style={{ fontSize: 15 }}>{selectedBrand}</Text>
@@ -609,7 +967,6 @@ export default function MentionsPage() {
                   />
                 </Card>
               ) : (
-                /* ── overview / all mentions ── */
                 <Card
                   size="small"
                   className="cx-card"
@@ -652,7 +1009,83 @@ export default function MentionsPage() {
           )}
         </Col>
       </Row>
+
+      {/* ── ad-hoc URL paste drawer ── */}
+      <Drawer
+        title="Catalogue specific URLs"
+        placement="right"
+        width={460}
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+      >
+        <Text type="secondary" style={{ fontSize: 12.5 }}>
+          For one-off runs. Most cataloguing is better done from the section grid.
+        </Text>
+        <TextArea
+          rows={6}
+          style={{ marginTop: 12 }}
+          placeholder={"One URL per line, e.g.\nhttps://www.forbes.com/advisor/credit-cards/best/travel/"}
+          value={urlText}
+          onChange={(e) => setUrlText(e.target.value)}
+          disabled={running}
+        />
+        <Space style={{ marginTop: 10 }} wrap>
+          <Checkbox checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} disabled={running}>
+            LLM sweep (pass C)
+          </Checkbox>
+          <Checkbox checked={forceLive} onChange={(e) => setForceLive(e.target.checked)} disabled={running}>
+            Force live fetch
+          </Checkbox>
+          <Checkbox checked={skipComplete} onChange={(e) => setSkipComplete(e.target.checked)} disabled={running}>
+            Skip already-complete
+          </Checkbox>
+        </Space>
+        <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 8 }}>
+          <Text style={{ fontSize: 12, color: "#64748b" }}>Concurrency</Text>
+          <InputNumber
+            min={1} max={40} value={concurrency}
+            onChange={(v) => setConcurrency(typeof v === "number" ? v : 8)}
+            disabled={running} size="small" style={{ width: 72 }}
+          />
+          <Text type="secondary" style={{ fontSize: 11 }}>parallel pages</Text>
+        </div>
+        <Button
+          className="cx-btn-gradient"
+          icon={<PlayCircleOutlined />}
+          onClick={runPasteBatch}
+          loading={running}
+          block
+          style={{ marginTop: 14 }}
+        >
+          {running ? "Extracting…" : "Extract mentions"}
+        </Button>
+        {queue.length > 0 && (
+          <div style={{ marginTop: 14 }}>
+            {queue.map((it, i) => (
+              <div key={i} style={{ fontSize: 12, marginBottom: 4, display: "flex", gap: 6 }}>
+                <Tag
+                  color={it.state === "done" ? "green" : it.state === "failed" ? "red" : it.state === "running" ? "blue" : "default"}
+                  style={{ minWidth: 64, textAlign: "center" }}
+                >
+                  {it.state}
+                </Tag>
+                <Text ellipsis style={{ flex: 1 }} title={it.url}>{shortUrl(it.url)}</Text>
+                {it.note && <Text type="secondary">{it.note}</Text>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Drawer>
     </div>
     </ConfigProvider>
+  );
+}
+
+function Summary({ n, label }: { n: number; label: string }) {
+  return (
+    <div style={{ textAlign: "center" }}>
+      <div style={{ fontSize: 20, fontWeight: 800, color: "#1e1b16" }}>{n.toLocaleString()}</div>
+      <div style={{ fontSize: 10.5, color: "#94a3b8", textTransform: "uppercase", letterSpacing: 0.4 }}>{label}</div>
+    </div>
   );
 }
