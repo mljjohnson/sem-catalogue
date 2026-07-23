@@ -24,7 +24,9 @@ import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ExperimentOutlined, ReloadOutlined } from "@ant-design/icons";
 import Link from "next/link";
 import axios from "axios";
-import { API_BASE } from "@/src/lib/api";
+import { getApiBase } from "@/src/lib/api";
+
+const API_BASE = getApiBase();
 
 const { Text } = Typography;
 
