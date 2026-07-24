@@ -433,22 +433,38 @@ def get_daily_metrics(d: Optional[str] = Query(default=None)) -> Dict[str, Any]:
                 has_crawler_run = True
                 crawler_stats = stats["crawler"]
                 if isinstance(crawler_stats, dict):
-                    marked = crawler_stats.get("marked_for_recatalogue", 0)
+                    # Nested A3 shape: mark counts live under sem / sem_recatalogue
+                    # (flat aliases also kept for older readers).
+                    sem_mark = crawler_stats.get("sem") or crawler_stats.get(
+                        "sem_recatalogue"
+                    )
+                    mark_src = (
+                        sem_mark
+                        if isinstance(sem_mark, dict)
+                        else crawler_stats
+                    )
+                    # New key marked_standard; fall back to marked_normal
+                    if "marked_standard" in mark_src and "marked_normal" not in mark_src:
+                        mark_src = {
+                            **mark_src,
+                            "marked_normal": mark_src.get("marked_standard", 0),
+                        }
+                    marked = mark_src.get("marked_for_recatalogue", 0)
                     if isinstance(marked, (int, float)):
                         crawler_updated_count += int(marked)
                     # Extract CMS variant breakdown
-                    marked_normal = crawler_stats.get("marked_normal", 0)
-                    marked_cms = crawler_stats.get("marked_cms_variant", 0)
+                    marked_normal = mark_src.get("marked_normal", 0)
+                    marked_cms = mark_src.get("marked_cms_variant", 0)
                     if isinstance(marked_normal, (int, float)):
                         crawler_updated_normal += int(marked_normal)
                     if isinstance(marked_cms, (int, float)):
                         crawler_updated_cms_variant += int(marked_cms)
-                    marked_direct_add = crawler_stats.get("marked_direct_add", 0)
+                    marked_direct_add = mark_src.get("marked_direct_add", 0)
                     if isinstance(marked_direct_add, (int, float)):
                         crawler_updated_direct_add += int(marked_direct_add)
                     crawler_updated_direct_add_urls = _merge_url_lists(
                         crawler_updated_direct_add_urls,
-                        crawler_stats.get("marked_direct_add_urls", []),
+                        mark_src.get("marked_direct_add_urls", []),
                     )
 
         # Inventory deltas

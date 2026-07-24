@@ -75,7 +75,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 CATALOGUER_CONCURRENCY = 10
 CONTENT_CATALOGUE_CONCURRENCY = 10
-CONTENT_CATALOGUE_MAX_URLS = None  # None = no cap
+CONTENT_CATALOGUE_MAX_URLS = 10000
 ADS_TRAFFIC_DAYS = 3  # A7 overlap window (--days 3)
 ADS_INVENTORY_DAYS = 30  # A8 look-back for missing landing pages
 BRAND_REFRESH_SINCE_HOURS = 48
@@ -121,7 +121,7 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         metavar="N",
-        help="Optional cap on content URLs for C1 (default: no cap).",
+        help="Optional cap on content URLs for C1 (default: hardcoded CONTENT_CATALOGUE_MAX_URLS).",
     )
     p.add_argument(
         "--content-catalogue-concurrency",
