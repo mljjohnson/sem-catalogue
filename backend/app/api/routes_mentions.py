@@ -191,13 +191,34 @@ async def extract_and_persist(
     capped batch concurrency at the pool size and left VPN'd connections
     exposed for the whole extraction.
     """
-    result = await extract_mentions(
-        url,
-        use_llm=use_llm,
-        force_live=force_live,
-        model_override=model,
-        session=None,
-    )
+    try:
+        result = await extract_mentions(
+            url,
+            use_llm=use_llm,
+            force_live=force_live,
+            model_override=model,
+            session=None,
+        )
+    except Exception as e:  # noqa: BLE001
+        # The pipeline RAISED rather than returning a clean {"status": "failed"}
+        # dict — e.g. fetch_html's `RuntimeError("SCRAPINGBEE_API_KEY not
+        # configured")`, an S3/credential error, or an OpenAI failure. Without
+        # this guard the exception propagated out to the batch runner's _one(),
+        # which counted the item as "fail" but persisted NO MentionRun row — so
+        # the dashboard classified the URL as "untried" (no run) and the error
+        # was lost to the ephemeral in-memory batch. Synthesise a failed result
+        # so the code below writes a durable, inspectable failed run instead.
+        logger.exception("extract_and_persist: pipeline raised | url={}", url)
+        result = {
+            "url": url,
+            "status": "failed",
+            "source": None,
+            "error": f"{type(e).__name__}: {str(e)[:280]}",
+            "segments": [],
+            "mentions": [],
+            "debug": {"exception": type(e).__name__},
+            "duration_ms": None,
+        }
 
     debug = dict(result.get("debug") or {})
     if result["status"] == "failed":
