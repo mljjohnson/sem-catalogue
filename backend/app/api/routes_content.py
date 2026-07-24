@@ -318,6 +318,7 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
             "airtable_records": len(records),
             "considered": considered,
             "skipped_no_url": skipped_no_url,
+            "skipped_unchanged": skipped_unchanged,
             "rows_inserted": inserted,
             "rows_updated": updated,
             "rows_failed": update_errors,

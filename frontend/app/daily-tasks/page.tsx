@@ -322,11 +322,34 @@ export default function DailyTasksDashboard() {
       if (key === "from_backlog") return "Marked for Catalogue (from Backlog)";
       if (key === "from_direct_add") return "Catalogued (Direct Add Recatalogue)";
       if (key === "from_direct_add_urls") return "Direct Add URLs Catalogued";
-      // A3 SEM section
-      if (key === "crawler_pages_checked") return "Pages checked (Crawler API)";
-      if (key === "partner_hub_pages_checked") return "Pages checked (Partner Hubs)";
+      // Pillar / subsection titles
+      if (key === "sem" || key === "sem_recatalogue") return "1. SEM";
+      if (key === "content" || key === "content_recatalogue") return "2. Content";
+      if (key === "preflight") return "Preflight (connectors)";
+      if (key === "airtable_sem") return "Airtable (SEM)";
+      if (key === "airtable_content") return "Airtable (Content / SEO)";
+      if (key === "updated_urls_check") return "Updated URLs (Crawler + Partner Hubs)";
+      if (key === "google_ads_traffic" || key === "google_ads_sync") return "Google Ads traffic sync";
+      if (key === "ads_inventory_sync" || key === "ads_missing_to_sem") {
+        return "Google Ads → SEM inventory (missing LPs)";
+      }
+      if (key === "cataloguer") return "SEM cataloguer";
+      if (key === "content_catalogue" || key === "catalogue") return "Content catalogue";
+      if (key === "brand_refresh") return "Brand refresh";
+      if (key === "sessions_sync") return "SEM sessions (BQ)";
+      if (key === "content_sessions_sync") return "Content sessions (BQ)";
+      if (key === "shared") return "Shared / other";
+      // A3 SEM — source volumes
+      if (key === "crawler_pages_checked") return "Crawler API — page rows returned";
+      if (key === "partner_hub_pages_checked") return "Partner Hubs — page rows returned";
       if (key === "partner_hubs_skipped" || key === "partner_hub_skipped") return "Partner Hubs skipped";
       if (key === "partner_hubs_skip_reason" || key === "partner_hub_skip_reason") return "Partner Hubs skip reason";
+      if (key === "updated_unique_total") return "Unique updated URLs (both APIs combined)";
+      if (key === "updated_from_crawler") return "Unique updated — Crawler API";
+      if (key === "updated_from_partner_hub") return "Unique updated — Partner Hubs";
+      if (key === "updated_seen_in_both_apis") return "Unique updated — seen in BOTH APIs";
+      if (key === "updated_crawler_only") return "Unique updated — Crawler only";
+      if (key === "updated_partner_hub_only") return "Unique updated — Partner Hubs only";
       if (key === "updated_and_in_sem" || key === "found_in_db") return "Updated & found in SEM";
       if (key === "updated_and_in_sem_standard" || key === "found_in_db_normal") {
         return "Updated & in SEM — standard URLs";
@@ -349,13 +372,22 @@ export default function DailyTasksDashboard() {
       }
       if (key === "skipped_already_pending") return "Skipped — already pending";
       if (key === "missing_from_sem" || key === "not_in_sem") {
-        return "Updated but missing from SEM";
+        return "Missing from SEM (count)";
+      }
+      if (key === "missing_from_sem_urls" || key === "updated_urls_not_in_db") {
+        return "Missing from SEM — all URLs";
+      }
+      if (key === "missing_from_sem_via_crawler" || key === "not_found_in_db_crawler") {
+        return "Missing from SEM — via Crawler";
+      }
+      if (key === "missing_from_sem_via_partner_hub" || key === "not_found_in_db_partner_hub") {
+        return "Missing from SEM — via Partner Hubs";
       }
       if (key === "missing_from_sem_in_content" || key === "not_in_sem_but_in_content") {
-        return "Missing from SEM — found in Content";
+        return "Missing from SEM — but in Content DB";
       }
       if (key === "missing_from_sem_in_content_urls" || key === "not_in_sem_but_in_content_urls") {
-        return "URLs missing from SEM (in Content)";
+        return "URLs missing from SEM (in Content DB)";
       }
       if (key === "missing_from_both" || key === "not_in_sem_nor_content") {
         return "Missing from SEM and Content";
@@ -363,21 +395,39 @@ export default function DailyTasksDashboard() {
       if (key === "missing_from_both_urls" || key === "not_in_sem_nor_content_urls") {
         return "URLs missing from SEM and Content";
       }
-      // A3 Content section
-      if (key === "marked_urls" || key === "content_marked_urls") return "Content URLs marked";
+      // A3 Content
+      if (key === "updated_unique_seen") return "Unique updated URLs seen (from APIs)";
+      if (key === "found_in_content") return "Updated & found in Content DB";
+      if (key === "found_in_content_urls") return "Updated URLs found in Content DB";
+      if (key === "not_in_content") return "Updated but not in Content DB";
+      if (key === "marked_urls" || key === "content_marked_urls") return "Content URLs marked for recatalogue";
       if (key === "content_marked_for_recatalogue") return "Marked for recatalogue";
       if (key === "content_skipped_already_pending") return "Skipped — already pending";
-      // Section titles
-      if (key === "sem" || key === "sem_recatalogue") return "1. SEM";
-      if (key === "content" || key === "content_recatalogue") return "2. Content";
+      // Ads → SEM
+      if (key === "scope") return "Scope";
+      if (key === "missing_found") return "Missing Ads LPs found";
+      if (key === "missing_urls") return "Missing Ads LP URLs";
+      if (key === "marked_for_catalogue") return "Marked for SEM catalogue";
+      if (key === "urls_marked_for_catalogue") return "URLs marked for SEM catalogue";
+      if (key === "page_ids_sample") return "New page_id sample";
+      if (key === "note") return "Note";
+      // Preflight
+      if (key === "ok") return "Gate passed";
+      if (key === "counts") return "Status counts";
+      if (key === "blocking") return "Blocking failures";
+      if (key === "results") return "All connector checks";
+      // Airtable
+      if (key === "total_airtable") return "Airtable records fetched";
+      if (key === "airtable_records") return "Airtable records fetched";
+      if (key === "rows_inserted") return "Rows inserted";
+      if (key === "rows_updated") return "Rows updated";
+      if (key === "skipped_unchanged") return "Skipped — unchanged";
+      if (key === "skipped_no_url") return "Skipped — no URL";
+      if (key === "new_urls_list") return "New SEM URLs added";
       if (key === "discovery") return "Sources checked";
-      if (key === "crawler" || key === "updates_check") return "A3: Updated URLs Check";
-      // Hide legacy noisy keys via label still (filtering drops most)
-      if (key === "updated_urls_not_in_db") return "URLs missing from SEM";
-      if (key === "not_found_in_db_crawler") return "Missing from SEM (via Crawler)";
-      if (key === "not_found_in_db_partner_hub") return "Missing from SEM (via Partner Hubs)";
-      if (key === "not_found_in_db_normal") return "Missing from SEM — standard URLs";
-      if (key === "not_found_in_db_cms_variant") return "Missing from SEM — CMS variants";
+      if (key === "crawler" || key === "updates_check") return "Updated URLs Check";
+      if (key === "airtable") return "Airtable";
+      if (key === "content_airtable") return "Airtable (Content / SEO)";
       return formatLabel(key);
     };
 
@@ -401,6 +451,10 @@ export default function DailyTasksDashboard() {
       "content_marked_urls",
       "content_skipped_already_pending",
       "marked_urls",
+      "found_in_content",
+      "found_in_content_urls",
+      "not_in_content",
+      "updated_unique_seen",
     ]);
 
     // Legacy noisy keys we no longer show (replaced by clearer SEM/Content split)
@@ -411,7 +465,6 @@ export default function DailyTasksDashboard() {
       "not_found_in_db_cms_variant",
       "not_found_in_db_crawler",
       "not_found_in_db_partner_hub",
-      "updated_urls_not_in_db",
       "updated_urls_found_in_db",
       "from_crawler_only",
       "from_partner_hub_only",
@@ -420,58 +473,202 @@ export default function DailyTasksDashboard() {
       "marked_from_partner_hub_only",
       "marked_from_both_sources",
       "discovery",
+      "version",
     ]);
 
-    const groupLegacyA3Flat = (obj: Record<string, any>): Record<string, any> | null => {
-      // Already nested as sem/content (new) or sem_recatalogue/content_recatalogue
-      if (isPlainObject(obj.sem) || isPlainObject(obj.sem_recatalogue)) return null;
+    const extractA3Parts = (obj: Record<string, any>): { sem?: Record<string, any>; content?: Record<string, any> } => {
+      if (isPlainObject(obj.sem) || isPlainObject(obj.content) || isPlainObject(obj.sem_recatalogue)) {
+        return {
+          sem: (obj.sem || obj.sem_recatalogue) as Record<string, any> | undefined,
+          content: (obj.content || obj.content_recatalogue) as Record<string, any> | undefined,
+        };
+      }
       const looksLikeA3 =
         "checked" in obj ||
         "crawler_pages_checked" in obj ||
         "marked_for_recatalogue" in obj ||
         "content_marked_for_recatalogue" in obj ||
         "updated_urls_not_in_db" in obj;
-      if (!looksLikeA3) return null;
-
+      if (!looksLikeA3) return {};
       const sem: Record<string, any> = {};
       const content: Record<string, any> = {};
       for (const [k, v] of Object.entries(obj)) {
-        if (A3_HIDE_KEYS.has(k)) continue;
+        if (A3_HIDE_KEYS.has(k) && k !== "marked_for_recatalogue") continue;
         if (CONTENT_KEYS.has(k)) {
           if (k === "content_marked_for_recatalogue") content.marked_for_recatalogue = v;
           else if (k === "content_marked_urls") content.marked_urls = v;
           else if (k === "content_skipped_already_pending") content.skipped_already_pending = v;
           else content[k] = v;
-        } else {
+        } else if (!["marked_normal", "marked_cms_variant", "marked_direct_add", "marked_direct_add_urls"].includes(k)) {
           sem[k] = v;
         }
       }
       return { sem, content };
     };
 
+    /** Group orchestrator siblings under SEM vs Content (Airtable, A3, Ads, catalogue). */
+    const regroupOrchestratorStats = (raw: Record<string, any>): Record<string, any> => {
+      const looksOrchestrator =
+        isPlainObject(raw.airtable) ||
+        isPlainObject(raw.content_airtable) ||
+        isPlainObject(raw.crawler) ||
+        isPlainObject(raw.updates_check) ||
+        isPlainObject(raw.ads_inventory_sync) ||
+        isPlainObject(raw.preflight);
+      if (!looksOrchestrator) return raw;
+      // Already regrouped into pillars
+      if (isPlainObject(raw.sem) && (isPlainObject(raw.sem.airtable_sem) || isPlainObject(raw.sem.updated_urls_check))) {
+        return raw;
+      }
+
+      const out: Record<string, any> = {};
+      if (isPlainObject(raw.preflight)) out.preflight = raw.preflight;
+
+      const a3 = isPlainObject(raw.crawler)
+        ? extractA3Parts(raw.crawler)
+        : isPlainObject(raw.updates_check)
+          ? extractA3Parts(raw.updates_check)
+          : {};
+
+      const sem: Record<string, any> = {};
+      if (isPlainObject(raw.airtable)) sem.airtable_sem = raw.airtable;
+      if (isPlainObject(a3.sem)) sem.updated_urls_check = a3.sem;
+      if (isPlainObject(raw.google_ads_sync)) sem.google_ads_traffic = raw.google_ads_sync;
+      if (isPlainObject(raw.ads_inventory_sync)) sem.ads_missing_to_sem = raw.ads_inventory_sync;
+      if (isPlainObject(raw.sessions_sync)) sem.sessions_sync = raw.sessions_sync;
+      if (isPlainObject(raw.cataloguer)) sem.cataloguer = raw.cataloguer;
+      if (Object.keys(sem).length) out.sem = sem;
+
+      const content: Record<string, any> = {};
+      if (isPlainObject(raw.content_airtable)) content.airtable_content = raw.content_airtable;
+      if (isPlainObject(a3.content)) content.updated_urls_check = a3.content;
+      if (isPlainObject(raw.content_sessions_sync)) content.content_sessions_sync = raw.content_sessions_sync;
+      if (isPlainObject(raw.content_catalogue)) content.content_catalogue = raw.content_catalogue;
+      if (isPlainObject(raw.content_catalogue_batch)) {
+        content.content_catalogue_batch = raw.content_catalogue_batch;
+      }
+      if (isPlainObject(raw.brand_refresh)) content.brand_refresh = raw.brand_refresh;
+      if (Object.keys(content).length) out.content = content;
+
+      const shared: Record<string, any> = {};
+      const consumed = new Set([
+        "preflight",
+        "airtable",
+        "content_airtable",
+        "crawler",
+        "updates_check",
+        "google_ads_sync",
+        "ads_inventory_sync",
+        "sessions_sync",
+        "cataloguer",
+        "content_sessions_sync",
+        "content_catalogue",
+        "content_catalogue_batch",
+        "brand_refresh",
+        "version",
+        "aborted",
+        "abort_reason",
+        "stopped_by",
+      ]);
+      for (const [k, v] of Object.entries(raw)) {
+        if (consumed.has(k) || !isPlainObject(v)) continue;
+        shared[k] = v;
+      }
+      if (Object.keys(shared).length) out.shared = shared;
+
+      return Object.keys(out).length ? out : raw;
+    };
+
+    const renderCheckRow = (v: Record<string, unknown>): React.ReactNode => {
+      const status = String(v.status ?? "");
+      const color =
+        status === "OK" ? "green" : status === "FAIL" ? "red" : status === "WARN" ? "orange" : "default";
+      return (
+        <div style={{ display: "flex", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+          <Tag color={color} style={{ marginInlineEnd: 0 }}>{status || "?"}</Tag>
+          <Text strong style={{ fontSize: 12 }}>{String(v.name ?? "")}</Text>
+          {v.phase != null && <Text type="secondary" style={{ fontSize: 11 }}>({String(v.phase)})</Text>}
+          {v.ms != null && <Text type="secondary" style={{ fontSize: 11 }}>{String(v.ms)}ms</Text>}
+          {v.detail != null && v.detail !== "" && (
+            <Text style={{ fontSize: 12, color: "#4b5563", wordBreak: "break-word" }}>
+              {String(v.detail)}
+            </Text>
+          )}
+        </div>
+      );
+    };
+
     const renderLeafValue = (val: any): React.ReactNode => {
       if (Array.isArray(val)) {
         if (val.length === 0) return <Text type="secondary">None</Text>;
         return (
-          <div style={{ maxHeight: "300px", overflow: "auto" }}>
-            {val.map((v, i) => (
-              <div
-                key={i}
-                style={{
-                  background: "#f3f4f6",
-                  borderRadius: 6,
-                  padding: "8px 10px",
-                  marginBottom: 8,
-                  fontSize: 12,
-                  color: "#374151",
-                  wordBreak: "break-all",
-                }}
-              >
-                <code style={{ background: "transparent", whiteSpace: "pre-wrap" }}>
-                  {formatStatItem(v)}
-                </code>
-              </div>
-            ))}
+          <div style={{ maxHeight: "320px", overflow: "auto" }}>
+            {val.map((v, i) => {
+              const isObj = isPlainObject(v);
+              // Preflight check row
+              if (isObj && ("status" in v) && ("name" in v)) {
+                return (
+                  <div
+                    key={i}
+                    style={{
+                      background: "#f3f4f6",
+                      borderRadius: 6,
+                      padding: "8px 10px",
+                      marginBottom: 8,
+                    }}
+                  >
+                    {renderCheckRow(v)}
+                  </div>
+                );
+              }
+              // Ads marked URL row
+              if (isObj && "url" in v && ("marked_for_catalogue" in v || "page_id" in v)) {
+                return (
+                  <div
+                    key={i}
+                    style={{
+                      background: "#f3f4f6",
+                      borderRadius: 6,
+                      padding: "8px 10px",
+                      marginBottom: 8,
+                      fontSize: 12,
+                      wordBreak: "break-all",
+                    }}
+                  >
+                    <div><code style={{ background: "transparent" }}>{String(v.url)}</code></div>
+                    <div style={{ marginTop: 4, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      {v.page_id != null && <Tag>{String(v.page_id)}</Tag>}
+                      {"marked_for_catalogue" in v && (
+                        <Tag color={v.marked_for_catalogue ? "green" : "default"}>
+                          {v.marked_for_catalogue ? "Marked for catalogue" : "Not marked"}
+                        </Tag>
+                      )}
+                      {v.total_clicks != null && (
+                        <Text type="secondary">clicks: {String(v.total_clicks)}</Text>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={i}
+                  style={{
+                    background: "#f3f4f6",
+                    borderRadius: 6,
+                    padding: "8px 10px",
+                    marginBottom: 8,
+                    fontSize: 12,
+                    color: "#374151",
+                    wordBreak: "break-all",
+                  }}
+                >
+                  <code style={{ background: "transparent", whiteSpace: "pre-wrap" }}>
+                    {formatStatItem(v)}
+                  </code>
+                </div>
+              );
+            })}
           </div>
         );
       }
@@ -479,6 +676,22 @@ export default function DailyTasksDashboard() {
         return <Tag color={val ? "green" : "default"}>{val ? "Yes" : "No"}</Tag>;
       }
       if (isPlainObject(val)) {
+        // Compact status counts (OK/FAIL/WARN/SKIP)
+        const keys = Object.keys(val);
+        if (keys.every((k) => ["OK", "FAIL", "WARN", "SKIP"].includes(k))) {
+          return (
+            <Space size={4} wrap>
+              {keys.map((k) => (
+                <Tag
+                  key={k}
+                  color={k === "OK" ? "green" : k === "FAIL" ? "red" : k === "WARN" ? "orange" : "default"}
+                >
+                  {k}: {String(val[k])}
+                </Tag>
+              ))}
+            </Space>
+          );
+        }
         return <Text code>{JSON.stringify(val, null, 2)}</Text>;
       }
       return <Text>{String(val)}</Text>;
@@ -493,8 +706,23 @@ export default function DailyTasksDashboard() {
         }
         return true;
       });
-      // Prefer SEM then Content section order
-      const nestedOrder = ["sem", "sem_recatalogue", "content", "content_recatalogue"];
+      const nestedOrder = [
+        "preflight",
+        "sem",
+        "content",
+        "shared",
+        "airtable_sem",
+        "updated_urls_check",
+        "google_ads_traffic",
+        "ads_missing_to_sem",
+        "sessions_sync",
+        "cataloguer",
+        "airtable_content",
+        "content_sessions_sync",
+        "content_catalogue",
+        "content_catalogue_batch",
+        "brand_refresh",
+      ];
       const nestedEntries = Object.entries(obj)
         .filter(([k, v]) => k !== "output_file" && isPlainObject(v) && !A3_HIDE_KEYS.has(k))
         .sort(([a], [b]) => {
@@ -535,38 +763,25 @@ export default function DailyTasksDashboard() {
     const hasNestedObjects = Object.values(stats).some((v) => isPlainObject(v));
 
     if (hasNestedObjects) {
+      const displayStats = regroupOrchestratorStats(stats as Record<string, any>);
+      const topOrder = ["preflight", "sem", "content", "shared"];
+      const entries = Object.entries(displayStats)
+        .filter(([, v]) => isPlainObject(v))
+        .sort(([a], [b]) => {
+          const ia = topOrder.indexOf(a);
+          const ib = topOrder.indexOf(b);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
       return (
         <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-          {Object.entries(stats).map(([key, value]) => {
-            if (!isPlainObject(value)) return null;
-            // updates_check is an alias of crawler — show once
-            if (key === "updates_check" && isPlainObject(stats.crawler)) return null;
-            // Prefer nested A3 sections; also regroup legacy flat crawler stats
-            let sectionObj = value as Record<string, any>;
-            if (key === "crawler" || key === "updates_check") {
-              const regrouped = groupLegacyA3Flat(sectionObj);
-              if (regrouped) sectionObj = regrouped;
-              // Keep only SEM + Content subsections (SEM first)
-              const cleaned: Record<string, any> = {};
-              if (isPlainObject(sectionObj.sem)) cleaned.sem = sectionObj.sem;
-              else if (isPlainObject(sectionObj.sem_recatalogue)) {
-                cleaned.sem = sectionObj.sem_recatalogue;
-              }
-              if (isPlainObject(sectionObj.content)) cleaned.content = sectionObj.content;
-              else if (isPlainObject(sectionObj.content_recatalogue)) {
-                cleaned.content = sectionObj.content_recatalogue;
-              }
-              if (Object.keys(cleaned).length > 0) sectionObj = cleaned;
-            }
-            return (
-              <div key={key}>
-                <Title level={5} style={{ marginBottom: 12, color: "#1890ff" }}>
-                  {prettifyLabel(key)}
-                </Title>
-                {renderObjectSection(sectionObj)}
-              </div>
-            );
-          }).filter(Boolean)}
+          {entries.map(([key, value]) => (
+            <div key={key}>
+              <Title level={5} style={{ marginBottom: 12, color: "#1890ff" }}>
+                {prettifyLabel(key)}
+              </Title>
+              {renderObjectSection(value as Record<string, any>)}
+            </div>
+          ))}
         </Space>
       );
     }

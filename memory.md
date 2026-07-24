@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-24 — Daily-tasks stats: SEM/Content pillars + missing URL lists
+- What: Orchestrator stats UI regrouped under **1. SEM** / **2. Content** (Airtable SEM + Content, A3, Ads→SEM, catalogues). A3 adds unique-updated-by-API counts, full `missing_from_sem_urls`, Content found/not-found. Preflight persists full `results`. A8 returns missing URL list + `urls_marked_for_catalogue`. C1 cap 10k.
+- Why: User wanted one clear SEM vs Content picture; missing URL lists; Ads scope = SEM only with mark status; Airtable not scattered as sibling "Content Airtable".
+- Gotcha: A8 inserts `catalogued=0` (marked for SEM catalogue) — does not run the cataloguer itself unless `--catalogue`.
+
 ## 2026-07-24 — A3 stats: SEM then Content + C1 cap 10k
 - What: A3 `check_updated_urls` stats nested as `sem` then `content`; missing-from-SEM split into in-Content vs neither; daily-tasks UI section order + clearer labels; `CONTENT_CATALOGUE_MAX_URLS=10000`.
 - Why: Old flat keys mixed "Normal" (no `?check=b`) with "not in SEM (all)" and felt inconsistent; user wanted SEM details first, then Content.

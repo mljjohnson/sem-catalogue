@@ -90,6 +90,7 @@ def _split_not_in_sem_by_content(urls: list[str], content_norms: set[str]) -> di
         n = normalize_url(url or "")
         if n and n not in seen:
             seen[n] = url
+    all_missing = [seen[n] for n in sorted(seen)]
     in_content: list[str] = []
     in_neither: list[str] = []
     for n, url in sorted(seen.items()):
@@ -99,6 +100,7 @@ def _split_not_in_sem_by_content(urls: list[str], content_norms: set[str]) -> di
             in_neither.append(url)
     return {
         "missing_from_sem": len(seen),
+        "missing_from_sem_urls": all_missing,
         "missing_from_sem_in_content": len(in_content),
         "missing_from_sem_in_content_urls": in_content,
         "missing_from_both": len(in_neither),
@@ -128,6 +130,10 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
     Skips URLs that already have a pending/running deterministic run.
     """
     empty = {
+        "updated_unique_seen": len(updated_norms),
+        "found_in_content": 0,
+        "found_in_content_urls": [],
+        "not_in_content": len(updated_norms),
         "content_marked_for_recatalogue": 0,
         "content_marked_urls": [],
         "content_skipped_already_pending": 0,
@@ -152,9 +158,20 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
             for n in sorted(updated_norms)
             if n in norm_to_content_url
         ]
+        base = {
+            "updated_unique_seen": len(updated_norms),
+            "found_in_content": len(matching_urls),
+            "found_in_content_urls": matching_urls,
+            "not_in_content": len(updated_norms) - len(matching_urls),
+        }
         if not matching_urls:
             logger.info("Content fan-out: 0 content_pages intersect updated norms")
-            return empty
+            return {
+                **base,
+                "content_marked_for_recatalogue": 0,
+                "content_marked_urls": [],
+                "content_skipped_already_pending": 0,
+            }
 
         already = _already_pending_content_urls(session, matching_urls)
         skipped = len(already)
@@ -165,6 +182,7 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
                 f"all already pending/running (skipped={skipped})"
             )
             return {
+                **base,
                 "content_marked_for_recatalogue": 0,
                 "content_marked_urls": [],
                 "content_skipped_already_pending": skipped,
@@ -214,6 +232,7 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
         f"(skipped_already_pending={skipped}, matched={len(matching_urls)})"
     )
     return {
+        **base,
         "content_marked_for_recatalogue": len(created),
         "content_marked_urls": created,
         "content_skipped_already_pending": skipped,
@@ -291,16 +310,21 @@ def check_updated_urls(days: int = 1):
             )
 
     # All updated norms from crawler + PH (before SEM / Content inventory filters)
-    all_updated_norms: set[str] = set()
+    crawler_updated_norms: set[str] = set()
+    ph_updated_norms: set[str] = set()
     for page in updated_pages:
         n = normalize_url(page.get("url", "") or "")
         if n:
-            all_updated_norms.add(n)
+            crawler_updated_norms.add(n)
     for page in partner_pages:
         url = (page.get("production_url") or page.get("url") or "").strip()
         n = normalize_url(url)
         if n:
-            all_updated_norms.add(n)
+            ph_updated_norms.add(n)
+    all_updated_norms = crawler_updated_norms | ph_updated_norms
+    updated_both_apis = crawler_updated_norms & ph_updated_norms
+    updated_crawler_only = crawler_updated_norms - ph_updated_norms
+    updated_ph_only = ph_updated_norms - crawler_updated_norms
 
     # --- DB: normalized URL -> canonical DB url string (one row per norm; prefer latest last_seen) ---
     with get_session() as session:
@@ -421,6 +445,12 @@ def check_updated_urls(days: int = 1):
     )
 
     content_section = {
+        "updated_unique_seen": content_stats.get(
+            "updated_unique_seen", len(all_updated_norms)
+        ),
+        "found_in_content": content_stats.get("found_in_content", 0),
+        "found_in_content_urls": content_stats.get("found_in_content_urls", []),
+        "not_in_content": content_stats.get("not_in_content", 0),
         "marked_for_recatalogue": content_stats.get("content_marked_for_recatalogue", 0),
         "marked_urls": content_stats.get("content_marked_urls", []),
         "skipped_already_pending": content_stats.get(
@@ -428,11 +458,27 @@ def check_updated_urls(days: int = 1):
         ),
     }
 
+    # Unique missing-from-SEM counts by source API (deduped norms)
+    missing_crawler_norms = {
+        normalize_url(u) for u in urls_not_in_db_crawler if normalize_url(u or "")
+    }
+    missing_ph_norms = {
+        normalize_url(u) for u in urls_not_in_db_ph if normalize_url(u or "")
+    }
+
     sem_base = {
         "crawler_pages_checked": len(updated_pages),
         "partner_hub_pages_checked": len(partner_pages),
         "partner_hubs_skipped": partner_hub_skipped,
         "partner_hubs_skip_reason": partner_hub_skip_reason,
+        "updated_unique_total": len(all_updated_norms),
+        "updated_from_crawler": len(crawler_updated_norms),
+        "updated_from_partner_hub": len(ph_updated_norms),
+        "updated_seen_in_both_apis": len(updated_both_apis),
+        "updated_crawler_only": len(updated_crawler_only),
+        "updated_partner_hub_only": len(updated_ph_only),
+        "missing_from_sem_via_crawler": len(missing_crawler_norms),
+        "missing_from_sem_via_partner_hub": len(missing_ph_norms),
         **not_in_sem_split,
     }
 
