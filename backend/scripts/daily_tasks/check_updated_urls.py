@@ -68,6 +68,61 @@ def _already_pending_content_urls(session, urls: list[str]) -> set[str]:
     return found
 
 
+def _content_norms() -> set[str]:
+    """Normalized URLs present in content_pages inventory."""
+    with get_session() as session:
+        rows = session.execute(
+            sa.text("SELECT DISTINCT url FROM content_pages WHERE url IS NOT NULL AND url != ''")
+        ).fetchall()
+    out: set[str] = set()
+    for (url,) in rows:
+        n = normalize_url(url)
+        if n:
+            out.add(n)
+    return out
+
+
+def _split_not_in_sem_by_content(urls: list[str], content_norms: set[str]) -> dict[str, Any]:
+    """Classify SEM-missing update URLs by whether they exist in content_pages."""
+    # Dedupe by normalized form, keep first-seen display URL.
+    seen: dict[str, str] = {}
+    for url in urls:
+        n = normalize_url(url or "")
+        if n and n not in seen:
+            seen[n] = url
+    all_missing = [seen[n] for n in sorted(seen)]
+    in_content: list[str] = []
+    in_neither: list[str] = []
+    for n, url in sorted(seen.items()):
+        if n in content_norms:
+            in_content.append(url)
+        else:
+            in_neither.append(url)
+    return {
+        "missing_from_sem": len(seen),
+        "missing_from_sem_urls": all_missing,
+        "missing_from_sem_in_content": len(in_content),
+        "missing_from_sem_in_content_urls": in_content,
+        "missing_from_both": len(in_neither),
+        "missing_from_both_urls": in_neither,
+    }
+
+
+def _pack_a3_stats(*, sem: dict[str, Any], content: dict[str, Any]) -> dict[str, Any]:
+    """Nest A3 stats as SEM then Content; keep flat SEM mark keys for metrics/daily."""
+    return {
+        # Order matters for UI: SEM first, then Content.
+        "sem": sem,
+        "content": content,
+        # Flat aliases — metrics.py reads these on stats["crawler"]
+        "marked_for_recatalogue": sem.get("marked_for_recatalogue", 0),
+        "marked_normal": sem.get("marked_standard", 0),
+        "marked_cms_variant": sem.get("marked_cms_variant", 0),
+        "marked_direct_add": sem.get("marked_direct_add", 0),
+        "marked_direct_add_urls": sem.get("marked_direct_add_urls", []),
+    }
+
+
 def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
     """Intersect crawler/PH updated norms with content_pages; enqueue pending runs.
 
@@ -75,6 +130,10 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
     Skips URLs that already have a pending/running deterministic run.
     """
     empty = {
+        "updated_unique_seen": len(updated_norms),
+        "found_in_content": 0,
+        "found_in_content_urls": [],
+        "not_in_content": len(updated_norms),
         "content_marked_for_recatalogue": 0,
         "content_marked_urls": [],
         "content_skipped_already_pending": 0,
@@ -99,9 +158,20 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
             for n in sorted(updated_norms)
             if n in norm_to_content_url
         ]
+        base = {
+            "updated_unique_seen": len(updated_norms),
+            "found_in_content": len(matching_urls),
+            "found_in_content_urls": matching_urls,
+            "not_in_content": len(updated_norms) - len(matching_urls),
+        }
         if not matching_urls:
             logger.info("Content fan-out: 0 content_pages intersect updated norms")
-            return empty
+            return {
+                **base,
+                "content_marked_for_recatalogue": 0,
+                "content_marked_urls": [],
+                "content_skipped_already_pending": 0,
+            }
 
         already = _already_pending_content_urls(session, matching_urls)
         skipped = len(already)
@@ -112,6 +182,7 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
                 f"all already pending/running (skipped={skipped})"
             )
             return {
+                **base,
                 "content_marked_for_recatalogue": 0,
                 "content_marked_urls": [],
                 "content_skipped_already_pending": skipped,
@@ -161,6 +232,7 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
         f"(skipped_already_pending={skipped}, matched={len(matching_urls)})"
     )
     return {
+        **base,
         "content_marked_for_recatalogue": len(created),
         "content_marked_urls": created,
         "content_skipped_already_pending": skipped,
@@ -238,16 +310,21 @@ def check_updated_urls(days: int = 1):
             )
 
     # All updated norms from crawler + PH (before SEM / Content inventory filters)
-    all_updated_norms: set[str] = set()
+    crawler_updated_norms: set[str] = set()
+    ph_updated_norms: set[str] = set()
     for page in updated_pages:
         n = normalize_url(page.get("url", "") or "")
         if n:
-            all_updated_norms.add(n)
+            crawler_updated_norms.add(n)
     for page in partner_pages:
         url = (page.get("production_url") or page.get("url") or "").strip()
         n = normalize_url(url)
         if n:
-            all_updated_norms.add(n)
+            ph_updated_norms.add(n)
+    all_updated_norms = crawler_updated_norms | ph_updated_norms
+    updated_both_apis = crawler_updated_norms & ph_updated_norms
+    updated_crawler_only = crawler_updated_norms - ph_updated_norms
+    updated_ph_only = ph_updated_norms - crawler_updated_norms
 
     # --- DB: normalized URL -> canonical DB url string (one row per norm; prefer latest last_seen) ---
     with get_session() as session:
@@ -362,35 +439,67 @@ def check_updated_urls(days: int = 1):
 
     # Content fan-out runs even when SEM has nothing to mark.
     content_stats = _enqueue_content_crawler_runs(all_updated_norms)
+    content_norms = _content_norms()
+    not_in_sem_split = _split_not_in_sem_by_content(
+        urls_not_in_db_crawler + urls_not_in_db_ph, content_norms
+    )
+
+    content_section = {
+        "updated_unique_seen": content_stats.get(
+            "updated_unique_seen", len(all_updated_norms)
+        ),
+        "found_in_content": content_stats.get("found_in_content", 0),
+        "found_in_content_urls": content_stats.get("found_in_content_urls", []),
+        "not_in_content": content_stats.get("not_in_content", 0),
+        "marked_for_recatalogue": content_stats.get("content_marked_for_recatalogue", 0),
+        "marked_urls": content_stats.get("content_marked_urls", []),
+        "skipped_already_pending": content_stats.get(
+            "content_skipped_already_pending", 0
+        ),
+    }
+
+    # Unique missing-from-SEM counts by source API (deduped norms)
+    missing_crawler_norms = {
+        normalize_url(u) for u in urls_not_in_db_crawler if normalize_url(u or "")
+    }
+    missing_ph_norms = {
+        normalize_url(u) for u in urls_not_in_db_ph if normalize_url(u or "")
+    }
+
+    sem_base = {
+        "crawler_pages_checked": len(updated_pages),
+        "partner_hub_pages_checked": len(partner_pages),
+        "partner_hubs_skipped": partner_hub_skipped,
+        "partner_hubs_skip_reason": partner_hub_skip_reason,
+        "updated_unique_total": len(all_updated_norms),
+        "updated_from_crawler": len(crawler_updated_norms),
+        "updated_from_partner_hub": len(ph_updated_norms),
+        "updated_seen_in_both_apis": len(updated_both_apis),
+        "updated_crawler_only": len(updated_crawler_only),
+        "updated_partner_hub_only": len(updated_ph_only),
+        "missing_from_sem_via_crawler": len(missing_crawler_norms),
+        "missing_from_sem_via_partner_hub": len(missing_ph_norms),
+        **not_in_sem_split,
+    }
 
     if not urls_to_recatalogue:
-        return {
-            "checked": len(updated_pages) + len(partner_pages),
-            "crawler_pages_checked": len(updated_pages),
-            "partner_hub_pages_checked": len(partner_pages),
-            "partner_hub_skipped": partner_hub_skipped,
-            "partner_hub_skip_reason": partner_hub_skip_reason,
-            "found_in_db": 0,
-            "found_in_db_normal": 0,
-            "found_in_db_cms_variant": 0,
-            "from_crawler_only": len(crawler_only_norms),
-            "from_partner_hub_only": len(ph_only_norms),
-            "from_both_sources": len(both_norms),
-            "not_found_in_db_crawler": len(urls_not_in_db_crawler),
-            "not_found_in_db_partner_hub": len(urls_not_in_db_ph),
-            "marked_for_recatalogue": 0,
-            "marked_direct_add": 0,
-            "marked_direct_add_urls": [],
-            "marked_normal": 0,
-            "marked_cms_variant": 0,
-            "marked_from_crawler_only": 0,
-            "marked_from_partner_hub_only": 0,
-            "marked_from_both_sources": 0,
-            "skipped_recently_catalogued": 0,
-            "skipped_already_pending": 0,
-            "updated_urls": [],
-            **content_stats,
-        }
+        return _pack_a3_stats(
+            sem={
+                **sem_base,
+                "updated_and_in_sem": 0,
+                "updated_and_in_sem_standard": 0,
+                "updated_and_in_sem_cms_variant": 0,
+                "marked_for_recatalogue": 0,
+                "marked_standard": 0,
+                "marked_cms_variant": 0,
+                "marked_direct_add": 0,
+                "marked_direct_add_urls": [],
+                "skipped_catalogued_today": 0,
+                "skipped_already_pending": 0,
+                "urls_to_recatalogue": [],
+            },
+            content=content_section,
+        )
 
     # --- Mark for recatalogue (batched; avoid N×3 round-trips to remote MySQL) ---
     marked_count = 0
@@ -548,59 +657,48 @@ def check_updated_urls(days: int = 1):
     print(f"      - From both APIs: {len(both_norms)}")
     print(f"      - Normal URLs: {len(normal_urls_to_recatalogue)}")
     print(f"      - CMS variant URLs: {len(cms_variant_urls_to_recatalogue)}")
-    print(f"   • Crawler updates NOT in DB: {len(urls_not_in_db_crawler)}")
-    print(f"   • Partner Hub updates NOT in DB: {len(urls_not_in_db_ph)}")
-    print(f"   • URLs marked for recataloguing (new rows): {marked_count}")
+    print(f"   • Crawler updates NOT in SEM: {len(urls_not_in_db_crawler)}")
+    print(f"   • Partner Hub updates NOT in SEM: {len(urls_not_in_db_ph)}")
+    print(
+        f"   • Missing from SEM but in Content: {not_in_sem_split['missing_from_sem_in_content']} | "
+        f"missing from both: {not_in_sem_split['missing_from_both']}"
+    )
+    print(f"   • URLs marked for SEM recataloguing (new rows): {marked_count}")
     print(f"      - Direct add (no Airtable): {len(marked_direct_add_urls)}")
-    print(f"      - Normal: {len(marked_normal_urls)} | CMS variant: {len(marked_cms_variant_urls)}")
-    print(f"      - Marked (source=crawler only): {marked_from_crawler}")
-    print(f"      - Marked (source=partner_hub only): {marked_from_partner_hub}")
-    print(f"      - Marked (source=both): {marked_from_both}")
+    print(
+        f"      - Standard: {len(marked_normal_urls)} | "
+        f"CMS variant (?check=b): {len(marked_cms_variant_urls)}"
+    )
     print(f"   • Skipped (already catalogued today): {skipped_recently_catalogued}")
     print(f"   • Skipped (already pending): {skipped_already_pending}")
-    print(f"   • Content marked for recatalogue: {content_stats['content_marked_for_recatalogue']}")
-    print(f"   • Content skipped (already pending): {content_stats['content_skipped_already_pending']}")
+    print(f"   • Content marked for recatalogue: {content_section['marked_for_recatalogue']}")
+    print(f"   • Content skipped (already pending): {content_section['skipped_already_pending']}")
     print(f"{'='*80}\n")
 
     logger.info(
         f"✅ Marked {marked_count} URLs for recataloguing | "
         f"PH skipped={partner_hub_skipped} | deduped_in_db={len(urls_to_recatalogue)} | "
-        f"content_marked={content_stats['content_marked_for_recatalogue']}"
+        f"content_marked={content_section['marked_for_recatalogue']} | "
+        f"missing_from_sem_in_content={not_in_sem_split['missing_from_sem_in_content']}"
     )
 
-    return {
-        "checked": len(updated_pages) + len(partner_pages),
-        "crawler_pages_checked": len(updated_pages),
-        "partner_hub_pages_checked": len(partner_pages),
-        "partner_hub_skipped": partner_hub_skipped,
-        "partner_hub_skip_reason": partner_hub_skip_reason,
-        "found_in_db": len(urls_to_recatalogue),
-        "found_in_db_normal": len(normal_urls_to_recatalogue),
-        "found_in_db_cms_variant": len(cms_variant_urls_to_recatalogue),
-        "from_crawler_only": len(crawler_only_norms),
-        "from_partner_hub_only": len(ph_only_norms),
-        "from_both_sources": len(both_norms),
-        "not_found_in_db_crawler": len(urls_not_in_db_crawler),
-        "not_found_in_db_partner_hub": len(urls_not_in_db_ph),
-        "not_found_in_db": len(urls_not_in_db_crawler) + len(urls_not_in_db_ph),
-        "not_found_in_db_normal": len(normal_not_db_cr) + len(normal_not_db_ph),
-        "not_found_in_db_cms_variant": len(cms_not_db_cr) + len(cms_not_db_ph),
-        "marked_for_recatalogue": marked_count,
-        "marked_direct_add": len(marked_direct_add_urls),
-        "marked_direct_add_urls": marked_direct_add_urls,
-        "marked_normal": len(marked_normal_urls),
-        "marked_cms_variant": len(marked_cms_variant_urls),
-        "marked_from_crawler_only": marked_from_crawler,
-        "marked_from_partner_hub_only": marked_from_partner_hub,
-        "marked_from_both_sources": marked_from_both,
-        "skipped_recently_catalogued": skipped_recently_catalogued,
-        "skipped_already_pending": skipped_already_pending,
-        # Keep lists for backward compatibility; may be large — orchestrator/metrics use counts primarily
-        "updated_urls": urls_to_recatalogue,
-        "updated_urls_found_in_db": urls_to_recatalogue,
-        "updated_urls_not_in_db": urls_not_in_db_crawler + urls_not_in_db_ph,
-        **content_stats,
-    }
+    return _pack_a3_stats(
+        sem={
+            **sem_base,
+            "updated_and_in_sem": len(urls_to_recatalogue),
+            "updated_and_in_sem_standard": len(normal_urls_to_recatalogue),
+            "updated_and_in_sem_cms_variant": len(cms_variant_urls_to_recatalogue),
+            "marked_for_recatalogue": marked_count,
+            "marked_standard": len(marked_normal_urls),
+            "marked_cms_variant": len(marked_cms_variant_urls),
+            "marked_direct_add": len(marked_direct_add_urls),
+            "marked_direct_add_urls": marked_direct_add_urls,
+            "skipped_catalogued_today": skipped_recently_catalogued,
+            "skipped_already_pending": skipped_already_pending,
+            "urls_to_recatalogue": urls_to_recatalogue,
+        },
+        content=content_section,
+    )
 
 
 def _print_url_sample(urls: list[str], label_normal: str, label_cms: str, preview: int = 5) -> None:

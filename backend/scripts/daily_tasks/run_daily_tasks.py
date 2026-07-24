@@ -75,7 +75,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 CATALOGUER_CONCURRENCY = 10
 CONTENT_CATALOGUE_CONCURRENCY = 10
-CONTENT_CATALOGUE_MAX_URLS = None  # None = no cap
+CONTENT_CATALOGUE_MAX_URLS = 10000
 ADS_TRAFFIC_DAYS = 3  # A7 overlap window (--days 3)
 ADS_INVENTORY_DAYS = 30  # A8 look-back for missing landing pages
 BRAND_REFRESH_SINCE_HOURS = 48
@@ -121,7 +121,7 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         metavar="N",
-        help="Optional cap on content URLs for C1 (default: no cap).",
+        help="Optional cap on content URLs for C1 (default: hardcoded CONTENT_CATALOGUE_MAX_URLS).",
     )
     p.add_argument(
         "--content-catalogue-concurrency",
@@ -238,6 +238,8 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
             "ok": pre["ok"],
             "counts": pre["counts"],
             "blocking": pre["blocking"],
+            # Full per-connector detail for the daily-tasks UI
+            "results": pre.get("results", []),
         }
         if not pre["ok"]:
             logger.error(
@@ -492,14 +494,33 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                             insert_missing_pages,
                         )
 
+                        # SEM inventory only — publisher landing pages missing from
+                        # pages_sem_inventory. Inserted as catalogued=0 so B1 picks them up.
                         missing = find_missing_ads_pages(
                             ADS_INVENTORY_DAYS, include_external=False
                         )
                         page_ids = insert_missing_pages(missing, dry_run=False)
+                        urls_marked = [
+                            {
+                                "url": m["url_normalized"],
+                                "page_id": pid,
+                                "total_clicks": m.get("total_clicks", 0),
+                                "marked_for_catalogue": True,
+                            }
+                            for m, pid in zip(missing, page_ids)
+                        ]
                         return {
-                            "missing_found": len(missing),
-                            "inserted": len(page_ids),
+                            "scope": "SEM inventory only",
                             "days": ADS_INVENTORY_DAYS,
+                            "missing_found": len(missing),
+                            "missing_urls": [m["url_normalized"] for m in missing],
+                            "inserted": len(page_ids),
+                            "marked_for_catalogue": len(page_ids),
+                            "urls_marked_for_catalogue": urls_marked,
+                            "note": (
+                                "Missing Ads LPs inserted into pages_sem_inventory "
+                                "as uncatalogued (catalogued=0) for the SEM cataloguer"
+                            ),
                             "page_ids_sample": page_ids[:20],
                         }
 
