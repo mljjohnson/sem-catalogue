@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — API: catalogue gaps audit (no data / exclusion rules / non-200)
+- What: `GET /content-api/admin/catalogue-gaps`. Buckets: `no_catalogue_data`, `exclusion_rules` (Inventory UI rules + per-rule matches/URLs), `excluded` (all sources), `non_200`. `include_urls=true` for capped URL lists.
+- Why: Ops need never-catalogued backlog + the exclusion-rules URL set (advisory-board / calculator / methodology) without re-running backfill.
+- Gotcha: `exclusion_rules` = rule table only; `excluded` also includes manual + auto 301/404. No-data omits all excluded.
+
 ## 2026-07-27 — Removed one-time daily C0 14d catch-up
 - What: Deleted C0 / `ONE_TIME_CONTENT_14D_CATCHUP` from `run_daily_tasks` after prod ran it.
 - Why: One-time catch-up finished; keep nightly A3 (1d) + C1 only.
