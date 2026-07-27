@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-27 — ONE-TIME daily C0: 14d content catch-up
+- What: Daily-tasks C0 (before C1) runs `mark_updated_uncatalogued` days=14 apply+enqueue. Default on; `ONE_TIME_CONTENT_14D_CATCHUP=0` or `--skip-one-time-14d-catchup` to disable. Summary logged. **Remove after one successful prod run.**
+- Why: API dry-run hit Cloudflare 60s; ECS daily job can finish the catch-up then C1 drains same night.
+- Gotcha: Redeploy daily-tasks image. After prod succeeds, delete the C0 block + constant.
+
 ## 2026-07-27 — API: mark 14d crawler/PH updates as catalogued=0
 - What: `POST /content-api/admin/mark-updated-uncatalogued` `{days, apply, enqueue_crawler}`. Same window as A3; skips excluded + already-fresh; sets catalogued=0 for C1; optional source=crawler enqueue.
 - Why: After flag hygiene, catch up last-2-week page updates that never got recatalogued.
