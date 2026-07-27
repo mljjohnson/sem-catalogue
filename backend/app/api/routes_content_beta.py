@@ -5615,6 +5615,9 @@ def backfill_catalogued_from_runs(body: BackfillCataloguedRequest = BackfillCata
     Leaves never-run pages at ``catalogued=0`` for C1. Dry-run by default
     (``apply=false``); pass ``apply=true`` to write.
 
+    Response includes ``remaining_zero_breakdown`` — classifies ``catalogued=0``
+    by real linked data (finished det / other engine / legacy extracts / none).
+
     Body: ``{"apply": false}``
     """
     from app.services.content_catalogued_backfill import run_backfill_catalogued_from_runs
