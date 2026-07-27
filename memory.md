@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-27 — API: mark 14d crawler/PH updates as catalogued=0
+- What: `POST /content-api/admin/mark-updated-uncatalogued` `{days, apply, enqueue_crawler}`. Same window as A3; skips excluded + already-fresh; sets catalogued=0 for C1; optional source=crawler enqueue.
+- Why: After flag hygiene, catch up last-2-week page updates that never got recatalogued.
+- Gotcha: days=14 crawler fetch is slow (minutes). Dry-run first. Prefer apply after selective backfill.
+
 ## 2026-07-27 — Backfill: has-data/excluded → done; true no-data stays 0
 - What: `backfill-catalogued-from-runs` selective (like staging mark-done). Ignore pending/queued as data. Finished any-engine or legacy extract → 1/2; excluded → 1; true no-data stays 0. Default `cancel_active` cancels pending/running/queued det runs.
 - Why: Wrong queue inflated C1 backlog; only real uncatalogued should stay at catalogued=0.
