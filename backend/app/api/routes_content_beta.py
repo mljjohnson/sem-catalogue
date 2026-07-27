@@ -5603,23 +5603,30 @@ def queue_crawler_recatalogue(body: QueueCrawlerRecatalogueRequest):
 
 
 class BackfillCataloguedRequest(BaseModel):
-    """Align content_pages.catalogued with finished deterministic runs."""
+    """C1 backlog hygiene: mark has-data + excluded done; leave true no-data at 0."""
 
     apply: bool = False
+    cancel_active: bool = True
 
 
 @router.post("/admin/backfill-catalogued-from-runs")
 def backfill_catalogued_from_runs(body: BackfillCataloguedRequest = BackfillCataloguedRequest()):
-    """Set ``catalogued=1`` (or 2 if failed) when a finished run already exists.
+    """Hygiene for ``content_pages.catalogued`` (staging-style, selective).
 
-    Leaves never-run pages at ``catalogued=0`` for C1. Dry-run by default
-    (``apply=false``); pass ``apply=true`` to write.
+    Ignores pending/queued/running as data. Sets:
 
-    Response includes ``remaining_zero_breakdown`` — classifies ``catalogued=0``
-    by real linked data (finished det / other engine / legacy extracts / none).
+    - ``catalogued=1`` when excluded, or finished run / legacy extract exists
+    - ``catalogued=2`` when latest finished run failed
+    - leaves ``catalogued=0`` only for true no-data (not excluded)
 
-    Body: ``{"apply": false}``
+    On ``apply=true``, also cancels pending/running/queued deterministic runs
+    unless ``cancel_active=false``.
+
+    Body: ``{"apply": false, "cancel_active": true}``
     """
     from app.services.content_catalogued_backfill import run_backfill_catalogued_from_runs
 
-    return run_backfill_catalogued_from_runs(apply=bool(body.apply))
+    return run_backfill_catalogued_from_runs(
+        apply=bool(body.apply),
+        cancel_active=bool(body.cancel_active),
+    )

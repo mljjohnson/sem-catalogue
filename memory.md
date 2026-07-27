@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-27 — Backfill: has-data/excluded → done; true no-data stays 0
+- What: `backfill-catalogued-from-runs` selective (like staging mark-done). Ignore pending/queued as data. Finished any-engine or legacy extract → 1/2; excluded → 1; true no-data stays 0. Default `cancel_active` cancels pending/running/queued det runs.
+- Why: Wrong queue inflated C1 backlog; only real uncatalogued should stay at catalogued=0.
+- Gotcha: Dry-run first. Apply clears in-flight det queue unless `cancel_active=false`.
+
 ## 2026-07-27 — Kill switch: 5-min poll + staging ENV fix
 - What: Kill switch now arms on commit **or** background poll every 5m (`DAILY_TASKS_KILL_POLL_SECONDS`) **or** long-step wait loops / phase-boundary peek. Staging daily-tasks taskdef `ENVIRONMENT` `production` → `staging`.
 - Why: Long ScrapingBee/LLM/BQ/Ads work never committed so stop waited forever; staging was incorrectly treated as prod (BQ sessions ran).
