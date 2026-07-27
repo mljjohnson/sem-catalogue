@@ -113,6 +113,20 @@ def run_mark_updated_uncatalogued(
         ),
     }
 
+    logger.info(
+        "[mark_updated_uncatalogued] days=%s apply=%s updated_unique=%s "
+        "in_content=%s fresh=%s excluded=%s need=%s would_flip=%s already_0=%s",
+        days,
+        apply,
+        result["updated_unique_seen"],
+        result["in_content_pages"],
+        result["fresh_skipped"],
+        result["skipped_excluded"],
+        result["need_recatalogue"],
+        result["would_set_catalogued_0"],
+        result["already_catalogued_0"],
+    )
+
     if not apply:
         result["updated"] = 0
         result["enqueued"] = 0
@@ -132,5 +146,11 @@ def run_mark_updated_uncatalogued(
     result["message"] = (
         f"Set catalogued=0 on {marked} page(s); "
         f"enqueued {result['enqueued']} crawler pending run(s)."
+    )
+    logger.info(
+        "[mark_updated_uncatalogued] DONE updated=%s enqueued=%s skipped_pending=%s",
+        marked,
+        result["enqueued"],
+        result.get("skipped_already_pending", 0),
     )
     return result

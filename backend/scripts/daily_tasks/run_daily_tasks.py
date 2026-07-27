@@ -19,6 +19,7 @@ A7  Google Ads traffic sync → page_ads_traffic / page_publish_status
 A8  Ads landing pages → SEM inventory (uncatalogued rows)
 B1  SEM LLM cataloguing (process_uncatalogued)
 C1  Content deterministic cataloguing (content_beta_runs)
+C0  (ONE-TIME) 14d crawler/PH catch-up → catalogued=0 + enqueue (remove after prod)
 C2  Brand refresh (brand==product normalisation)
 
 **DB kill switch:** ``daily_tasks_control`` id=1, ``stop_requested=1``.
@@ -84,6 +85,13 @@ CONTENT_CATALOGUE_MAX_URLS = 10000
 ADS_TRAFFIC_DAYS = 3  # A7 overlap window (--days 3)
 ADS_INVENTORY_DAYS = 30  # A8 look-back for missing landing pages
 BRAND_REFRESH_SINCE_HOURS = 48
+
+# ONE-TIME (remove after one successful prod daily run):
+# 14-day crawler/PH catch-up → catalogued=0 + source=crawler enqueue, then C1 drains.
+# Override off: ONE_TIME_CONTENT_14D_CATCHUP=0  or  --skip-one-time-14d-catchup
+_ONE_TIME_14D_ENV = (os.getenv("ONE_TIME_CONTENT_14D_CATCHUP") or "1").strip().lower()
+RUN_ONE_TIME_CONTENT_14D_CATCHUP = _ONE_TIME_14D_ENV not in ("0", "false", "no", "off")
+ONE_TIME_CONTENT_14D_CATCHUP_DAYS = int(os.getenv("ONE_TIME_CONTENT_14D_CATCHUP_DAYS") or "14")
 # ---------------------------------------------------------------------------
 
 
@@ -110,6 +118,11 @@ def parse_args() -> argparse.Namespace:
         "--no-content-catalogue",
         action="store_true",
         help="Skip Phase C (deterministic content catalogue + brand refresh).",
+    )
+    p.add_argument(
+        "--skip-one-time-14d-catchup",
+        action="store_true",
+        help="Skip the one-time 14d content catch-up step (temporary; remove after prod run).",
     )
     p.add_argument(
         "--skip-content-airtable",
@@ -637,6 +650,54 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                 # PHASE C — Content cataloguing
                 # ============================================================
                 if not args.no_content_catalogue:
+                    # --- ONE-TIME: remove this block after one successful prod run ---
+                    run_14d = (
+                        RUN_ONE_TIME_CONTENT_14D_CATCHUP
+                        and not args.skip_one_time_14d_catchup
+                    )
+                    if run_14d:
+                        _phase_banner(
+                            f"C0 (ONE-TIME): 14D UPDATED → catalogued=0 "
+                            f"(days={ONE_TIME_CONTENT_14D_CATCHUP_DAYS})"
+                        )
+
+                        def _c0_14d_catchup():
+                            from app.services.content_updated_recatalogue import (
+                                run_mark_updated_uncatalogued,
+                            )
+
+                            return run_mark_updated_uncatalogued(
+                                days=ONE_TIME_CONTENT_14D_CATCHUP_DAYS,
+                                apply=True,
+                                enqueue_crawler=True,
+                                sample_limit=20,
+                            )
+
+                        _run_step(
+                            "content_14d_catchup",
+                            all_stats,
+                            task_log,
+                            _c0_14d_catchup,
+                        )
+                        if _killed():
+                            _on_kill_print()
+                            task_log.update_stats(
+                                {"aborted": True, "stopped_by": "daily_tasks_control"}
+                            )
+                            raise DailyTasksKilled(
+                                "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                            )
+                    else:
+                        skip_c0 = {
+                            "skipped": True,
+                            "reason": (
+                                "--skip-one-time-14d-catchup or "
+                                "ONE_TIME_CONTENT_14D_CATCHUP=0"
+                            ),
+                        }
+                        all_stats["content_14d_catchup"] = skip_c0
+                        task_log.update_stats({"content_14d_catchup": skip_c0})
+
                     _phase_banner("C1: CONTENT DETERMINISTIC CATALOGUING")
                     c_max = (
                         args.content_catalogue_max
