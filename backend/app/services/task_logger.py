@@ -3,12 +3,26 @@ Service for logging scheduled task executions
 """
 from datetime import datetime
 from typing import Dict, Any, Optional
+import json
 import traceback as tb
 from contextlib import contextmanager
 
-from app.models.db import get_session
+import sqlalchemy as sa
+
+from app.models.db import engine, get_session
 from app.models.task_logs import TaskLog
 from loguru import logger
+
+
+def _write_task_log(sql: str, params: Dict[str, Any]) -> None:
+    """Persist task_logs via Engine connection (not ORM Session).
+
+    Daily-tasks installs a Session ``before_commit`` kill switch that raises
+    ``DailyTasksKilled`` while the latch is set. Status close-out (complete/fail)
+    must still land, so we bypass the ORM Session hook here.
+    """
+    with engine.begin() as conn:
+        conn.execute(sa.text(sql), params)
 
 
 @contextmanager
@@ -67,65 +81,62 @@ class TaskLogger:
     
     def update_stats(self, stats: Dict[str, Any]):
         """Update task statistics"""
-        import json
         self.stats.update(stats)
         
         if self.log_id:
-            with get_session() as session:
-                import sqlalchemy as sa
-                session.execute(
-                    sa.text("UPDATE task_logs SET stats = :stats WHERE id = :id"),
-                    {"stats": json.dumps(self.stats), "id": self.log_id}
+            try:
+                _write_task_log(
+                    "UPDATE task_logs SET stats = :stats WHERE id = :id",
+                    {"stats": json.dumps(self.stats), "id": self.log_id},
                 )
-                session.commit()
+            except Exception as e:  # noqa: BLE001 — best-effort under kill/abort
+                logger.warning(
+                    "task_log.update_stats failed for %s id=%s: %s",
+                    self.task_name,
+                    self.log_id,
+                    e,
+                )
     
     def complete(self):
         """Mark task as completed"""
-        import json
         completed_at = datetime.utcnow()
         duration = (completed_at - self.started_at).total_seconds() if self.started_at else 0
         
         if self.log_id:
-            with get_session() as session:
-                import sqlalchemy as sa
-                session.execute(
-                    sa.text("UPDATE task_logs SET status = 'completed', completed_at = :completed_at, stats = :stats WHERE id = :id"),
-                    {
-                        "completed_at": completed_at,
-                        "stats": json.dumps(self.stats),
-                        "id": self.log_id
-                    }
-                )
-                session.commit()
+            _write_task_log(
+                "UPDATE task_logs SET status = 'completed', completed_at = :completed_at, "
+                "stats = :stats WHERE id = :id",
+                {
+                    "completed_at": completed_at,
+                    "stats": json.dumps(self.stats),
+                    "id": self.log_id,
+                },
+            )
         
         logger.info(f"✅ Task completed: {self.task_name} (duration={duration:.1f}s, stats={self.stats})")
     
     def fail(self, error_message: str, error_traceback: str):
         """Mark task as failed"""
-        import json
         completed_at = datetime.utcnow()
         duration = (completed_at - self.started_at).total_seconds() if self.started_at else 0
         
         if self.log_id:
-            with get_session() as session:
-                import sqlalchemy as sa
-                session.execute(
-                    sa.text("""UPDATE task_logs 
-                       SET status = 'failed', 
-                           completed_at = :completed_at, 
-                           error_message = :error_message,
-                           error_traceback = :error_traceback,
-                           stats = :stats
-                       WHERE id = :id"""),
-                    {
-                        "completed_at": completed_at,
-                        "error_message": error_message,
-                        "error_traceback": error_traceback,
-                        "stats": json.dumps(self.stats),
-                        "id": self.log_id
-                    }
-                )
-                session.commit()
+            _write_task_log(
+                """UPDATE task_logs
+                   SET status = 'failed',
+                       completed_at = :completed_at,
+                       error_message = :error_message,
+                       error_traceback = :error_traceback,
+                       stats = :stats
+                   WHERE id = :id""",
+                {
+                    "completed_at": completed_at,
+                    "error_message": (error_message or "")[:2000],
+                    "error_traceback": (error_traceback or "")[:8000],
+                    "stats": json.dumps(self.stats),
+                    "id": self.log_id,
+                },
+            )
         
         logger.error(f"❌ Task failed: {self.task_name} (duration={duration:.1f}s, error={error_message})")
 

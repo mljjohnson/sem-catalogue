@@ -18,6 +18,16 @@ Entry format:
 
 ---
 
+## 2026-07-27 — Kill switch left task_logs stuck RUNNING
+- What: `task_logger` complete/fail/update_stats write via `engine.begin()` (bypass ORM `before_commit` kill latch). Kill checks in `run_daily_tasks` raise `DailyTasksKilled` instead of returning so `log_task_execution` marks **failed**.
+- Why: Stop consumed correctly (UI “No stop requested”) but `task_logs` stayed `running` because status close-out commits were blocked by the same kill latch.
+- Gotcha: Already-stuck prod rows need a one-shot SQL update; fix only applies after BE + daily-tasks image deploy.
+
+## 2026-07-27 — API: backfill content_pages.catalogued from runs
+- What: `POST /content-api/admin/backfill-catalogued-from-runs` (`{"apply": false|true}`) + shared `content_catalogued_backfill.py`. Returns would_set_*/before/after counts.
+- Why: Prod C1 hit 10k false `catalogued=0` backlog; user needs to flip “has finished run → 1” without shell on prod.
+- Gotcha: Deploy BE first. Dry-run then apply. Does not touch never-run URLs (stay 0 for C1).
+
 ## 2026-07-24 — Daily-tasks stats: SEM/Content pillars + missing URL lists
 - What: Orchestrator stats UI regrouped under **1. SEM** / **2. Content** (Airtable SEM + Content, A3, Ads→SEM, catalogues). A3 adds unique-updated-by-API counts, full `missing_from_sem_urls`, Content found/not-found. Preflight persists full `results`. A8 returns missing URL list + `urls_marked_for_catalogue`. C1 cap 10k.
 - Why: User wanted one clear SEM vs Content picture; missing URL lists; Ads scope = SEM only with mark status; Airtable not scattered as sibling "Content Airtable".
