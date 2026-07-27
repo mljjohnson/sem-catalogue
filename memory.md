@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-27 — Removed one-time daily C0 14d catch-up
+- What: Deleted C0 / `ONE_TIME_CONTENT_14D_CATCHUP` from `run_daily_tasks` after prod ran it.
+- Why: One-time catch-up finished; keep nightly A3 (1d) + C1 only.
+- Gotcha: Admin API `mark-updated-uncatalogued` remains if ops need a manual catch-up later.
+
 ## 2026-07-27 — ONE-TIME daily C0: 14d content catch-up
 - What: Daily-tasks C0 (before C1) runs `mark_updated_uncatalogued` days=14 apply+enqueue. Default on; `ONE_TIME_CONTENT_14D_CATCHUP=0` or `--skip-one-time-14d-catchup` to disable. Summary logged. **Remove after one successful prod run.**
 - Why: API dry-run hit Cloudflare 60s; ECS daily job can finish the catch-up then C1 drains same night.
