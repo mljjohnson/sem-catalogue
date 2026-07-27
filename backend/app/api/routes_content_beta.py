@@ -5662,3 +5662,32 @@ def backfill_catalogued_from_runs(body: BackfillCataloguedRequest = BackfillCata
         apply=bool(body.apply),
         cancel_active=bool(body.cancel_active),
     )
+
+
+@router.get("/admin/catalogue-gaps")
+def catalogue_gaps(
+    sample_limit: int = Query(50, ge=0, le=500),
+    include_urls: bool = Query(False),
+    max_urls: int = Query(5000, ge=1, le=20000),
+):
+    """Inventory audit: no catalogue data / exclusion rules / excluded / non-200.
+
+    Buckets:
+
+    - **no_catalogue_data** — in ``content_pages``, not excluded, and no finished
+      ``content_beta_runs`` / legacy extract (true never-catalogued backlog).
+    - **exclusion_rules** — same list as Inventory → Exclusion rules UI
+      (e.g. ``/advisory-board/``, ``calculator``, ``methodology``), with
+      per-rule ``matches`` + URL sample/list.
+    - **excluded** — all excluded (manual + auto status + rules).
+    - **non_200** — ``status_code`` set and not 200.
+
+    Default: counts + samples only. ``include_urls=true`` adds capped URL lists.
+    """
+    from app.services.content_catalogue_gaps import run_catalogue_gaps
+
+    return run_catalogue_gaps(
+        sample_limit=sample_limit,
+        include_urls=include_urls,
+        max_urls=max_urls,
+    )
