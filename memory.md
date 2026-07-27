@@ -21,7 +21,7 @@ Entry format:
 ## 2026-07-28 — API: catalogued=1 no-data list + in-process recatalogue
 - What: `GET /content-api/admin/catalogued-1-no-data` (catalogued=1 + no det cards). `POST /admin/recatalogue-catalogued-1-no-data` `{apply, run_now, force_live, max_urls}` — dry-run or enqueue; `run_now=true` schedules `_run_batch_extraction` in the backend (like todo/catalogue); `run_now=false` → daily C1.
 - Why: Close Content Catalogue gap vs staging (~3k flag-done / 0 cards) without SQL.
-- Gotcha: Default `skip_excluded=true`. `force_live` only applies when `run_now=true`. Cap `max_urls` (default 500) for apply.
+- Gotcha: Default `skip_excluded=true`. `force_live` only applies when `run_now=true`. Cap `max_urls` (default 500) for apply. **Query is set-based** (bulk pages + latest-finished map) — correlated JSON EXISTS timed out on prod.
 
 ## 2026-07-28 — API: catalogue gaps audit (no data / exclusion rules / non-200)
 - What: `GET /content-api/admin/catalogue-gaps`. Buckets: `no_catalogue_data`, `exclusion_rules` (Inventory UI rules + per-rule matches/URLs), `excluded` (all sources), `non_200`. `include_urls=true` for capped URL lists.
