@@ -6,6 +6,10 @@ Used by the CLI script and ``POST /content-api/admin/backfill-catalogued-from-ru
   failed → catalogued=2
   pending / running / queued / cancelled → left unchanged
   no finished run → left unchanged (stays 0 for C1 backlog)
+
+Dry-run / response also includes ``remaining_zero_breakdown``: how many
+``catalogued=0`` rows actually have associated runs/extracts (so we do not
+guess “LLM-only” vs “never catalogued”).
 """
 from __future__ import annotations
 
@@ -24,6 +28,117 @@ def _status_path(dialect: str, *, alias: str = "r") -> str:
     if dialect == "mysql":
         return f"JSON_UNQUOTE(JSON_EXTRACT({col}, '$.status'))"
     return f"json_extract({col}, '$.status')"
+
+
+def _remaining_zero_breakdown(session, *, dialect: str) -> dict[str, Any]:
+    """Classify ``catalogued=0`` pages by real linked data (mutually exclusive)."""
+    st = _status_path(dialect, alias="")
+    active_list = ", ".join(f"'{s}'" for s in _ACTIVE)
+
+    breakdown_sql = f"""
+        SELECT
+            COUNT(*) AS catalogued_0,
+            SUM(CASE WHEN fin_det.url IS NOT NULL THEN 1 ELSE 0 END)
+                AS finished_deterministic,
+            SUM(CASE
+                WHEN fin_det.url IS NULL AND act_det.url IS NOT NULL THEN 1
+                ELSE 0 END) AS active_deterministic_only,
+            SUM(CASE
+                WHEN fin_det.url IS NULL
+                 AND fin_other.url IS NOT NULL THEN 1
+                ELSE 0 END) AS finished_other_engine,
+            SUM(CASE
+                WHEN fin_det.url IS NULL
+                 AND fin_other.url IS NULL
+                 AND any_beta.url IS NOT NULL THEN 1
+                ELSE 0 END) AS other_beta_run_only,
+            SUM(CASE
+                WHEN fin_det.url IS NULL
+                 AND any_beta.url IS NULL
+                 AND (leg_url.url IS NOT NULL OR leg_pid.page_id IS NOT NULL)
+                THEN 1 ELSE 0 END) AS legacy_extract_only,
+            SUM(CASE
+                WHEN fin_det.url IS NULL
+                 AND any_beta.url IS NULL
+                 AND leg_url.url IS NULL
+                 AND leg_pid.page_id IS NULL
+                THEN 1 ELSE 0 END) AS no_associated_run_or_extract,
+            SUM(CASE WHEN with_cards.url IS NOT NULL THEN 1 ELSE 0 END)
+                AS any_beta_run_with_cards
+        FROM content_pages p
+        LEFT JOIN (
+            SELECT DISTINCT url
+            FROM content_beta_runs
+            WHERE engine = :engine
+              AND {st} NOT IN ({active_list})
+        ) fin_det ON fin_det.url = p.url
+        LEFT JOIN (
+            SELECT DISTINCT url
+            FROM content_beta_runs
+            WHERE engine = :engine
+              AND {st} IN ({active_list})
+        ) act_det ON act_det.url = p.url
+        LEFT JOIN (
+            SELECT DISTINCT url
+            FROM content_beta_runs
+            WHERE engine != :engine
+              AND {st} NOT IN ({active_list})
+        ) fin_other ON fin_other.url = p.url
+        LEFT JOIN (
+            SELECT DISTINCT url FROM content_beta_runs
+        ) any_beta ON any_beta.url = p.url
+        LEFT JOIN (
+            SELECT DISTINCT url FROM content_page_extracts
+        ) leg_url ON leg_url.url = p.url
+        LEFT JOIN (
+            SELECT DISTINCT page_id FROM content_page_extracts
+        ) leg_pid ON leg_pid.page_id = p.page_id
+        LEFT JOIN (
+            SELECT DISTINCT url
+            FROM content_beta_runs
+            WHERE cards_returned > 0
+        ) with_cards ON with_cards.url = p.url
+        WHERE p.catalogued = 0
+    """
+    row = session.execute(
+        sa.text(breakdown_sql),
+        {"engine": _ENGINE},
+    ).mappings().first() or {}
+
+    engines_sql = """
+        SELECT COALESCE(r.engine, '(null)') AS engine,
+               COUNT(DISTINCT p.url) AS urls
+        FROM content_pages p
+        INNER JOIN content_beta_runs r ON r.url = p.url
+        WHERE p.catalogued = 0
+        GROUP BY r.engine
+        ORDER BY urls DESC
+    """
+    engines = [
+        {"engine": r["engine"], "urls": int(r["urls"] or 0)}
+        for r in session.execute(sa.text(engines_sql)).mappings().all()
+    ]
+
+    def _i(key: str) -> int:
+        return int(row.get(key) or 0)
+
+    return {
+        "catalogued_0": _i("catalogued_0"),
+        "finished_deterministic": _i("finished_deterministic"),
+        "active_deterministic_only": _i("active_deterministic_only"),
+        "finished_other_engine": _i("finished_other_engine"),
+        "other_beta_run_only": _i("other_beta_run_only"),
+        "legacy_extract_only": _i("legacy_extract_only"),
+        "no_associated_run_or_extract": _i("no_associated_run_or_extract"),
+        "any_beta_run_with_cards": _i("any_beta_run_with_cards"),
+        "engines_on_catalogued_0": engines,
+        "note": (
+            "Mutually exclusive buckets for catalogued=0. "
+            "finished_deterministic = backfill candidates. "
+            "no_associated_run_or_extract = no content_beta_runs and no "
+            "content_page_extracts (by url or page_id)."
+        ),
+    }
 
 
 def run_backfill_catalogued_from_runs(*, apply: bool = False) -> dict[str, Any]:
@@ -86,6 +201,7 @@ def run_backfill_catalogued_from_runs(*, apply: bool = False) -> dict[str, Any]:
             }
 
         before = _counts()
+        remaining = _remaining_zero_breakdown(session, dialect=dialect)
         result: dict[str, Any] = {
             "apply": bool(apply),
             "engine": _ENGINE,
@@ -93,10 +209,12 @@ def run_backfill_catalogued_from_runs(*, apply: bool = False) -> dict[str, Any]:
             "would_set_catalogued_2": to_error,
             "would_update_total": total,
             "before": before,
+            "remaining_zero_breakdown": remaining,
             "note": (
                 "Sets catalogued=1 (or 2 if latest finished run failed) only when a "
-                "finished deterministic content_beta_runs exists. Leaves true "
-                "never-run pages at catalogued=0 for C1."
+                "finished deterministic content_beta_runs exists. See "
+                "remaining_zero_breakdown for what the leftover catalogued=0 "
+                "rows actually have linked."
             ),
         }
 
@@ -132,5 +250,9 @@ def run_backfill_catalogued_from_runs(*, apply: bool = False) -> dict[str, Any]:
         after = _counts()
         result["updated"] = int(exec_result.rowcount or 0)
         result["after"] = after
+        result["remaining_zero_breakdown"] = _remaining_zero_breakdown(
+            session, dialect=dialect
+        )
         result["message"] = f"Updated {result['updated']} row(s)."
         return result
+
