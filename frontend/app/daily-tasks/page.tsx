@@ -215,7 +215,9 @@ export default function DailyTasksDashboard() {
     setKillSwitchLoading(true);
     try {
       await axios.post(`${getApiBase()}/metrics/daily-tasks-control/request-stop`, { note: note || null });
-      message.success("Stop requested. The next database commit in the running job will abort.");
+      message.success(
+        "Stop requested. The job will abort on the next DB commit, or within ~5 minutes during long work."
+      );
       setKillRequestModal(false);
       setKillActionNote("");
       await fetchKillSwitch();
@@ -904,8 +906,8 @@ export default function DailyTasksDashboard() {
           <Text type="secondary" style={{ fontSize: 13 }}>
             For the <Text strong>ECS / cron</Text> <Text code>run_daily_tasks</Text> job: sets{" "}
             <Text code>daily_tasks_control.stop_requested</Text> in the app database. The runner checks this
-            before each ORM <Text code>commit</Text> while the job is active. Work without a commit may continue until the next
-            save.
+            before each ORM <Text code>commit</Text>, on a background poll every 5 minutes, and between
+            long-running steps (ScrapingBee / LLM / BigQuery / Ads).
           </Text>
           {killSwitchError && (
             <Alert
@@ -963,7 +965,7 @@ export default function DailyTasksDashboard() {
           </Space>
         </Space>
         <Modal
-          title="Request stop on next commit"
+          title="Request stop"
           open={killRequestModal}
           okText="Request stop"
           okButtonProps={{ danger: true }}
@@ -971,8 +973,8 @@ export default function DailyTasksDashboard() {
           onOk={() => postRequestStop(killActionNote.trim() || null)}
         >
           <p style={{ marginBottom: 8 }}>
-            This updates the MySQL control row. The next time the running batch tries to <code>commit</code>, it
-            will abort that transaction and wind down.
+            This updates the MySQL control row. The job aborts on the next DB <code>commit</code>, or within
+            about 5 minutes during long work that is not committing.
           </p>
           <Text type="secondary" style={{ display: "block", marginBottom: 6 }}>
             Optional note (stored on the control row)

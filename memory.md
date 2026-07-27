@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-27 — Kill switch: 5-min poll + staging ENV fix
+- What: Kill switch now arms on commit **or** background poll every 5m (`DAILY_TASKS_KILL_POLL_SECONDS`) **or** long-step wait loops / phase-boundary peek. Staging daily-tasks taskdef `ENVIRONMENT` `production` → `staging`.
+- Why: Long ScrapingBee/LLM/BQ/Ads work never committed so stop waited forever; staging was incorrectly treated as prod (BQ sessions ran).
+- Gotcha: Redeploy daily-tasks image + register staging taskdef. In-flight HTTP after kill may still finish until process exits.
+
 ## 2026-07-27 — Kill switch left task_logs stuck RUNNING
 - What: `task_logger` complete/fail/update_stats write via `engine.begin()` (bypass ORM `before_commit` kill latch). Kill checks in `run_daily_tasks` raise `DailyTasksKilled` instead of returning so `log_task_execution` marks **failed**.
 - Why: Stop consumed correctly (UI “No stop requested”) but `task_logs` stayed `running` because status close-out commits were blocked by the same kill latch.

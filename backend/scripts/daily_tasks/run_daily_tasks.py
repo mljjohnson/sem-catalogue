@@ -22,7 +22,8 @@ C1  Content deterministic cataloguing (content_beta_runs)
 C2  Brand refresh (brand==product normalisation)
 
 **DB kill switch:** ``daily_tasks_control`` id=1, ``stop_requested=1``.
-Every ORM commit is checked while the orchestrator is active.
+Checked on every ORM commit, on a background poll every 5 minutes
+(``DAILY_TASKS_KILL_POLL_SECONDS``), and between long-running steps.
 
   python scripts/daily_tasks/run_daily_tasks.py
   python scripts/daily_tasks/run_daily_tasks.py --skip-ads --skip-prodcat
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import logging
 import os
 import sys
@@ -53,6 +55,9 @@ from app.services.daily_tasks_killswitch import (
     DailyTasksKilled,
     daily_tasks_kill_context,
     install_daily_tasks_kill_listener,
+    kill_poll_interval_seconds,
+    note_if_stop_requested,
+    raise_if_daily_tasks_killed,
 )
 
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
@@ -157,9 +162,25 @@ def _mute_google_ads_sdk_logging() -> None:
 
 
 def _run_step(name: str, all_stats: Dict[str, Any], task_log, fn):
-    """Run a sync step; record stats or error; re-raise kill."""
+    """Run a sync step; re-check kill every poll interval while it runs."""
     try:
-        stats = fn()
+        raise_if_daily_tasks_killed()
+        interval = kill_poll_interval_seconds()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        fut = pool.submit(fn)
+        try:
+            while True:
+                try:
+                    stats = fut.result(timeout=interval)
+                    break
+                except concurrent.futures.TimeoutError:
+                    raise_if_daily_tasks_killed()
+        except DailyTasksKilled:
+            # Do not wait for in-flight ScrapingBee/LLM/BQ — process exit kills the worker.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
         all_stats[name] = stats
         task_log.update_stats({name: stats})
         return stats
@@ -173,14 +194,34 @@ def _run_step(name: str, all_stats: Dict[str, Any], task_log, fn):
 
 
 async def _run_step_async(name: str, all_stats: Dict[str, Any], task_log, coro):
+    """Await an async step; re-check kill every poll interval while it runs."""
+    task = asyncio.ensure_future(coro)
     try:
-        stats = await coro
+        raise_if_daily_tasks_killed()
+        interval = kill_poll_interval_seconds()
+        while True:
+            done, _pending = await asyncio.wait({task}, timeout=interval)
+            if task in done:
+                stats = task.result()
+                break
+            raise_if_daily_tasks_killed()
         all_stats[name] = stats
         task_log.update_stats({name: stats})
         return stats
     except DailyTasksKilled:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
         raise
     except Exception as e:
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
         logger.error("❌ %s failed: %s", name, e, exc_info=True)
         all_stats[name] = {"error": str(e)}
         task_log.update_stats({name: all_stats[name]})
@@ -282,7 +323,8 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
         )
 
     def _killed() -> bool:
-        return all_stats.get("stopped_by") == "daily_tasks_control"
+        # Phase boundaries: latch, poller event, or live DB peek (not only prior commit).
+        return note_if_stop_requested(all_stats)
 
     install_daily_tasks_kill_listener()
     try:
