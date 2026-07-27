@@ -5602,6 +5602,38 @@ def queue_crawler_recatalogue(body: QueueCrawlerRecatalogueRequest):
     }
 
 
+class MarkUpdatedUncataloguedRequest(BaseModel):
+    """Last-N-days crawler/PH updates → catalogued=0 for C1 catch-up."""
+
+    days: int = 14
+    apply: bool = False
+    enqueue_crawler: bool = False
+    sample_limit: int = 30
+
+
+@router.post("/admin/mark-updated-uncatalogued")
+def mark_updated_uncatalogued(body: MarkUpdatedUncataloguedRequest = MarkUpdatedUncataloguedRequest()):
+    """Identify pages updated in the last N days and set ``catalogued=0``.
+
+    Same crawler + Partner Hubs window as daily A3 / the catch-up script.
+    Skips excluded URLs and pages already fresh (catalogued=1 with a complete
+    run on/after lastModified). Does **not** start extraction in-process.
+
+    Body: ``{"days": 14, "apply": false, "enqueue_crawler": false}``
+
+    Set ``enqueue_crawler=true`` to also insert pending ``source=crawler`` runs
+    (C1 refresh priority). Crawler fetch can take several minutes for days=14.
+    """
+    from app.services.content_updated_recatalogue import run_mark_updated_uncatalogued
+
+    return run_mark_updated_uncatalogued(
+        days=int(body.days or 14),
+        apply=bool(body.apply),
+        enqueue_crawler=bool(body.enqueue_crawler),
+        sample_limit=int(body.sample_limit or 30),
+    )
+
+
 class BackfillCataloguedRequest(BaseModel):
     """C1 backlog hygiene: mark has-data + excluded done; leave true no-data at 0."""
 
