@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-27 — Backfill dry-run: remaining_zero_breakdown
+- What: `backfill-catalogued-from-runs` adds `remaining_zero_breakdown` (finished det / active det / other engine / legacy extracts / none + engines_on_catalogued_0).
+- Why: Measure linked data for leftover catalogued=0 instead of guessing LLM-only after migration.
+- Gotcha: Write path still only flips from finished deterministic runs.
+
 ## 2026-07-27 — Kill switch left task_logs stuck RUNNING
 - What: `task_logger` complete/fail/update_stats write via `engine.begin()` (bypass ORM `before_commit` kill latch). Kill checks in `run_daily_tasks` raise `DailyTasksKilled` instead of returning so `log_task_execution` marks **failed**.
 - Why: Stop consumed correctly (UI “No stop requested”) but `task_logs` stayed `running` because status close-out commits were blocked by the same kill latch.
