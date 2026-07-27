@@ -5263,12 +5263,14 @@ def _batch_semaphore_for(engine: str) -> asyncio.Semaphore:
 
 async def _run_batch_extraction(
     jobs: list[dict[str, Any]], per_batch_concurrency: int, engine: str = "llm",
+    force_live: bool = False,
 ) -> None:
     """Run a batch of extractions concurrently with bounded parallelism.
 
     - per_batch_concurrency: how many of THIS batch run in parallel
     - process-wide cap (engine-specific) so concurrent batches don't dogpile
     - engine: "llm" | "deterministic", forwarded to each extraction
+    - force_live: skip S3 archive and fetch live HTML (ScrapingBee)
     """
     inner_sem = asyncio.Semaphore(max(1, per_batch_concurrency))
     proc_sem = _batch_semaphore_for(engine)
@@ -5280,7 +5282,7 @@ async def _run_batch_extraction(
                     url = job["url"]
                     page_type, vertical = _lookup_path_for_url(url)
                     await _run_extraction_background(
-                        job["id"], url, None, page_type, vertical, False, engine,
+                        job["id"], url, None, page_type, vertical, force_live, engine,
                     )
                 except Exception as e:  # noqa: BLE001
                     # Persist the failure so the run row doesn't stay 'pending' forever.
@@ -5320,15 +5322,24 @@ def _status_json_path(dialect: str) -> str:
 _WORKSPACE_SOURCE = "workspace"
 
 
-def _schedule_catalogue_batch(engine: str, jobs: list[dict[str, Any]]) -> None:
+def _schedule_catalogue_batch(
+    engine: str,
+    jobs: list[dict[str, Any]],
+    *,
+    force_live: bool = False,
+) -> None:
     """Fire-and-forget batch extraction for an explicit UI enqueue only."""
     if not jobs:
         return
     concurrency = _catalogue_concurrency(engine)
-    asyncio.create_task(_run_batch_extraction(jobs, concurrency, engine=engine))
+    asyncio.create_task(
+        _run_batch_extraction(
+            jobs, concurrency, engine=engine, force_live=force_live,
+        )
+    )
     logger.info(
-        "[catalogue] scheduled batch engine={} jobs={} concurrency={}",
-        engine, len(jobs), concurrency,
+        "[catalogue] scheduled batch engine={} jobs={} concurrency={} force_live={}",
+        engine, len(jobs), concurrency, force_live,
     )
 
 
@@ -5691,3 +5702,111 @@ def catalogue_gaps(
         include_urls=include_urls,
         max_urls=max_urls,
     )
+
+
+@router.get("/admin/catalogued-1-no-data")
+def catalogued_1_no_data(
+    sample_limit: int = Query(50, ge=0, le=500),
+    include_urls: bool = Query(False),
+    max_urls: int = Query(5000, ge=1, le=20000),
+    skip_excluded: bool = Query(True),
+):
+    """Pages with ``catalogued=1`` but no deterministic cards (Content Catalogue gap).
+
+    Matches never-tried det runs or latest finished det = ``no_data`` / 0 cards.
+    Default ``skip_excluded=true`` omits calculators / dead / manual blocks.
+    """
+    from app.services.content_catalogued_1_no_data import run_catalogued_1_no_data
+
+    return run_catalogued_1_no_data(
+        sample_limit=sample_limit,
+        include_urls=include_urls,
+        max_urls=max_urls,
+        skip_excluded=skip_excluded,
+    )
+
+
+class RecatalogueCatalogued1NoDataRequest(BaseModel):
+    """Re-queue catalogued=1 / no-cards pages for deterministic extraction."""
+
+    apply: bool = False
+    run_now: bool = True
+    force_live: bool = False
+    skip_excluded: bool = True
+    max_urls: int = 500
+    sample_limit: int = 30
+
+
+@router.post("/admin/recatalogue-catalogued-1-no-data")
+async def recatalogue_catalogued_1_no_data(
+    body: RecatalogueCatalogued1NoDataRequest = RecatalogueCatalogued1NoDataRequest(),
+):
+    """Re-catalogue ``catalogued=1`` pages that have no det cards.
+
+    - ``apply=false`` (default): dry-run counts + sample URLs only.
+    - ``apply=true`` + ``run_now=true`` (default): enqueue pending runs and
+      schedule ``_run_batch_extraction`` **in this backend process** (same as
+      ``POST /todo/catalogue``).
+    - ``apply=true`` + ``run_now=false``: enqueue ``source=crawler`` pending
+      runs for the **next daily-tasks C1** only (no immediate extraction).
+
+    ``force_live=true`` skips S3 archive HTML (only when ``run_now=true``).
+    Cap with ``max_urls`` (default 500). Excluded pages skipped by default.
+    """
+    from app.services.content_catalogued_1_no_data import list_catalogued_1_no_data_urls
+
+    max_urls = max(1, min(int(body.max_urls or 500), 5000))
+    sample_limit = max(0, min(int(body.sample_limit or 30), 200))
+    urls = list_catalogued_1_no_data_urls(
+        skip_excluded=bool(body.skip_excluded),
+        max_urls=max_urls,
+    )
+    preview = {
+        "apply": bool(body.apply),
+        "run_now": bool(body.run_now),
+        "force_live": bool(body.force_live),
+        "skip_excluded": bool(body.skip_excluded),
+        "max_urls": max_urls,
+        "matched": len(urls),
+        "sample": urls[:sample_limit],
+    }
+    if not body.apply:
+        return {
+            **preview,
+            "queued": 0,
+            "message": (
+                "Dry-run only. Pass apply=true to enqueue. "
+                "run_now=true schedules extraction in this backend; "
+                "run_now=false leaves them for daily C1."
+            ),
+        }
+
+    if body.run_now:
+        result = _enqueue_catalogue_runs("deterministic", urls)
+        _schedule_catalogue_batch(
+            "deterministic",
+            result.get("runs") or [],
+            force_live=bool(body.force_live),
+        )
+        return {
+            **preview,
+            **result,
+            "scheduled_in_backend": True,
+            "message": (
+                f"Queued {result.get('queued', 0)} run(s) and scheduled "
+                "in-process deterministic extraction "
+                f"(force_live={bool(body.force_live)})."
+            ),
+        }
+
+    result = _enqueue_crawler_pending_runs(urls)
+    return {
+        **preview,
+        **result,
+        "scheduled_in_backend": False,
+        "queued_for_daily_c1": True,
+        "message": (
+            f"Queued {result.get('queued', 0)} source=crawler pending run(s) "
+            "for the next daily-tasks C1."
+        ),
+    }
