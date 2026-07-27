@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Backfill ``content_pages.catalogued`` from finished deterministic runs.
+"""Backfill ``content_pages.catalogued`` for C1 hygiene.
 
 CLI wrapper around ``app.services.content_catalogued_backfill``.
 
 Also available as:
     POST /content-api/admin/backfill-catalogued-from-runs
-    Body: {"apply": false}   # dry-run counts
-    Body: {"apply": true}    # write
+    Body: {"apply": false, "cancel_active": true}
+    Body: {"apply": true}
+
+Rules:
+  - Ignore pending/queued/running as data
+  - Finished run (any engine) or legacy extract → catalogued 1/2
+  - Excluded → catalogued 1
+  - True no-data only stays at 0
 
 Usage (from backend/):
     python scripts/database/backfill_content_pages_catalogued_from_runs.py
     python scripts/database/backfill_content_pages_catalogued_from_runs.py --apply
+    python scripts/database/backfill_content_pages_catalogued_from_runs.py --apply --keep-active
 """
 from __future__ import annotations
 
@@ -69,16 +76,25 @@ from app.services.content_catalogued_backfill import run_backfill_catalogued_fro
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Backfill content_pages.catalogued from finished deterministic runs"
+        description="Backfill content_pages.catalogued (has-data/excluded done; true no-data stays 0)"
     )
     parser.add_argument(
         "--apply",
         action="store_true",
         help="Write changes (default: dry-run counts only)",
     )
+    parser.add_argument(
+        "--keep-active",
+        action="store_true",
+        help="Do not cancel pending/running/queued deterministic runs",
+    )
     args = parser.parse_args()
-    result = run_backfill_catalogued_from_runs(apply=args.apply)
-    print(json.dumps(result, indent=2))
+    result = run_backfill_catalogued_from_runs(
+        apply=args.apply,
+        cancel_active=not args.keep_active,
+    )
+    # Drop large internal maps if somehow present
+    print(json.dumps(result, indent=2, default=str))
 
 
 if __name__ == "__main__":
