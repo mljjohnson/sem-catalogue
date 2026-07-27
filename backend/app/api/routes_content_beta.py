@@ -5476,3 +5476,147 @@ async def todo_catalogue(body: TodoCatalogueRequest):
     result = _enqueue_catalogue_runs(engine, body.urls or [])
     _schedule_catalogue_batch(engine, result.get("runs") or [])
     return result
+
+
+class QueueCrawlerRecatalogueRequest(BaseModel):
+    """Queue URLs for the next daily-tasks C1 drain (no immediate extraction)."""
+
+    urls: list[str]
+    dry_run: bool = False
+
+
+def _enqueue_crawler_pending_runs(urls: list[str]) -> dict[str, Any]:
+    """Insert pending deterministic runs tagged source=crawler (A3 / C1 path).
+
+    Does **not** schedule in-process extraction — daily-tasks Phase C1 collects
+    ``debug.source == 'crawler'`` pending rows and drains them.
+    """
+    urls = [u.strip() for u in (urls or []) if u and u.strip()]
+    urls = list(dict.fromkeys(urls))
+    if not urls:
+        return {
+            "queued": 0,
+            "runs": [],
+            "engine": "deterministic",
+            "skipped_excluded": 0,
+            "skipped_in_flight": 0,
+        }
+
+    from app.services.exclusions import excluded_urls as _excluded_urls
+
+    engine = "deterministic"
+    with get_session() as session:
+        blocked = _excluded_urls(session)
+        skipped_excluded = sum(1 for u in urls if u in blocked)
+        urls = [u for u in urls if u not in blocked]
+
+        already = _already_queued_urls(session, engine, urls)
+        skipped_in_flight = len(already)
+        urls = [u for u in urls if u not in already]
+
+        if not urls:
+            return {
+                "queued": 0,
+                "runs": [],
+                "engine": engine,
+                "skipped_excluded": skipped_excluded,
+                "skipped_in_flight": skipped_in_flight,
+            }
+
+        queued_at = datetime.utcnow().isoformat()
+        batch_token = uuid.uuid4().hex
+        now = datetime.utcnow()
+        payload = [
+            {
+                "url": url,
+                "run_at": now,
+                "engine": engine,
+                "model_name": "deterministic-v1",
+                "contexts_sent": 0,
+                "cards_returned": 0,
+                "cards": [],
+                "debug": {
+                    "status": "pending",
+                    "engine": engine,
+                    "queued_at": queued_at,
+                    "source": "crawler",
+                    "batch_token": batch_token,
+                    "catchup": "api_queue_crawler_recatalogue",
+                },
+            }
+            for url in urls
+        ]
+        session.execute(sa.insert(ContentBetaRun), payload)
+        session.commit()
+        dialect = session.bind.dialect.name
+        tok = (
+            "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.batch_token'))"
+            if dialect == "mysql"
+            else "json_extract(content_beta_runs.debug, '$.batch_token')"
+        )
+        created = [
+            {"id": r.id, "url": r.url}
+            for r in session.execute(
+                text(f"SELECT id, url FROM content_beta_runs WHERE {tok} = :tok"),
+                {"tok": batch_token},
+            ).all()
+        ]
+
+    return {
+        "queued": len(created),
+        "runs": created,
+        "engine": engine,
+        "skipped_excluded": skipped_excluded,
+        "skipped_in_flight": skipped_in_flight,
+    }
+
+
+@router.post("/admin/queue-crawler-recatalogue")
+def queue_crawler_recatalogue(body: QueueCrawlerRecatalogueRequest):
+    """Queue Content URLs for the **next daily-tasks C1** run.
+
+    Inserts pending ``content_beta_runs`` with ``engine=deterministic`` and
+    ``debug.source=crawler`` — the same shape A3 uses. Does **not** start
+    extraction in this request (unlike ``POST /todo/catalogue``).
+
+    Body: ``{"urls": ["https://...", ...], "dry_run": false}``
+    """
+    urls = [u.strip() for u in (body.urls or []) if u and str(u).strip()]
+    urls = list(dict.fromkeys(urls))
+    if body.dry_run:
+        return {
+            "dry_run": True,
+            "would_queue": len(urls),
+            "sample": urls[:20],
+            "note": "Pass dry_run=false to insert pending source=crawler runs for C1.",
+        }
+    result = _enqueue_crawler_pending_runs(urls)
+    return {
+        "dry_run": False,
+        "queued_for_daily_c1": True,
+        **result,
+        "note": (
+            "Pending source=crawler runs inserted. Next daily-tasks C1 will "
+            "drain them (capped by CONTENT_CATALOGUE_MAX_URLS)."
+        ),
+    }
+
+
+class BackfillCataloguedRequest(BaseModel):
+    """Align content_pages.catalogued with finished deterministic runs."""
+
+    apply: bool = False
+
+
+@router.post("/admin/backfill-catalogued-from-runs")
+def backfill_catalogued_from_runs(body: BackfillCataloguedRequest = BackfillCataloguedRequest()):
+    """Set ``catalogued=1`` (or 2 if failed) when a finished run already exists.
+
+    Leaves never-run pages at ``catalogued=0`` for C1. Dry-run by default
+    (``apply=false``); pass ``apply=true`` to write.
+
+    Body: ``{"apply": false}``
+    """
+    from app.services.content_catalogued_backfill import run_backfill_catalogued_from_runs
+
+    return run_backfill_catalogued_from_runs(apply=bool(body.apply))

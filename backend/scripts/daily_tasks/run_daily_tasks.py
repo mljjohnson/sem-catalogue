@@ -306,7 +306,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE A — Shared discovery
@@ -316,7 +319,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 if not args.skip_content_airtable:
                     _phase_banner("A2: AIRTABLE SYNC (CONTENT)")
@@ -333,7 +339,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 _phase_banner("A3: CRAWLER + PARTNER HUBS (SEM + CONTENT)")
                 _run_step(
@@ -348,7 +357,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # A4–A6 — Sessions (one BQ pull when possible)
@@ -398,7 +410,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("A5: CHECK=B SESSIONS SYNC")
                     _run_step(
@@ -412,7 +427,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("A6: LOW SESSIONS CHECK (DB)")
                     _run_step(
@@ -447,7 +465,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE A (SEM) — Google Ads discovery
@@ -485,7 +506,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("A8: ADS PAGES → SEM INVENTORY")
                     def _a8():
@@ -538,7 +562,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE B — SEM cataloguing
@@ -559,7 +586,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE C — Content cataloguing
@@ -601,7 +631,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("C2: BRAND REFRESH")
                     def _c2():
@@ -629,7 +662,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # Final summary
                 print("\n" + "=" * 80)
