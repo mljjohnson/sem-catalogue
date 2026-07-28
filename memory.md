@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Mark-urls revive scopes to gap only
+- What: With `revive_dead_status=true`, mark/enqueue targets only revived pages lacking usable det cards + other input no-cards URLs. Status-only pages that already have cards get `status_code=200` cleared without re-extract. Counts: `revive_already_usable`, `revive_need_catalogue`, `scoped_to_revive_gap`.
+- Why: Dry-run on full JO 16k list showed `would_mark_catalogued_0: 13737` — applying would re-catalogue the whole usable catalogue.
+- Gotcha: Deploy this before `apply=true` on the full JO payload. Without revive flag, mark still hits all non-excluded input URLs.
+
 ## 2026-07-28 — Content Catalogue export OOM on prod
 - What: `/content-api/pages/export.csv` now streams CSV in 50-page card chunks (no full `cards_map` + giant StringIO). Also applies `apply_not_excluded`.
 - Why: Prod ECS `sem-catalogue-be` exit 137 OOM on Export; browser got a `.txt` error body. Staging worked (smaller data / more headroom).
