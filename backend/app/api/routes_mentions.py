@@ -12,10 +12,14 @@ existing codebase is the two include_router lines in main.py.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import tempfile
 import threading
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
@@ -24,13 +28,15 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import aliased
 
-from app.api.routes_content_beta import _apply_region_filter_pages
+from app.api.routes_content_beta import _apply_region_filter_pages, _persist_page_http_status
 from app.core.config import settings
+from app.crawler.scrape import forbes_status_check
 from app.mentions.extract_mentions import extract_mentions
 from app.models.db import engine, get_session
 from app.models.mentions import Mention, MentionRun
 from app.models.tables import ContentPage
 from app.services.exclusions import apply_not_excluded
+from app.utils.canonical import normalize_url, page_id_from_canonical
 
 router = APIRouter(prefix="/mentions-api", tags=["mentions"])
 
@@ -155,8 +161,7 @@ def _run_summary(run: MentionRun, mention_count: int) -> Dict[str, Any]:
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "duration_ms": run.duration_ms,
         "mention_count": mention_count,
-        "mentions_lexicon": debug.get("mentions_lexicon"),
-        "mentions_llm": debug.get("mentions_llm"),
+        "mentions_found": debug.get("mentions_found"),
         "segments_out": debug.get("segments_out"),
         "error": debug.get("error"),
     }
@@ -172,12 +177,210 @@ class ExtractRequest(BaseModel):
     model: Optional[str] = None
 
 
+# ── pre-extraction status heal (301/404 self-heal) ──────────────────────────
+#
+# The mentions inventory is scoped off content_pages, filtered by
+# apply_not_excluded (which drops rows whose status_code is a redirect/gone).
+# But content_pages.status_code is only as fresh as the last Airtable crawl:
+# when Forbes moves a URL (e.g. /credit-cards/ → /financial-services/) the row
+# still reads 200/NULL, slips through the exclusion filter, and then fails at
+# fetch time as a 301/404 — polluting the "failed" bucket and re-entering every
+# "catalogue remaining" batch. That is exactly the friction being fixed here.
+#
+# So before extracting we run the FREE forbes_status_check (zero ScrapingBee
+# credits) and act on what the live web says NOW:
+#   • 2xx  → refresh the stored status to 200 and extract as normal.
+#   • 3xx  → follow the redirect chain to its destination; persist the source's
+#            real status + canonical; if the destination is a live 200 that we
+#            don't yet catalogue, INSERT it into content_pages so it enters the
+#            inventory (Airtable sync is upsert-only, so this is safe); SKIP the
+#            source (no MentionRun written — it can't be catalogued at that URL).
+#   • 404/410 (or other 4xx except 403) → persist the dead status and SKIP.
+#   • 403 / 0 (network) / 5xx → transient or anti-bot; fall through to the
+#            normal extraction path, which has its own fetch resilience.
+# Skipped URLs get their content_pages.status_code updated, so the exclusion
+# filter drops them from scope on the next pass — the set self-heals.
+
+_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECT_HOPS = 5
+
+
+def _url_key(u: str) -> str:
+    return (u or "").rstrip("/")
+
+
+def _consent_target(u: str) -> Optional[str]:
+    """Forbes fronts every page with a cookie-consent gateway
+    (``/consent/ketch/?toURL=<real page>``). Our internal status-checker has no
+    consent cookie, so live pages redirect (302) to this gate and the gate URL
+    itself returns 200 — checking it naively would mistake the gate for the
+    page. If ``u`` is a consent-gate URL, return the wrapped ``toURL`` (the real
+    destination); else None."""
+    try:
+        p = urlparse(u)
+        if "forbes.com" in p.netloc and p.path.startswith("/consent"):
+            qs = parse_qs(p.query)
+            to = qs.get("toURL") or qs.get("tourl")
+            if to:
+                return unquote(to[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _is_dead_target(u: str) -> bool:
+    """A consent gate whose toURL points at Forbes' 404 template
+    (``/fdc/404-home.html``) means the requested page is genuinely gone."""
+    s = u or ""
+    return "/fdc/404" in s or "404-home" in s
+
+
+async def _resolve_redirect_chain(
+    source_url: str, first_location: str,
+) -> tuple[Optional[str], Optional[int]]:
+    """Follow a redirect chain from ``source_url`` (whose first hop pointed at
+    ``first_location``) to its final destination, transparently unwrapping the
+    Forbes cookie-consent gateway.
+
+    Returns (final_url, final_status):
+      * (dest, 200)  — dest is live (reached directly, or the consent gate wraps
+                       exactly this page, meaning it's live behind the cookie wall)
+      * (dest, 404)  — the chain resolves to Forbes' 404 template
+      * (dest, None) — chain looped or exceeded the hop cap without resolving
+    Locations may be relative, so each hop is urljoin'd against the current URL.
+    """
+    dest = urljoin(source_url, first_location)
+    seen = {_url_key(source_url)}
+    for _ in range(_MAX_REDIRECT_HOPS):
+        # If we're pointed at the consent gateway, unwrap to the real target.
+        target = _consent_target(dest)
+        if target is not None:
+            if _is_dead_target(target):
+                return dest, 404
+            dest = target
+        if _url_key(dest) in seen:
+            # Looped back to a page we already passed through — it's the live
+            # destination (the consent gate merely guards it).
+            return dest, 200
+        seen.add(_url_key(dest))
+        status, location = await forbes_status_check(dest)
+        if status in _REDIRECT_CODES and location:
+            ct = _consent_target(location)
+            if ct is not None:
+                if _is_dead_target(ct):
+                    return dest, 404
+                if _url_key(ct) == _url_key(dest):
+                    # Consent gate wraps this very page → it's live.
+                    return dest, 200
+                dest = ct
+                continue
+            dest = urljoin(dest, location)
+            continue
+        return dest, status
+    return dest, None  # too many hops
+
+
+def _insert_destination_if_missing(dest_url: str, status_code: int) -> bool:
+    """Insert a redirect destination into content_pages if it isn't already
+    there. Returns True if a row was inserted.
+
+    Only called for live (2xx) destinations. Mirrors the Airtable sync insert
+    shape (page_id from canonical, status_code, catalogued=0, count defaults) so
+    the new row is indistinguishable from a synced one and is immediately
+    eligible for cataloguing. Safe because Airtable sync is upsert-only and
+    never deletes rows it didn't create.
+    """
+    norm = normalize_url(dest_url)
+    if not norm:
+        return False
+    try:
+        with get_session() as session:
+            existing = session.execute(
+                select(ContentPage.id).where(ContentPage.url == norm).limit(1)
+            ).scalar_one_or_none()
+            if existing is not None:
+                return False
+            session.add(ContentPage(
+                page_id=page_id_from_canonical(norm),
+                url=norm,
+                canonical_url=norm,
+                status_code=int(status_code),
+                catalogued=0,
+                first_seen=date.today(),
+                last_seen=date.today(),
+                fpo_count=0,
+                product_card_count=0,
+                carousel_card_count=0,
+                has_promotions=False,
+                excluded=False,
+            ))
+            session.commit()
+            logger.info(f"[mentions:heal] inserted redirect destination {norm} (status={status_code})")
+            return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[mentions:heal] could not insert destination {dest_url}: {e}")
+        return False
+
+
+async def heal_url_status(url: str) -> Dict[str, Any]:
+    """Live status pre-check + self-heal for one URL, run before extraction.
+
+    Returns a dict:
+      action        : "extract" (proceed) | "skip" (don't catalogue this URL)
+      reason        : "live" | "redirected" | "dead" | "unreachable"
+      status        : first-hop HTTP status from forbes_status_check (0 = network fail)
+      final_url     : redirect destination (redirects only), else None
+      final_status  : destination's HTTP status (redirects only), else None
+      dest_inserted : True if a new content_pages row was created for the dest
+      note          : short human string for the batch item / logs
+    """
+    status, location = await forbes_status_check(url)
+
+    # 2xx — live. Refresh stored status (self-heals a stale non-200) and extract.
+    if 200 <= status < 300:
+        _persist_page_http_status(url, status)
+        return {"action": "extract", "reason": "live", "status": status,
+                "final_url": None, "final_status": None, "dest_inserted": False,
+                "note": f"live {status}"}
+
+    # 3xx — follow to destination, persist, maybe seed the inventory, then skip.
+    if status in _REDIRECT_CODES and location:
+        final_url, final_status = await _resolve_redirect_chain(url, location)
+        _persist_page_http_status(url, status, canonical_url=final_url)
+        dest_inserted = False
+        if final_status is not None and 200 <= final_status < 300 and final_url:
+            dest_inserted = _insert_destination_if_missing(final_url, final_status)
+        note = f"{status} → {final_url or '?'}"
+        if final_status:
+            note += f" ({final_status})"
+        if dest_inserted:
+            note += " [added to inventory]"
+        return {"action": "skip", "reason": "redirected", "status": status,
+                "final_url": final_url, "final_status": final_status,
+                "dest_inserted": dest_inserted, "note": note}
+
+    # 4xx (except 403) — gone. Persist the dead status and skip.
+    if 400 <= status < 500 and status != 403:
+        _persist_page_http_status(url, status)
+        return {"action": "skip", "reason": "dead", "status": status,
+                "final_url": None, "final_status": None, "dest_inserted": False,
+                "note": f"dead {status}"}
+
+    # 403 (anti-bot), 0 (network error), 5xx (transient) — don't trust as
+    # durable; fall through to the normal extraction path.
+    reason = "unreachable" if status == 0 else "live"
+    return {"action": "extract", "reason": reason, "status": status,
+            "final_url": None, "final_status": None, "dest_inserted": False,
+            "note": f"status {status}"}
+
+
 async def extract_and_persist(
     url: str,
     *,
     use_llm: bool = True,
     force_live: bool = False,
     model: Optional[str] = None,
+    heal: bool = True,
 ) -> Dict[str, Any]:
     """Run one URL through the mentions pipeline and persist the run + rows.
 
@@ -190,7 +393,31 @@ async def extract_and_persist(
     here for the final persist. Holding one open through the ~90s LLM wait
     capped batch concurrency at the pool size and left VPN'd connections
     exposed for the whole extraction.
+
+    When ``heal`` (default), a free live status pre-check runs first. If the URL
+    now redirects or is gone, we self-heal the inventory (persist status, seed
+    the redirect destination) and return a ``status='skipped'`` result WITHOUT
+    writing a MentionRun — the page can't be catalogued at that URL and a run
+    row would just re-classify it as "failed" forever. The exclusion filter
+    drops it from scope next pass. Callers distinguish this via ``status``.
     """
+    if heal:
+        outcome = await heal_url_status(url)
+        if outcome["action"] == "skip":
+            logger.info("[mentions] skip {} — {}", url, outcome["note"])
+            return {
+                "id": None,
+                "url": url,
+                "status": "skipped",
+                "skip_reason": outcome["reason"],
+                "heal": outcome,
+                "error": outcome["note"],
+                "mention_count": 0,
+                "mentions": [],
+                "brands": [],
+                "debug": {"heal": outcome},
+            }
+
     try:
         result = await extract_mentions(
             url,
@@ -223,6 +450,18 @@ async def extract_and_persist(
     debug = dict(result.get("debug") or {})
     if result["status"] == "failed":
         debug["error"] = result.get("error")
+
+    # The LLM is now the SOLE detector — a run whose LLM call FAILED found
+    # nothing, so it is not a clean success no matter how few/many rows landed.
+    # Persisting it as "complete" would (a) hide the failure and (b) supersede a
+    # prior good run with an empty one. Downgrade to failed so the batch reports
+    # it honestly and retries, and the latest COMPLETE run (what snapshots + the
+    # UI read) stays the last good one.
+    if result["status"] == "complete" and debug.get("llm_error"):
+        result["status"] = "failed"
+        result["error"] = f"LLM detection failed ({debug['llm_error']}) — not persisted as complete"
+        debug["error"] = result["error"]
+        debug["llm_failed"] = True
 
     with get_session() as session:
         run = MentionRun(
@@ -284,6 +523,134 @@ _BATCHES: Dict[str, Dict[str, Any]] = {}
 _BATCHES_LOCK = threading.Lock()
 _MAX_BATCH_ITEMS_RETURNED = 2000
 
+# ── durable batch manifest (progress survives a backend reload/restart) ──────
+#
+# _BATCHES is in-memory, so `uvicorn --reload` (fires on every code save during
+# local dev) wipes it AND kills the in-flight extraction task — and the polling
+# frontend's GET /batch/{id} then 404s, so "the progress tracker is just gone".
+# The completed WORK survives as MentionRun rows; only the live view dies.
+#
+# So at batch start we drop a tiny manifest (id -> urls + params) to a temp
+# file. If GET /batch/{id} misses the in-memory dict, we rebuild the progress
+# view from that manifest + the durable MentionRun rows, and (if any URLs are
+# still outstanding) reschedule just those — the tracker reappears with real
+# numbers and the run continues instead of the user having to re-trigger.
+# Temp-file scope is deliberate: it survives --reload (same machine) which is
+# the actual dev pain; a full container redeploy loses it, which is fine because
+# re-triggering already skips completed URLs.
+_MANIFEST_DIR = os.path.join(tempfile.gettempdir(), "sem_mentions_batches")
+_MANIFEST_KEEP = 50
+
+
+def _manifest_path(batch_id: str) -> str:
+    return os.path.join(_MANIFEST_DIR, f"{batch_id}.json")
+
+
+def _write_manifest(batch: Dict[str, Any]) -> None:
+    """Persist the immutable batch definition (urls + params). Best-effort."""
+    try:
+        os.makedirs(_MANIFEST_DIR, exist_ok=True)
+        with open(_manifest_path(batch["id"]), "w", encoding="utf-8") as f:
+            json.dump({
+                "id": batch["id"],
+                "urls": [it["url"] for it in batch["items"]],
+                "concurrency": batch["concurrency"],
+                "skipped_complete": batch["skipped_complete"],
+                "started_at": batch["started_at"],
+                "use_llm": batch["_use_llm"],
+                "force_live": batch["_force_live"],
+                "model": batch["_model"],
+            }, f)
+        # Prune oldest manifests so the temp dir can't grow without bound.
+        files = sorted(
+            (os.path.join(_MANIFEST_DIR, n) for n in os.listdir(_MANIFEST_DIR)
+             if n.endswith(".json")),
+            key=os.path.getmtime,
+        )
+        for stale in files[:-_MANIFEST_KEEP]:
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[mentions] could not write batch manifest {batch.get('id')}: {e}")
+
+
+def _rebuild_batch_from_manifest(batch_id: str) -> Optional[Dict[str, Any]]:
+    """Reconstruct a batch dict from its manifest + the durable MentionRun rows.
+
+    Returns the batch dict (also registered nowhere here — caller inserts it),
+    or None if there's no manifest for this id. Per URL: latest run complete ->
+    done; latest run failed -> failed; no run -> pending (re-runnable). Heal
+    "skipped" URLs write no run, so they reconstruct as pending and get a cheap
+    re-heal on resume — correct, just not free."""
+    path = _manifest_path(batch_id)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            man = json.load(f)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[mentions] unreadable manifest {batch_id}: {e}")
+        return None
+
+    urls: List[str] = man.get("urls") or []
+    # Match runs by trailing-slash-normalised key (runs store the URL as passed).
+    variants: set = set()
+    for u in urls:
+        k = (u or "").rstrip("/")
+        variants.update({u, k, k + "/"})
+    latest: Dict[str, MentionRun] = {}
+    if variants:
+        with get_session() as session:
+            for run in (
+                session.query(MentionRun)
+                .filter(MentionRun.url.in_(list(variants)))
+                .order_by(MentionRun.created_at)
+                .all()
+            ):
+                latest[(run.url or "").rstrip("/")] = run  # ascending → last wins
+
+    items: List[Dict[str, Any]] = []
+    ok = fail = 0
+    for u in urls:
+        run = latest.get((u or "").rstrip("/"))
+        if run is None:
+            items.append({"url": u, "state": "pending", "run_id": None,
+                          "mention_count": None, "error": None, "secs": None,
+                          "skip_reason": None})
+        elif run.status == "complete":
+            ok += 1
+            items.append({"url": u, "state": "done", "run_id": run.id,
+                          "mention_count": _occurrence_total(run.debug, 0) or None,
+                          "error": None, "secs": None, "skip_reason": None})
+        else:
+            fail += 1
+            items.append({"url": u, "state": "failed", "run_id": run.id,
+                          "mention_count": None,
+                          "error": (run.debug or {}).get("error"),
+                          "secs": None, "skip_reason": None})
+
+    has_pending = any(it["state"] == "pending" for it in items)
+    return {
+        "id": batch_id,
+        "status": "running" if has_pending else "complete",
+        "total": len(urls),
+        "done": ok + fail,
+        "ok": ok,
+        "fail": fail,
+        "skipped": 0,
+        "skipped_complete": man.get("skipped_complete", 0),
+        "concurrency": man.get("concurrency", 8),
+        "started_at": man.get("started_at"),
+        "finished_at": None if has_pending else datetime.utcnow().isoformat(),
+        "items": items,
+        "_use_llm": man.get("use_llm", True),
+        "_force_live": man.get("force_live", False),
+        "_model": man.get("model"),
+        "_resumed": True,
+    }
+
 
 class BatchRequest(BaseModel):
     urls: List[str]
@@ -320,10 +687,15 @@ async def _run_mentions_batch(batch_id: str) -> None:
     model = batch["_model"]
 
     async def _one(item: Dict[str, Any]) -> None:
+        # On a post-reload resume the batch is rebuilt with some items already
+        # terminal (done/failed/skipped from durable runs); only re-run pending.
+        if item.get("state") in ("done", "failed", "skipped"):
+            return
         async with _mentions_proc_sem:
             async with inner_sem:
                 item["state"] = "running"
                 t0 = datetime.utcnow()
+                bucket = "fail"  # which counter to bump: ok | fail | skipped
                 try:
                     res = await extract_and_persist(
                         item["url"], use_llm=use_llm, force_live=force_live, model=model,
@@ -332,15 +704,22 @@ async def _run_mentions_batch(batch_id: str) -> None:
                     item["run_id"] = res.get("id")
                     item["mention_count"] = res.get("mention_count")
                     item["error"] = res.get("error")
-                    ok = status == "complete"
-                    item["state"] = "done" if ok else "failed"
+                    if status == "complete":
+                        item["state"] = "done"
+                        bucket = "ok"
+                    elif status == "skipped":
+                        # Redirect/dead URL — self-healed, not a real failure.
+                        item["state"] = "skipped"
+                        item["skip_reason"] = res.get("skip_reason")
+                        bucket = "skipped"
+                    else:
+                        item["state"] = "failed"
                 except Exception as e:  # noqa: BLE001
-                    ok = False
                     item["state"] = "failed"
                     item["error"] = str(e)[:300]
                 item["secs"] = round((datetime.utcnow() - t0).total_seconds(), 1)
                 batch["done"] += 1
-                batch["ok" if ok else "fail"] += 1
+                batch[bucket] += 1
 
     try:
         await asyncio.gather(*(_one(it) for it in batch["items"]), return_exceptions=True)
@@ -357,12 +736,14 @@ def _batch_progress(batch: Dict[str, Any]) -> Dict[str, Any]:
         "done": batch["done"],
         "ok": batch["ok"],
         "fail": batch["fail"],
+        "skipped": batch.get("skipped", 0),  # redirect/dead URLs healed mid-batch
         "skipped_complete": batch["skipped_complete"],
         "concurrency": batch["concurrency"],
         "started_at": batch["started_at"],
         "finished_at": batch["finished_at"],
         "items": [
-            {k: it[k] for k in ("url", "state", "run_id", "mention_count", "error", "secs")}
+            {k: it.get(k) for k in
+             ("url", "state", "run_id", "mention_count", "error", "secs", "skip_reason")}
             for it in batch["items"][:_MAX_BATCH_ITEMS_RETURNED]
         ],
     }
@@ -414,13 +795,14 @@ def _start_batch(
         "done": 0,
         "ok": 0,
         "fail": 0,
+        "skipped": 0,  # redirect/dead URLs self-healed during the run
         "skipped_complete": skipped,
         "concurrency": max(1, min(concurrency, _MENTIONS_BATCH_PROC_CAP)),
         "started_at": datetime.utcnow().isoformat(),
         "finished_at": datetime.utcnow().isoformat() if not cleaned else None,
         "items": [
             {"url": u, "state": "pending", "run_id": None,
-             "mention_count": None, "error": None, "secs": None}
+             "mention_count": None, "error": None, "secs": None, "skip_reason": None}
             for u in cleaned
         ],
         "_use_llm": use_llm,
@@ -435,6 +817,7 @@ def _start_batch(
                 _BATCHES.pop(stale, None)
 
     if cleaned:
+        _write_manifest(batch)  # durable so progress survives a backend reload
         asyncio.create_task(_run_mentions_batch(batch_id))
         logger.info(
             f"[mentions] scheduled batch {batch_id} urls={len(cleaned)} "
@@ -462,10 +845,31 @@ async def batch_extract(req: BatchRequest) -> Dict[str, Any]:
 
 
 @router.get("/batch/{batch_id}")
-def batch_status(batch_id: str) -> Dict[str, Any]:
+async def batch_status(batch_id: str) -> Dict[str, Any]:
     batch = _BATCHES.get(batch_id)
-    if not batch:
-        raise HTTPException(status_code=404, detail="unknown or expired batch id")
+    if batch:
+        return _batch_progress(batch)
+
+    # Miss = the backend reloaded/restarted and wiped the in-memory batch (the
+    # classic "progress tracker vanished on refresh"). Rebuild it from the
+    # durable manifest + MentionRun rows, register it so subsequent polls are
+    # cheap in-memory hits, and if any URLs are still outstanding, reschedule
+    # just those so the run continues instead of the user re-triggering.
+    with _BATCHES_LOCK:
+        batch = _BATCHES.get(batch_id)  # re-check under lock (avoid double-resume)
+        if batch is None:
+            rebuilt = _rebuild_batch_from_manifest(batch_id)
+            if rebuilt is None:
+                raise HTTPException(status_code=404, detail="unknown or expired batch id")
+            _BATCHES[batch_id] = rebuilt
+            batch = rebuilt
+            if batch["status"] == "running":
+                pending = sum(1 for it in batch["items"] if it["state"] == "pending")
+                asyncio.create_task(_run_mentions_batch(batch_id))
+                logger.info(
+                    f"[mentions] resumed batch {batch_id} after reload; "
+                    f"pending={pending} done={batch['done']}"
+                )
     return _batch_progress(batch)
 
 
@@ -692,6 +1096,13 @@ class CatalogueRemainingRequest(BaseModel):
     concurrency: int = 8
     use_llm: bool = True
     model: Optional[str] = None
+    # Whether to re-fetch pages live via ScrapingBee. Default None preserves the
+    # historical behaviour (mode='all' went live). Set force_live=False on an
+    # 'all' re-catalogue to re-run extraction against the EXISTING S3 archive
+    # instead: zero ScrapingBee credits and byte-identical to what the highlight
+    # view audits. This is the right choice when the re-run is driven by an
+    # extraction-logic fix (e.g. mark-tolerant matching) rather than stale content.
+    force_live: Optional[bool] = None
 
 
 @router.post("/sections/catalogue-remaining")
@@ -720,11 +1131,12 @@ async def catalogue_remaining(body: CatalogueRemainingRequest) -> Dict[str, Any]
     if remaining > _MENTIONS_CONFIRM_THRESHOLD and not body.confirm:
         return {"queued": 0, "remaining": remaining, "mode": mode, "needs_confirm": True, "batch_id": None}
 
+    force_live = body.force_live if body.force_live is not None else (mode == "all")
     progress = _start_batch(
         urls,
         concurrency=body.concurrency,
         use_llm=body.use_llm,
-        force_live=(mode == "all"),
+        force_live=force_live,
         model=body.model,
         # In "all" mode we deliberately re-run complete pages, so don't skip them.
         skip_complete=(mode == "remaining"),
@@ -744,9 +1156,16 @@ def section_detail(
     vertical: Optional[str] = Query(None),
     page_type: Optional[str] = Query(None),
     subfolder: Optional[str] = Query(None),
+    status: Optional[str] = Query(
+        None, description="filter to one coverage status: catalogued | failed | untried"
+    ),
 ) -> Dict[str, Any]:
     """Per-page rows for one sub-section, each tagged with its mentions status
-    and latest run id — powers the dashboard drill-down."""
+    and latest run id — powers the dashboard drill-down.
+
+    With no vertical/page_type/subfolder scope this returns every page in the
+    region, so ``status=failed`` yields a region-wide list of failed URLs — the
+    fast "show me everything that's broken" view the dashboard toolbar uses."""
     ensure_mention_tables()
     latest_run_sq = (
         select(
@@ -778,6 +1197,7 @@ def section_detail(
                 ContentPage.primary_category,
                 LR.id.label("latest_run_id"),
                 LR.status.label("latest_status"),
+                LR.debug.label("latest_debug"),
                 CR.id.label("complete_run_id"),
                 CR.created_at.label("complete_at"),
             )
@@ -797,26 +1217,46 @@ def section_detail(
             q = q.where(ContentPage.page_type == (page_type or None) if page_type else ContentPage.page_type.is_(None))
         rows = session.execute(q).all()
 
+    status_filter = (status or "").strip().lower() or None
     pages: List[Dict[str, Any]] = []
+    counts = {"catalogued": 0, "failed": 0, "untried": 0}
     for r in rows:
         if r.complete_run_id is not None:
-            status = "catalogued"
+            page_status = "catalogued"
         elif r.latest_run_id is not None:
-            status = "failed"
+            page_status = "failed"
         else:
-            status = "untried"
+            page_status = "untried"
+        counts[page_status] += 1
+        if status_filter is not None and page_status != status_filter:
+            continue
+        # Surface the failure reason inline so the dashboard can show it without a
+        # second round-trip per row (the latest run's debug.error).
+        error = None
+        if page_status == "failed":
+            dbg = r.latest_debug if isinstance(r.latest_debug, dict) else {}
+            error = dbg.get("error") or dbg.get("llm_error")
         pages.append({
             "page_id": r.page_id,
             "url": r.url,
             "vertical": r.vertical,
             "page_type": r.page_type,
             "primary_category": r.primary_category,
-            "status": status,
+            "status": page_status,
+            "error": error,
             "run_id": r.complete_run_id or r.latest_run_id,
             "latest_run_id": r.latest_run_id,
         })
     pages.sort(key=lambda p: (p["status"] != "untried", p["url"]))
-    return {"region": region, "vertical": vertical, "page_type": page_type, "subfolder": subfolder, "pages": pages}
+    return {
+        "region": region,
+        "vertical": vertical,
+        "page_type": page_type,
+        "subfolder": subfolder,
+        "status": status_filter,
+        "counts": counts,
+        "pages": pages,
+    }
 
 
 @router.get("/runs")

@@ -1,7 +1,7 @@
 "use client";
 
 import "@ant-design/v5-patch-for-react-19";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Col, ConfigProvider, Drawer, Empty, Input, InputNumber,
   Modal, Row, Segmented, Space, Spin, Table, Tag, Tooltip, Typography, message,
@@ -10,7 +10,7 @@ import type { ColumnsType } from "antd/es/table";
 import {
   ArrowLeftOutlined, ExportOutlined, HighlightOutlined, LinkOutlined,
   PlayCircleOutlined, ReloadOutlined, RightOutlined, DownOutlined, ThunderboltOutlined,
-  SearchOutlined, CloudUploadOutlined,
+  SearchOutlined, CloudUploadOutlined, WarningOutlined, RedoOutlined,
 } from "@ant-design/icons";
 import Link from "next/link";
 import axios from "axios";
@@ -46,6 +46,7 @@ type DetailPage = {
   page_type: string | null;
   primary_category: string | null;
   status: "catalogued" | "failed" | "untried";
+  error?: string | null;   // failure reason (failed rows only), inline from /sections/detail
   run_id: number | null;
   latest_run_id: number | null;
 };
@@ -86,8 +87,7 @@ type RunSummary = {
   created_at: string | null;
   duration_ms: number | null;
   mention_count: number;
-  mentions_lexicon: number | null;
-  mentions_llm: number | null;
+  mentions_found: number | null;
   segments_out: number | null;
   error?: string | null;
 };
@@ -98,15 +98,16 @@ type RunDetail = RunSummary & {
   brands: BrandAgg[];
 };
 
-type QueueItem = { url: string; state: "pending" | "running" | "done" | "failed"; note?: string };
+type QueueItem = { url: string; state: "pending" | "running" | "done" | "failed" | "skipped"; note?: string };
 
 type BatchItem = {
   url: string;
-  state: "pending" | "running" | "done" | "failed";
+  state: "pending" | "running" | "done" | "failed" | "skipped";
   run_id: number | null;
   mention_count: number | null;
   error: string | null;
   secs: number | null;
+  skip_reason?: string | null;  // "redirected" | "dead" (self-heal skip)
 };
 
 type BatchProgress = {
@@ -116,7 +117,8 @@ type BatchProgress = {
   done: number;
   ok: number;
   fail: number;
-  skipped_complete: number;
+  skipped?: number;          // redirect/dead URLs self-healed mid-run
+  skipped_complete: number;  // URLs skipped because already catalogued
   concurrency: number;
   items: BatchItem[];
 };
@@ -126,9 +128,13 @@ type BatchInfo = {
   done: number;
   ok: number;
   fail: number;
-  skipped: number;
+  skipped: number;   // already-catalogued (skipped_complete)
+  healed: number;    // redirect/dead URLs self-healed this run
   status: "running" | "complete";
 };
+
+// Survives a page refresh so the progress tracker can resume polling on mount.
+const ACTIVE_BATCH_KEY = "mentions_active_batch";
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -265,6 +271,12 @@ export default function MentionsPage() {
   const [secPages, setSecPages] = useState<DetailPage[]>([]);
   const [secPagesLoading, setSecPagesLoading] = useState(false);
 
+  // ── region-wide "issues" drawer (failed / untried across the whole region) ──
+  const [issueStatus, setIssueStatus] = useState<"failed" | "untried" | null>(null);
+  const [issuePages, setIssuePages] = useState<DetailPage[]>([]);
+  const [issueLoading, setIssueLoading] = useState(false);
+  const [rerunKey, setRerunKey] = useState<string | null>(null);
+
   // ── ad-hoc paste drawer + batch state ──
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [urlText, setUrlText] = useState("");
@@ -360,6 +372,28 @@ export default function MentionsPage() {
     [region, msg],
   );
 
+  // Open the region-wide issues drawer for one coverage status (failed / untried)
+  // and load every matching URL across the whole region in one shot — no need to
+  // click into each section card.
+  const openIssues = useCallback(
+    async (status: "failed" | "untried") => {
+      setIssueStatus(status);
+      setIssuePages([]);
+      setIssueLoading(true);
+      try {
+        const r = await axios.get(`${API_BASE}/mentions-api/sections/detail`, {
+          params: { region, status },
+        });
+        setIssuePages(r.data.pages || []);
+      } catch {
+        msg.error("Failed to load pages");
+      } finally {
+        setIssueLoading(false);
+      }
+    },
+    [region, msg],
+  );
+
   // Map a batch progress payload → the drawer queue rows + the top summary banner.
   const applyBatch = useCallback((d: BatchProgress) => {
     setQueue(
@@ -369,9 +403,11 @@ export default function MentionsPage() {
         note:
           it.state === "failed"
             ? it.error || "failed"
-            : it.state === "done"
-              ? `${it.mention_count ?? 0} mentions${it.secs != null ? ` in ${it.secs}s` : ""}`
-              : undefined,
+            : it.state === "skipped"
+              ? it.error || (it.skip_reason === "dead" ? "page gone (404) — removed" : "redirected — healed")
+              : it.state === "done"
+                ? `${it.mention_count ?? 0} mentions${it.secs != null ? ` in ${it.secs}s` : ""}`
+                : undefined,
       })),
     );
     setBatchInfo({
@@ -380,6 +416,7 @@ export default function MentionsPage() {
       ok: d.ok,
       fail: d.fail,
       skipped: d.skipped_complete,
+      healed: d.skipped ?? 0,
       status: d.status,
     });
   }, []);
@@ -389,14 +426,23 @@ export default function MentionsPage() {
   const pollBatch = useCallback(
     async (batchId: string, opts?: { openDetail?: boolean }) => {
       setRunning(true);
+      // Persist so a page refresh can resume this poll (the backend rebuilds the
+      // batch from its durable manifest even after a reload wipes it in memory).
+      try { localStorage.setItem(ACTIVE_BATCH_KEY, batchId); } catch { /* ignore */ }
       let openedDetail = !(opts?.openDetail);
       let ticks = 0;
+      let missCount = 0;
       for (;;) {
         await sleep(2000);
         let d: BatchProgress;
         try {
           d = (await axios.get(`${API_BASE}/mentions-api/batch/${batchId}`)).data;
-        } catch {
+          missCount = 0;
+        } catch (e) {
+          // A 404 means the batch is truly gone (no manifest / expired). Give up
+          // after a few tries so a stale localStorage id can't poll forever.
+          const status = (e as { response?: { status?: number } })?.response?.status;
+          if (status === 404 && ++missCount >= 3) break;
           continue; // transient — keep polling
         }
         applyBatch(d);
@@ -407,12 +453,25 @@ export default function MentionsPage() {
         if (++ticks % 5 === 0) loadSections(region);   // ~every 10s
         if (d.status === "complete") break;
       }
+      try { localStorage.removeItem(ACTIVE_BATCH_KEY); } catch { /* ignore */ }
       setRunning(false);
       loadSections(region);
       loadRuns();
     },
     [applyBatch, loadDetail, loadSections, loadRuns, region],
   );
+
+  // Resume a batch left running when the page was last closed/refreshed. The
+  // backend rebuilds the batch from its durable manifest, so the tracker
+  // reappears with real numbers (and the run continues) instead of vanishing.
+  const resumedRef = useRef(false);
+  useEffect(() => {
+    if (resumedRef.current) return;
+    resumedRef.current = true;
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(ACTIVE_BATCH_KEY); } catch { /* ignore */ }
+    if (saved) pollBatch(saved);
+  }, [pollBatch]);
 
   // Enqueue a mentions batch for a dashboard scope (region / vertical / sub-section).
   // Mirrors the content catalogue's workspace-det "Catalogue remaining" flow: the
@@ -490,6 +549,34 @@ export default function MentionsPage() {
     pollBatch(batchId, { openDetail: true });
   }, [urlText, useLlm, forceLive, concurrency, skipComplete, applyBatch, msg, pollBatch]);
 
+  // Re-run a single URL from the issues drawer (force a fresh fetch so a healed
+  // redirect / transient 403 gets a real retry) and poll it like any other batch.
+  const rerunUrl = useCallback(
+    async (url: string) => {
+      setRerunKey(url);
+      setBatchInfo(null);
+      setQueue([{ url, state: "pending" }]);
+      try {
+        const d0: BatchProgress = (await axios.post(`${API_BASE}/mentions-api/batch`, {
+          urls: [url], use_llm: useLlm, force_live: true, concurrency: 1, skip_complete: false,
+        })).data;
+        applyBatch(d0);
+        if (!d0.total) { msg.info("Nothing to run — URL was skipped (redirect/gone)."); return; }
+        msg.success("Re-running…");
+        await pollBatch(d0.id, { openDetail: true });
+        // Refresh whichever drawer is open so the retried row updates in place.
+        if (issueStatus) openIssues(issueStatus);
+        if (openSec) openSection(openSec);
+      } catch (e: unknown) {
+        const err = e as { response?: { data?: { detail?: string } }; message?: string };
+        msg.error(err?.response?.data?.detail || err?.message || "Failed to re-run");
+      } finally {
+        setRerunKey(null);
+      }
+    },
+    [useLlm, applyBatch, msg, pollBatch, issueStatus, openIssues, openSec, openSection],
+  );
+
   // ─── derived: sections grouped by vertical ──────────────────────────────────
   const allSections = sections?.sections || [];
   const filtered = useMemo(
@@ -497,6 +584,10 @@ export default function MentionsPage() {
     [allSections, q],
   );
   const totalRemaining = allSections.reduce((acc, s) => acc + groupCounts(s.status_counts).todo, 0);
+  // Region-wide coverage tallies straight off the loaded section cards — no extra
+  // fetch. Drives the toolbar "Failed / Untried" quick-filter chips.
+  const failedTotal = allSections.reduce((acc, s) => acc + (s.status_counts.failed || 0), 0);
+  const untriedTotal = allSections.reduce((acc, s) => acc + (s.status_counts.untried || 0), 0);
 
   const grouped = useMemo(() => {
     const m = new Map<string, SectionCard[]>();
@@ -746,7 +837,12 @@ export default function MentionsPage() {
           <Text strong>{batchInfo.done}/{batchInfo.total} pages</Text>
           <Text style={{ color: "#16a34a" }}>ok {batchInfo.ok}</Text>
           <Text style={{ color: batchInfo.fail ? "#dc2626" : "#94a3b8" }}>fail {batchInfo.fail}</Text>
-          {batchInfo.skipped > 0 && <Text type="secondary">skipped {batchInfo.skipped}</Text>}
+          {batchInfo.healed > 0 && (
+            <Text style={{ color: "#d97706" }} title="URLs that now redirect or are gone — self-healed in the inventory, not catalogued">
+              redirect/gone {batchInfo.healed}
+            </Text>
+          )}
+          {batchInfo.skipped > 0 && <Text type="secondary">already done {batchInfo.skipped}</Text>}
           <Tag color={batchInfo.status === "complete" ? "green" : "blue"}>
             {batchInfo.status === "complete" ? "done" : "running"}
           </Tag>
@@ -855,6 +951,30 @@ export default function MentionsPage() {
             <Summary n={sections.totals.sections} label="sections" />
           </Space>
         )}
+        {sections && (
+          <Space size={6}>
+            <Tooltip title="Show every failed URL across this region in one list">
+              <Button
+                size="small"
+                danger={failedTotal > 0}
+                disabled={failedTotal === 0}
+                icon={<WarningOutlined />}
+                onClick={() => openIssues("failed")}
+              >
+                Failed ({failedTotal})
+              </Button>
+            </Tooltip>
+            <Tooltip title="Show every not-yet-catalogued URL across this region">
+              <Button
+                size="small"
+                disabled={untriedTotal === 0}
+                onClick={() => openIssues("untried")}
+              >
+                Untried ({untriedTotal})
+              </Button>
+            </Tooltip>
+          </Space>
+        )}
         <Space style={{ marginLeft: "auto" }}>
           <Button icon={<CloudUploadOutlined />} onClick={() => setDrawerOpen(true)}>
             Paste URLs
@@ -953,14 +1073,12 @@ export default function MentionsPage() {
                 </div>
                 {detail.error && <Alert type="error" showIcon message={detail.error} style={{ marginTop: 10 }} />}
                 {typeof debug.llm_error === "string" && (
-                  <Alert type="warning" showIcon message={`LLM sweep failed: ${debug.llm_error}`} style={{ marginTop: 10 }} />
+                  <Alert type="warning" showIcon message={`LLM detection failed: ${debug.llm_error}`} style={{ marginTop: 10 }} />
                 )}
                 <div style={{ display: "flex", gap: 0, marginTop: 12, flexWrap: "wrap", alignItems: "baseline" }}>
                   {[
                     { v: detail.brands?.length ?? 0, l: "brands" },
                     { v: detail.mention_count, l: "mentions" },
-                    { v: detail.mentions_lexicon ?? 0, l: "lexicon" },
-                    { v: detail.mentions_llm ?? 0, l: "LLM extra" },
                     { v: (debug.links_external as number) ?? 0, l: "ext. links" },
                   ].map((s, i) => (
                     <React.Fragment key={s.l}>
@@ -1066,7 +1184,7 @@ export default function MentionsPage() {
           ) : "Section"
         }
         placement="right"
-        width={620}
+        width={780}
         open={!!openSec}
         onClose={() => setOpenSec(null)}
         extra={
@@ -1100,10 +1218,25 @@ export default function MentionsPage() {
             size="small"
             pagination={{ pageSize: 25, size: "small" }}
             dataSource={secPages}
+            expandable={{
+              rowExpandable: (r: DetailPage) => r.status === "failed" && !!r.error,
+              expandedRowRender: (r: DetailPage) => (
+                <div
+                  style={{
+                    fontFamily: "monospace", fontSize: 11.5, whiteSpace: "pre-wrap",
+                    wordBreak: "break-word", color: "#9f1239", background: "#fff1f2",
+                    border: "1px solid #fecdd3", borderRadius: 6, padding: "8px 10px",
+                  }}
+                >
+                  {r.error || "No error message recorded."}
+                </div>
+              ),
+            }}
             columns={[
               {
                 title: "Page",
                 dataIndex: "url",
+                width: 200,
                 ellipsis: true,
                 render: (url: string) => (
                   <Tooltip title={url}>
@@ -1116,7 +1249,7 @@ export default function MentionsPage() {
               {
                 title: "Status",
                 dataIndex: "status",
-                width: 110,
+                width: 96,
                 filters: [
                   { text: "catalogued", value: "catalogued" },
                   { text: "failed", value: "failed" },
@@ -1128,10 +1261,42 @@ export default function MentionsPage() {
                 ),
               },
               {
+                // Error text sits inline so filtering to "failed" shows every
+                // reason at once; expand the row for the full message.
+                title: "Error",
+                dataIndex: "error",
+                ellipsis: true,
+                render: (error: string | null, r: DetailPage) =>
+                  r.status === "failed" ? (
+                    error ? (
+                      <Tooltip title={error}>
+                        <Text style={{ fontSize: 11.5, color: "#9f1239" }}>{error}</Text>
+                      </Tooltip>
+                    ) : (
+                      <Text type="secondary" style={{ fontSize: 11.5 }}>no message</Text>
+                    )
+                  ) : (
+                    <Text type="secondary" style={{ fontSize: 11.5 }}>—</Text>
+                  ),
+              },
+              {
                 title: "",
-                width: 150,
+                width: 120,
                 align: "right" as const,
                 render: (_: unknown, r: DetailPage) => {
+                  if (r.status === "failed") {
+                    return (
+                      <Button
+                        size="small"
+                        icon={<RedoOutlined />}
+                        loading={rerunKey === r.url}
+                        disabled={!!rerunKey && rerunKey !== r.url}
+                        onClick={() => rerunUrl(r.url)}
+                      >
+                        Retry
+                      </Button>
+                    );
+                  }
                   const rid = r.run_id ?? r.latest_run_id;
                   if (!rid) return <Text type="secondary" style={{ fontSize: 12 }}>not run yet</Text>;
                   return (
@@ -1141,7 +1306,7 @@ export default function MentionsPage() {
                         type="link"
                         onClick={() => { loadDetail(rid); setOpenSec(null); }}
                       >
-                        {r.status === "failed" ? "View error" : "View mentions"}
+                        View mentions
                       </Button>
                       {r.status === "catalogued" && r.run_id && (
                         <Link href={`/content/mentions/highlight/${r.run_id}`} target="_blank">
@@ -1151,6 +1316,128 @@ export default function MentionsPage() {
                     </Space>
                   );
                 },
+              },
+            ]}
+          />
+        )}
+      </Drawer>
+
+      {/* ── region-wide issues drawer (Failed / Untried quick-filter) ── */}
+      <Drawer
+        title={
+          <Space direction="vertical" size={2}>
+            <Text strong style={{ fontSize: 15 }}>
+              {issueStatus === "failed" ? "Failed URLs" : "Untried URLs"} · {region.toUpperCase()}
+            </Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {issuePages.length} page{issuePages.length === 1 ? "" : "s"} across the whole region
+            </Text>
+          </Space>
+        }
+        placement="right"
+        width={680}
+        open={!!issueStatus}
+        onClose={() => setIssueStatus(null)}
+        extra={
+          issueStatus && issuePages.length > 0 && (
+            <Button
+              size="small"
+              type="primary"
+              icon={<ThunderboltOutlined />}
+              loading={running}
+              onClick={() => runCatalogue(null, "__all__", `pages across ${region.toUpperCase()}`, "remaining")}
+            >
+              {issueStatus === "failed" ? "Retry all remaining" : "Catalogue all remaining"}
+            </Button>
+          )
+        }
+      >
+        {issueStatus === "failed" && issuePages.length > 0 && (
+          <Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
+            Error reasons show inline below — expand a row for the full message. No need to leave this list.
+          </Text>
+        )}
+        {issueLoading ? (
+          <div style={{ textAlign: "center", padding: 60 }}><Spin /></div>
+        ) : issuePages.length === 0 ? (
+          <Empty description={`No ${issueStatus} pages in ${region.toUpperCase()}`} />
+        ) : (
+          <Table<DetailPage>
+            rowKey="page_id"
+            size="small"
+            pagination={{ pageSize: 25, size: "small" }}
+            dataSource={issuePages}
+            expandable={
+              issueStatus === "failed"
+                ? {
+                    rowExpandable: (r: DetailPage) => !!r.error,
+                    expandedRowRender: (r: DetailPage) => (
+                      <div
+                        style={{
+                          fontFamily: "monospace", fontSize: 11.5, whiteSpace: "pre-wrap",
+                          wordBreak: "break-word", color: "#9f1239", background: "#fff1f2",
+                          border: "1px solid #fecdd3", borderRadius: 6, padding: "8px 10px",
+                        }}
+                      >
+                        {r.error || "No error message recorded."}
+                      </div>
+                    ),
+                  }
+                : undefined
+            }
+            columns={[
+              {
+                title: "Page",
+                dataIndex: "url",
+                width: issueStatus === "failed" ? 220 : undefined,
+                ellipsis: true,
+                render: (url: string) => (
+                  <Tooltip title={url}>
+                    <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+                      {shortUrl(url)}
+                    </a>
+                  </Tooltip>
+                ),
+              },
+              issueStatus === "failed"
+                ? {
+                    title: "Error",
+                    dataIndex: "error",
+                    ellipsis: true,
+                    render: (error: string | null) =>
+                      error ? (
+                        <Tooltip title={error}>
+                          <Text style={{ fontSize: 11.5, color: "#9f1239" }}>{error}</Text>
+                        </Tooltip>
+                      ) : (
+                        <Text type="secondary" style={{ fontSize: 11.5 }}>no message</Text>
+                      ),
+                  }
+                : {
+                    title: "Section",
+                    width: 150,
+                    ellipsis: true,
+                    render: (_: unknown, r: DetailPage) => (
+                      <Text type="secondary" style={{ fontSize: 11.5 }}>
+                        {[r.vertical, r.page_type].filter(Boolean).join(" · ") || "—"}
+                      </Text>
+                    ),
+                  },
+              {
+                title: "",
+                width: 96,
+                align: "right" as const,
+                render: (_: unknown, r: DetailPage) => (
+                  <Button
+                    size="small"
+                    icon={<RedoOutlined />}
+                    loading={rerunKey === r.url}
+                    disabled={!!rerunKey && rerunKey !== r.url}
+                    onClick={() => rerunUrl(r.url)}
+                  >
+                    {issueStatus === "failed" ? "Retry" : "Catalogue"}
+                  </Button>
+                ),
               },
             ]}
           />
@@ -1211,7 +1498,7 @@ export default function MentionsPage() {
             {queue.map((it, i) => (
               <div key={i} style={{ fontSize: 12, marginBottom: 4, display: "flex", gap: 6 }}>
                 <Tag
-                  color={it.state === "done" ? "green" : it.state === "failed" ? "red" : it.state === "running" ? "blue" : "default"}
+                  color={it.state === "done" ? "green" : it.state === "failed" ? "red" : it.state === "running" ? "blue" : it.state === "skipped" ? "orange" : "default"}
                   style={{ minWidth: 64, textAlign: "center" }}
                 >
                   {it.state}

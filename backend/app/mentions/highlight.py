@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup, NavigableString
 
-from app.mentions.lexicon import blocked_phrase_at
+from app.mentions.lexicon import _MARKS_RE, blocked_phrase_at, mark_tolerant_body
 
 # Text nodes under these tags are never highlighted.
 _SKIP_PARENTS = {"script", "style", "noscript", "title", "head", "textarea", "svg", "mark", "code", "pre"}
@@ -52,46 +52,11 @@ def _norm_ws(s: str) -> str:
     return re.sub(r"\s+", " ", s)
 
 
-_DISPLAY_NONE_RE = re.compile(r"display\s*:\s*none\s*;?", re.IGNORECASE)
-
-
-def _force_open_panels(soup: BeautifulSoup) -> int:
-    """Expand collapsed expandable panels so their mentions are visible.
-
-    The toggles are JavaScript (which we strip), so anything left at
-    display:none could never be opened in the highlight view. Scoped to
-    accordion / tab-content containers ONLY — a blanket unhide would also
-    reveal the duplicate mobile/desktop renders Forbes ships hidden via CSS.
-    """
-    n = 0
-    for d in soup.find_all("details"):
-        d["open"] = ""
-        n += 1
-    # faq-block-v2: answers are shown by an `active` class on the item wrap
-    # (site CSS keys off it) — mark every item active. The faq-v2/faq-2021
-    # template uses `.faqs` items with a `.faq-answer` child (see the CSS
-    # override in highlight_html for the answer itself).
-    for el in soup.select(".faq-v2-item-wrap, .accordion-item, .faqs"):
-        classes = el.get("class") or []
-        if "active" not in classes:
-            el["class"] = [*classes, "active"]
-            n += 1
-    for el in soup.select('[style*="display"]'):
-        style = el.get("style") or ""
-        if not _DISPLAY_NONE_RE.search(style):
-            continue
-        anc = el
-        in_panel = False
-        while anc is not None and getattr(anc, "get", None) is not None:
-            classes = " ".join(anc.get("class") or [])
-            if "accordion" in classes or "tab-content" in classes:
-                in_panel = True
-                break
-            anc = anc.parent
-        if in_panel:
-            el["style"] = _DISPLAY_NONE_RE.sub("", style).strip()
-            n += 1
-    return n
+def _norm_surface(s: str) -> str:
+    """Surface key that is both whitespace- AND mark-insensitive, so a stored
+    surface_text and a printed "…America® Travel…" collapse to the same key.
+    Case is preserved (matching stays case-sensitive)."""
+    return _norm_ws(_MARKS_RE.sub(" ", s or "")).strip()
 
 
 def brand_colors(brand_names: List[str]) -> Dict[str, Tuple[str, str]]:
@@ -103,15 +68,20 @@ def _build_pattern(mentions: List[Dict[str, Any]]) -> Tuple[Optional[re.Pattern]
     wins over "Chase"), each mapped to the mention that produced it."""
     by_surface: Dict[str, Dict[str, Any]] = {}
     for m in mentions:
-        s = _norm_ws((m.get("surface_text") or "").strip())
+        s = _norm_surface(m.get("surface_text") or "")
         if len(s) >= 2 and s not in by_surface:
             by_surface[s] = m
     if not by_surface:
         return None, {}
+    # Longest first so "Bank of America Travel Rewards credit card" wins over
+    # "Bank of America". Each surface compiles to a mark/whitespace-tolerant
+    # body (same matcher the LLM-anchoring uses) so an embedded ® renders as one
+    # contiguous mark instead of leaving the bare brand highlighted.
     ordered = sorted(by_surface, key=len, reverse=True)
-    alternation = "|".join(
-        re.escape(s).replace(r"\ ", r"\s+").replace(" ", r"\s+") for s in ordered
-    )
+    bodies = [b for b in (mark_tolerant_body(s) for s in ordered) if b]
+    if not bodies:
+        return None, {}
+    alternation = "|".join(bodies)
     return re.compile(rf"(?<![A-Za-z0-9])({alternation})(?![A-Za-z0-9])"), by_surface
 
 
@@ -176,7 +146,7 @@ def count_occurrences(
             continue
         surfaces = []
         for match in pattern.finditer(text):
-            s = _norm_ws(match.group(1))
+            s = _norm_surface(match.group(1))
             if s not in by_surface:
                 continue
             if blocked_phrase_at(text, match.start(), match.end(), blocked_phrases):
@@ -218,30 +188,34 @@ def highlight_html(
     for tag in soup(["script", "noscript", "iframe"]):
         tag.decompose()
 
-    # Force expandable panels open (their JS toggles are gone).
-    _force_open_panels(soup)
+    # NOTE: panels/tabs/FAQs are NOT force-opened here any more. The frontend
+    # attaches click handlers to the iframe document (same-origin access) and
+    # drives the widgets via their own data-tab / aria-controls / Accordion
+    # markers, so they keep the site's natural formatting and actually toggle.
 
-    # Some templates (best-listing-v2) hide inactive tab panes via CSS class
-    # rules rather than inline styles — override so every pane is readable in
-    # the audit view (the JS tab switcher is stripped anyway). Carousels
-    # (SwiperJS) are driven by a JS-managed translate3d on .swiper-wrapper +
-    # overflow:hidden on the container; with scripts stripped the off-screen
-    # slides are unreachable. Neutralise the transform (stylesheet !important
-    # beats the inline style) and let the container scroll natively instead.
+    # Carousels (SwiperJS) are driven by a JS-managed translate3d on
+    # .swiper-wrapper + overflow:hidden on the container; with scripts
+    # stripped the off-screen slides are unreachable. Neutralise the transform
+    # (stylesheet !important beats the inline style) and let the container
+    # scroll natively instead.
     if soup.head is not None:
         override = soup.new_tag("style")
         override.string = (
-            # tab panes: best-listing-v2 uses .tab-pane, the credit-card
-            # widgets use .c-tab--content — both hidden-by-class when inactive.
-            ".tab-pane,.c-tab--content{display:block !important;}"
-            # FAQ answers (faq-v2/faq-2021 + accordion templates) are
-            # collapsed via display:none or max-height:0 — force them open,
-            # the JS toggles are stripped anyway.
-            ".faq-answer,.accordion-item__content{display:block !important;"
-            "max-height:none !important;}"
             ".swiper-wrapper{transform:none !important;}"
             ".swiper,.swiper-container{overflow-x:auto !important;"
             "-webkit-overflow-scrolling:touch;}"
+            # The page's scroll-arrow buttons are dead (JS stripped) and
+            # Chrome's overlay scrollbars are invisible until mid-scroll, so
+            # scrollable areas (comparison tables, carousels) LOOK frozen.
+            # Styling ::-webkit-scrollbar forces classic always-visible bars —
+            # only elements that actually overflow paint one.
+            "::-webkit-scrollbar{height:10px;width:10px;}"
+            "::-webkit-scrollbar-thumb{background:#b9c0cc;border-radius:5px;}"
+            "::-webkit-scrollbar-track{background:#f0f2f5;}"
+            # Images/links are natively draggable; a native drag session
+            # hijacks the mouse mid-press and kills the audit view's
+            # drag-to-scroll. The iframe is display-only — no DnD wanted.
+            "*{-webkit-user-drag:none;}"
         )
         soup.head.append(override)
 
@@ -288,7 +262,7 @@ def highlight_html(
         last = 0
         found = False
         for match in pattern.finditer(text):
-            surface = _norm_ws(match.group(1))
+            surface = _norm_surface(match.group(1))
             m = by_surface.get(surface)
             if m is None:
                 continue
