@@ -18,6 +18,16 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Admin: mark explicit URL lists for recatalogue (prod)
+- What: `POST /content-api/admin/mark-urls-for-recatalogue` — upload URL list; `apply` sets `catalogued=0`; `enqueue_crawler` queues C1; `run_now` schedules in-process det; `insert_missing_pages` for SEM non-`/l/` gaps; `sem_refresh_urls` for `/l/` SEM B1 rows. `skip_excluded=true` by default.
+- Why: Prod cannot open staging; ops already have outside-3-rules + direct-add lists locally.
+- Gotcha: Excluded (calc/dead) in the 453 are skipped on enqueue/mark when `skip_excluded=true` — expect ~171 actionable content marks from that list.
+
+## 2026-07-28 — Outside-3-rules recatalogue + SEM direct-add splits
+- What: Lists in `tmp/`: `content_recatalogue_outside_3_rules.json` (453), `sem_direct_add_with_l.json` (17), `content_add_from_sem_direct_non_l.json` (52). Script `scripts/database/apply_direct_add_and_recatalogue.py` dry-run/apply marks content `catalogued=0`, refreshes SEM `/l/` rows, inserts missing non-`/l/` into `content_pages`.
+- Why: Prod gap outside calc/methodology/advisory; recover Ads “direct add” cohort (~486 on staging, Jul 8 A8) for SEM + content.
+- Gotcha: Staging SEM direct-adds are all `catalogued=1` already → A3 already watches them (`airtable_id IS NOT NULL OR catalogued=1`). Only **17** have `/l/`; **52** non-`/l/` missing from content_pages (mostly journey/sp URLs).
+
 ## 2026-07-28 — Staging→prod Content Catalogue URL sync (file-based)
 - What: File flow because **prod cannot open staging RDS**. Local CLI `export-urls` / `export-package` from staging; prod `POST .../compare[/upload]` + `POST .../apply-package[/upload]`. Apply upserts `content_pages` + inserts det `content_beta_runs` (new id, cards kept, contexts omitted, `debug.synced_from_staging_package=true`).
 - Why: US Content Catalogue gap (~14.7k staging vs ~11.7k prod); live `STAGING_MYSQL_*` on prod is not available.
