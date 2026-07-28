@@ -5645,6 +5645,27 @@ def mark_updated_uncatalogued(body: MarkUpdatedUncataloguedRequest = MarkUpdated
     )
 
 
+class RetireCheckBRequest(BaseModel):
+    """One-shot: set existing ``?check=b`` rows to status 410 (Gone)."""
+
+    apply: bool = False
+    sample_limit: int = 20
+
+
+@router.post("/admin/retire-check-b")
+def retire_check_b(body: RetireCheckBRequest = RetireCheckBRequest()):
+    """Mark existing ``?check=b`` SEM + content inventory rows as dead (410).
+
+    Does **not** change how brand-new ``check=b`` inserts are handled. After
+    apply, dead status hides them from Content Catalogue (auto-exclude), SEM
+    list/export, A3 update fan-out, BQ session sync, check=b session copy, and
+    low-sessions page_status updates.
+    """
+    from app.services.retire_check_b import run_retire_check_b
+
+    return run_retire_check_b(apply=bool(body.apply), sample_limit=int(body.sample_limit or 20))
+
+
 class MarkUrlsForRecatalogueRequest(BaseModel):
     """Explicit URL list → catalogued=0 (+ optional enqueue / SEM refresh)."""
 

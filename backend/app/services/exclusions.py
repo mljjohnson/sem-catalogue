@@ -52,6 +52,31 @@ def _rule_default_reason(field: str, value: str) -> str:
 # it can't be accidentally deleted and auto-applies to every future sync.
 AUTO_EXCLUDED_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308, 404, 410})
 
+# Status used when retiring phased-out ``?check=b`` CMS variants (one-shot admin).
+# Already in AUTO_EXCLUDED_STATUS_CODES — content catalogue / workspace skip them;
+# SEM list/export should too once status is set.
+RETIRED_CHECK_B_STATUS: int = 410
+
+
+def is_check_b_url(url: Optional[str]) -> bool:
+    """True for CMS variant URLs (``?check=b`` / ``&check=b``)."""
+    if not url:
+        return False
+    return "check=b" in str(url).lower()
+
+
+def is_dead_status(status_code: Optional[int]) -> bool:
+    """True for redirect/dead crawl statuses we never treat as live inventory."""
+    try:
+        return int(status_code) in AUTO_EXCLUDED_STATUS_CODES  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+
+
+def dead_status_sql_tuple() -> tuple[int, ...]:
+    """Ordered tuple for ``status_code NOT IN :codes`` bindparams."""
+    return tuple(sorted(AUTO_EXCLUDED_STATUS_CODES))
+
 
 def _status_reason(code: Optional[int]) -> str:
     if code in (301, 302, 303, 307, 308):

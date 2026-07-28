@@ -274,11 +274,15 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
                     # the live runtime status (set by _persist_page_http_status
                     # during extraction) is authoritative and must not be
                     # clobbered by Airtable's potentially-staler crawl.
+                    # Never revive a dead/redirect status (e.g. retired ?check=b → 410).
+                    from app.services.exclusions import is_dead_status  # noqa: PLC0415
+
                     at_status = rec.get("status_code")
                     if (
                         at_status
                         and (existing.get("_catalogued") or 0) == 0
                         and existing.get("_status_code") != at_status
+                        and not is_dead_status(existing.get("_status_code"))
                     ):
                         diff["status_code"] = at_status
                     if not diff:
