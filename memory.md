@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Content Catalogue export OOM on prod
+- What: `/content-api/pages/export.csv` now streams CSV in 50-page card chunks (no full `cards_map` + giant StringIO). Also applies `apply_not_excluded`.
+- Why: Prod ECS `sem-catalogue-be` exit 137 OOM on Export; browser got a `.txt` error body. Staging worked (smaller data / more headroom).
+- Gotcha: Still loads page metadata list first (lightweight). Unfiltered US export is large but peak RAM is per-chunk. ALB idle timeout can still bite if a chunk stalls.
+
 ## 2026-07-28 — Retire existing ?check=b as status 410
 - What: `POST /content-api/admin/retire-check-b` sets SEM + content `status_code=410` on existing `check=b` rows. SEM `query_pages`/export hide `AUTO_EXCLUDED` statuses. Session syncs, check=b session copy, low-sessions, A3 SEM fan-out skip dead status. Content Airtable sync will not revive dead `status_code`.
 - Why: check=b CMS variants phased out; keep them out of dashboard/export/recatalogue/sync without blocking brand-new check=b inserts.
