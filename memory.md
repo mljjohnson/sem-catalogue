@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Staging→prod Content Catalogue URL sync (file-based)
+- What: File flow because **prod cannot open staging RDS**. Local CLI `export-urls` / `export-package` from staging; prod `POST .../compare[/upload]` + `POST .../apply-package[/upload]`. Apply upserts `content_pages` + inserts det `content_beta_runs` (new id, cards kept, contexts omitted, `debug.synced_from_staging_package=true`).
+- Why: US Content Catalogue gap (~14.7k staging vs ~11.7k prod); live `STAGING_MYSQL_*` on prod is not available.
+- Gotcha: Compare does not need staging creds. Package apply capped by `max_urls`. Does not overwrite prod `status_code` / exclusion flags on existing pages.
+
 ## 2026-07-28 — API: catalogued=1 no-data list + in-process recatalogue
 - What: `GET /content-api/admin/catalogued-1-no-data` (catalogued=1 + no det cards). `POST /admin/recatalogue-catalogued-1-no-data` `{apply, run_now, force_live, max_urls}` — dry-run or enqueue; `run_now=true` schedules `_run_batch_extraction` in the backend (like todo/catalogue); `run_now=false` → daily C1.
 - Why: Close Content Catalogue gap vs staging (~3k flag-done / 0 cards) without SQL.

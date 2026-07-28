@@ -17,6 +17,11 @@ Workflow
      POST /admin/migration/upload-sql       (multipart .sql / .sql.gz)
 
 Auth: ``ADMIN_API_TOKEN`` + ``X-Admin-Token`` header on every call.
+
+File-based Content Catalogue catch-up (prod cannot open staging DB)::
+
+    POST /admin/migration/content-catalogue-gap/compare        (upload staging URL list)
+    POST /admin/migration/content-catalogue-gap/apply-package  (upload staging package)
 """
 from __future__ import annotations
 
@@ -28,9 +33,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import settings
 from app.services import db_migration as mig
@@ -354,4 +359,191 @@ async def migration_verify(
         tables = mig.resolve_tables(body.scope, body.tables)
         return mig.verify_tables(tables)
     except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+class ContentCatalogueCompareBody(BaseModel):
+    """Compare a staging URL list against this DB (no staging connection)."""
+
+    urls: list[str] = Field(default_factory=list)
+    region: str = "all"
+    sample_limit: int = 50
+    include_urls: bool = True
+    max_urls: int = 20000
+
+    @field_validator("urls", mode="before")
+    @classmethod
+    def _coerce_urls(cls, v):  # noqa: ANN001
+        if v is None:
+            return []
+        return v
+
+
+class ContentCatalogueApplyPackageBody(BaseModel):
+    """Dry-run/apply for an inlined package JSON (large packages: use /upload)."""
+
+    package: dict[str, Any]
+    apply: bool = False
+    max_urls: int = 500
+    sample_limit: int = 30
+
+
+@router.get("/admin/migration/content-catalogue-gap")
+async def migration_content_catalogue_gap_help(
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """Describe the file-based staging→prod catalogue sync workflow."""
+    if resp := _migration_auth(x_admin_token):
+        return resp
+    return {
+        "mode": "file-based",
+        "staging_configured_on_this_host": mig.staging_configured(),
+        "steps": [
+            {
+                "step": 1,
+                "where": "local (can reach staging)",
+                "cmd": (
+                    "PYTHONPATH=. python scripts/database/sync_catalogue_gap_from_staging.py "
+                    "export-urls --region us -o staging_us_urls.json"
+                ),
+            },
+            {
+                "step": 2,
+                "where": "prod",
+                "endpoint": "POST /admin/migration/content-catalogue-gap/compare",
+                "alt_upload": "POST /admin/migration/content-catalogue-gap/compare/upload",
+                "body": "JSON {urls:[...], include_urls:true}",
+            },
+            {
+                "step": 3,
+                "where": "local",
+                "cmd": (
+                    "PYTHONPATH=. python scripts/database/sync_catalogue_gap_from_staging.py "
+                    "export-package --urls-file missing.json -o catalogue_gap_package.json.gz"
+                ),
+            },
+            {
+                "step": 4,
+                "where": "prod",
+                "endpoint": "POST /admin/migration/content-catalogue-gap/apply-package/upload",
+                "body": "multipart file=catalogue_gap_package.json.gz + apply=true",
+            },
+        ],
+        "note": (
+            "Applied runs use engine=deterministic with cards_returned>0 and a new "
+            "autoincrement id so Content Catalogue / workspace treat them as normal det runs."
+        ),
+    }
+
+
+@router.post("/admin/migration/content-catalogue-gap/compare")
+async def migration_content_catalogue_gap_compare(
+    body: ContentCatalogueCompareBody,
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """Compare a staging usable-URL list (JSON body) to this DB; return missing URLs."""
+    if resp := _migration_auth(x_admin_token):
+        return resp
+    from app.services.content_catalogue_gap_sync import compare_url_list
+
+    if not body.urls:
+        return JSONResponse(status_code=400, content={"error": "urls list is empty."})
+    try:
+        return await asyncio.to_thread(
+            compare_url_list,
+            list(body.urls),
+            region=body.region,
+            sample_limit=body.sample_limit,
+            include_urls=body.include_urls,
+            max_urls=body.max_urls,
+        )
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/admin/migration/content-catalogue-gap/compare/upload")
+async def migration_content_catalogue_gap_compare_upload(
+    file: UploadFile = File(...),
+    region: str = Form("all"),
+    sample_limit: int = Form(50),
+    include_urls: bool = Form(True),
+    max_urls: int = Form(20000),
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """Compare uploaded staging URL list (.json / .txt) to this DB."""
+    if resp := _migration_auth(x_admin_token):
+        return resp
+    from app.services.content_catalogue_gap_sync import compare_url_list, parse_url_list_payload
+
+    try:
+        raw = await file.read()
+        urls = parse_url_list_payload(raw)
+        if not urls:
+            return JSONResponse(status_code=400, content={"error": "No URLs found in file."})
+        return await asyncio.to_thread(
+            compare_url_list,
+            urls,
+            region=region,
+            sample_limit=sample_limit,
+            include_urls=include_urls,
+            max_urls=max_urls,
+        )
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/admin/migration/content-catalogue-gap/apply-package")
+async def migration_content_catalogue_gap_apply_package(
+    body: ContentCatalogueApplyPackageBody,
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """Dry-run/apply an inlined package JSON (small packages only)."""
+    if resp := _migration_auth(x_admin_token):
+        return resp
+    from app.services.content_catalogue_gap_sync import apply_catalogue_package
+
+    try:
+        return await asyncio.to_thread(
+            apply_catalogue_package,
+            body.package,
+            apply=bool(body.apply),
+            max_urls=int(body.max_urls),
+            sample_limit=int(body.sample_limit),
+        )
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/admin/migration/content-catalogue-gap/apply-package/upload")
+async def migration_content_catalogue_gap_apply_package_upload(
+    file: UploadFile = File(...),
+    apply: bool = Form(False),
+    max_urls: int = Form(500),
+    sample_limit: int = Form(30),
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """Dry-run or apply a staging catalogue package (.json / .json.gz)."""
+    if resp := _migration_auth(x_admin_token):
+        return resp
+    from app.services.content_catalogue_gap_sync import (
+        apply_catalogue_package,
+        load_package_bytes,
+    )
+
+    try:
+        raw = await file.read()
+        package = load_package_bytes(raw)
+        return await asyncio.to_thread(
+            apply_catalogue_package,
+            package,
+            apply=bool(apply),
+            max_urls=int(max_urls),
+            sample_limit=int(sample_limit),
+        )
+    except Exception as e:  # noqa: BLE001
         return JSONResponse(status_code=400, content={"error": str(e)})
