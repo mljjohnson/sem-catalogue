@@ -5,15 +5,12 @@ Used by ``POST /content-api/admin/mark-urls-for-recatalogue``.
 Prod cannot reach staging — callers upload the URL lists built locally, then
 this service:
 
+  * optionally revives JO-200 pages stuck on dead/redirect ``status_code``
   * sets ``content_pages.catalogued = 0`` for URLs already on this DB
-  * optionally inserts missing ``content_pages`` rows (``airtable_id`` NULL
-    direct-adds) so they enter Content Catalogue + A3 content fan-out
+  * optionally inserts missing ``content_pages`` rows (``airtable_id`` NULL)
   * optionally enqueues pending ``source=crawler`` runs for daily C1
   * optionally schedules in-process deterministic extraction (``run_now``)
-  * optionally inserts a new SEM ``pages_sem_inventory`` version row for
-    ``/l/`` refresh — preserves ``airtable_id`` when the URL already exists;
-    brand-new URLs are direct-adds (``airtable_id`` NULL) for B1 + dashboard
-    ``inventory_scope=manual|all``
+  * optionally inserts a new SEM ``pages_sem_inventory`` version row
 """
 from __future__ import annotations
 
@@ -21,10 +18,17 @@ import hashlib
 from datetime import date
 from typing import Any, Callable, Optional
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, select, text
 
 from app.models.db import get_session
-from app.services.exclusions import excluded_urls, fields_match_exclusion, load_rules
+from app.models.tables import ContentPage
+from app.services.exclusions import (
+    AUTO_EXCLUDED_STATUS_CODES,
+    exclusion_meta,
+    excluded_urls,
+    fields_match_exclusion,
+    load_rules,
+)
 
 
 def _page_id_for_url(url: str) -> str:
@@ -61,21 +65,51 @@ def run_mark_urls_for_recatalogue(
     run_now: bool = False,
     insert_missing_pages: bool = True,
     skip_excluded: bool = True,
+    revive_dead_status: bool = False,
     sem_refresh_urls: Optional[list[str]] = None,
     sample_limit: int = 30,
     enqueue_fn: Optional[Callable[[list[str]], dict[str, Any]]] = None,
     schedule_fn: Optional[Callable[[list[dict[str, Any]]], None]] = None,
 ) -> dict[str, Any]:
-    """Dry-run or apply mark + optional enqueue for an explicit URL list."""
+    """Dry-run or apply mark + optional enqueue for an explicit URL list.
+
+    ``revive_dead_status``: for input URLs excluded **only** because
+    ``status_code`` is dead/redirect (JO said 200, our DB still has 301/404/…),
+    set ``status_code=200`` so they can be marked + catalogued. Does **not**
+    revive calculator / methodology / advisory-board / manual exclusions.
+    """
     urls = _norm_urls(urls)
     sem_urls = _norm_urls(sem_refresh_urls)
     sample_limit = max(0, min(int(sample_limit), 200))
+    input_count = len(urls)
 
     skipped_excluded = 0
     skipped_excluded_missing = 0
+    would_revive: list[str] = []
+    revived = 0
+
     with get_session() as session:
-        rules = load_rules(session) if skip_excluded else []
-        blocked: set[str] = set()
+        rules = load_rules(session)
+
+        if revive_dead_status and urls:
+            for i in range(0, len(urls), 400):
+                batch = urls[i : i + 400]
+                pages = session.execute(
+                    select(ContentPage).where(ContentPage.url.in_(batch))
+                ).scalars().all()
+                for page in pages:
+                    meta = exclusion_meta(page, rules)
+                    if not meta.get("excluded") or meta.get("source") != "status":
+                        continue
+                    if page.status_code not in AUTO_EXCLUDED_STATUS_CODES:
+                        continue
+                    would_revive.append(page.url)
+                    if apply:
+                        page.status_code = 200
+                        revived += 1
+            if apply and would_revive:
+                session.flush()
+
         if skip_excluded:
             blocked = excluded_urls(session)
             before = len(urls)
@@ -98,10 +132,8 @@ def run_mark_urls_for_recatalogue(
         to_flip = [u for u in urls if u in present]
         missing_raw = [u for u in urls if u not in present]
 
-        # URL-only rule matches (e.g. /advisory-board/) for pages not yet in DB —
-        # excluded_urls only covers rows already on content_pages.
         missing: list[str] = []
-        if skip_excluded and rules:
+        if skip_excluded:
             for u in missing_raw:
                 if fields_match_exclusion(url=u, rules=rules, check_auto_status=False):
                     skipped_excluded_missing += 1
@@ -125,7 +157,6 @@ def run_mark_urls_for_recatalogue(
                     or 0
                 )
 
-        # SEM dry-run classification (DB only — Airtable not queried here).
         sem_already_in_db = 0
         sem_new_direct_add = 0
         sem_new_urls: list[str] = []
@@ -152,8 +183,11 @@ def run_mark_urls_for_recatalogue(
             "run_now": bool(run_now),
             "insert_missing_pages": bool(insert_missing_pages),
             "skip_excluded": bool(skip_excluded),
+            "revive_dead_status": bool(revive_dead_status),
             "counts": {
-                "input_after_dedupe": len(urls) + skipped_excluded,
+                "input_after_dedupe": input_count,
+                "would_revive_dead_status": len(would_revive),
+                "revived_dead_status": revived if apply else 0,
                 "skipped_excluded": skipped_excluded,
                 "skipped_excluded_missing": skipped_excluded_missing,
                 "eligible": len(urls),
@@ -167,6 +201,7 @@ def run_mark_urls_for_recatalogue(
             },
             "sample": urls[:sample_limit],
             "sample_missing": missing[:sample_limit],
+            "sample_revive_dead_status": would_revive[:sample_limit],
             "sample_sem_new": sem_new_urls[:sample_limit],
         }
 
@@ -178,10 +213,9 @@ def run_mark_urls_for_recatalogue(
                 "sem_rows_inserted": 0,
                 "sem_direct_adds_created": 0,
                 "message": (
-                    "Dry-run only. Pass apply=true to set catalogued=0 "
-                    "(+ insert_missing_pages / enqueue_crawler / run_now / sem_refresh_urls). "
-                    "Missing content URLs become airtable_id NULL direct-adds; "
-                    "new SEM URLs likewise. After catalogue, A3 page-updates + dashboards include them."
+                    "Dry-run only. Pass apply=true (+ revive_dead_status to clear "
+                    "stale dead status on JO-200 pages). Calculators/methodology "
+                    "stay skipped when skip_excluded=true."
                 ),
             }
 
@@ -237,7 +271,6 @@ def run_mark_urls_for_recatalogue(
                 {"url": url},
             ).mappings().first()
             if not row:
-                # Brand-new to SEM inventory → direct-add (no Airtable link).
                 session.execute(
                     text(
                         """
@@ -256,7 +289,6 @@ def run_mark_urls_for_recatalogue(
                 )
                 sem_direct_adds_created += 1
             else:
-                # Refresh / recatalogue version — keep Airtable link when present.
                 session.execute(
                     text(
                         """
@@ -293,12 +325,7 @@ def run_mark_urls_for_recatalogue(
         session.commit()
 
     queue_result: dict[str, Any] = {}
-    # Enqueue after commit so C1 / in-process see catalogued=0 pages.
-    enqueue_urls = list(urls)
-    if insert_missing_pages:
-        # Newly inserted missing URLs must be included (they were in ``urls``
-        # already; rebuild from to_flip + missing after exclusion filter).
-        enqueue_urls = list(dict.fromkeys([*to_flip, *missing]))
+    enqueue_urls = list(dict.fromkeys([*to_flip, *missing])) if insert_missing_pages else list(urls)
 
     if run_now and enqueue_fn and schedule_fn:
         queue_result = enqueue_fn(enqueue_urls)
@@ -317,10 +344,10 @@ def run_mark_urls_for_recatalogue(
         "queued": int(queue_result.get("queued") or 0),
         "queue": queue_result,
         "message": (
-            f"Marked {marked} content page(s) catalogued=0; "
+            f"Revived {revived} dead-status page(s); "
+            f"marked {marked} catalogued=0; "
             f"inserted {inserted_pages} content direct-add(s); "
-            f"SEM refresh rows {sem_rows} "
-            f"({sem_direct_adds_created} new direct-add); "
+            f"SEM refresh rows {sem_rows}; "
             f"queued {int(queue_result.get('queued') or 0)}."
         ),
     }

@@ -5729,6 +5729,8 @@ class MarkUrlsForRecatalogueRequest(BaseModel):
     # Default true: missing content URLs become searchable direct-adds (airtable_id NULL).
     insert_missing_pages: bool = True
     skip_excluded: bool = True
+    # JO said 200 but our DB still has dead/redirect status — clear status then catalogue.
+    revive_dead_status: bool = False
     sem_refresh_urls: list[str] = []
     sample_limit: int = 30
 
@@ -5745,28 +5747,24 @@ async def mark_urls_for_recatalogue(
     - ``apply=false`` (default): counts only.
     - ``apply=true``: set ``content_pages.catalogued=0`` for URLs present.
     - ``insert_missing_pages=true`` (default): insert missing ``content_pages``
-      as direct-adds (``airtable_id`` NULL, ``catalogued=0``). After C1 they
-      appear in Content Catalogue search; A3 content fan-out watches them.
-    - ``enqueue_crawler=true`` (default on apply path): pending
-      ``source=crawler`` runs for **next daily C1**.
-    - ``run_now=true``: enqueue + schedule in-process det extraction (like
-      ``/todo/catalogue``). Implies not waiting for C1.
-    - ``skip_excluded=true`` (default): drop calculators / dead / manual blocks
-      (including URL-rule matches not yet in DB).
-    - ``sem_refresh_urls``: insert a new SEM inventory version (``catalogued=0``)
-      for B1. Existing rows keep ``airtable_id``; brand-new URLs are direct-adds
-      (``airtable_id`` NULL). After B1 catalogues them, SEM dashboard
-      (``inventory_scope=all|manual``) and A3 page-updates include them.
+      as direct-adds (``airtable_id`` NULL, ``catalogued=0``).
+    - ``enqueue_crawler=true``: pending ``source=crawler`` runs for daily C1.
+    - ``run_now=true``: enqueue + schedule in-process det extraction.
+    - ``skip_excluded=true`` (default): drop calculators / methodology / manual.
+    - ``revive_dead_status=true``: for URLs excluded **only** by dead/redirect
+      ``status_code`` (JO crawl said 200), set ``status_code=200`` then include
+      them in mark/enqueue. Does not revive rule/manual exclusions.
+    - ``sem_refresh_urls``: SEM inventory refresh / direct-add for B1.
 
-    Body example::
+    Body example (JO status=200 list — revive the ~50 stale-dead + catalogue the 1 no-cards)::
 
         {
-          "urls": ["https://www.forbes.com/advisor/..."],
-          "sem_refresh_urls": ["https://www.forbes.com/advisor/l/..."],
+          "urls": ["...from jo_ccat_status_200_urls_only.json..."],
           "apply": true,
-          "enqueue_crawler": true,
-          "insert_missing_pages": true,
-          "skip_excluded": true
+          "revive_dead_status": true,
+          "run_now": true,
+          "skip_excluded": true,
+          "insert_missing_pages": false
         }
     """
     from app.services.content_mark_urls_recatalogue import run_mark_urls_for_recatalogue
@@ -5799,6 +5797,7 @@ async def mark_urls_for_recatalogue(
         run_now=bool(body.run_now),
         insert_missing_pages=bool(body.insert_missing_pages),
         skip_excluded=bool(body.skip_excluded),
+        revive_dead_status=bool(body.revive_dead_status),
         sem_refresh_urls=sem_urls,
         sample_limit=int(body.sample_limit or 30),
         enqueue_fn=enqueue_fn,
