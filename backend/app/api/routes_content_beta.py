@@ -5645,6 +5645,88 @@ def mark_updated_uncatalogued(body: MarkUpdatedUncataloguedRequest = MarkUpdated
     )
 
 
+class MarkUrlsForRecatalogueRequest(BaseModel):
+    """Explicit URL list → catalogued=0 (+ optional enqueue / SEM refresh)."""
+
+    urls: list[str] = []
+    apply: bool = False
+    enqueue_crawler: bool = True
+    run_now: bool = False
+    insert_missing_pages: bool = False
+    skip_excluded: bool = True
+    sem_refresh_urls: list[str] = []
+    sample_limit: int = 30
+
+
+@router.post("/admin/mark-urls-for-recatalogue")
+async def mark_urls_for_recatalogue(
+    body: MarkUrlsForRecatalogueRequest = MarkUrlsForRecatalogueRequest(),
+):
+    """Mark an explicit URL list for Content Catalogue recatalogue (prod-safe).
+
+    Use when you already have the missing-URL list (e.g. outside exclusion
+    rules from staging compare). Does **not** need staging DB access.
+
+    - ``apply=false`` (default): counts only.
+    - ``apply=true``: set ``content_pages.catalogued=0`` for URLs present.
+    - ``insert_missing_pages=true``: insert missing ``content_pages`` rows
+      (``airtable_id`` NULL, ``catalogued=0``) — for SEM direct-add non-``/l/``.
+    - ``enqueue_crawler=true`` (default on apply path): pending
+      ``source=crawler`` runs for **next daily C1**.
+    - ``run_now=true``: enqueue + schedule in-process det extraction (like
+      ``/todo/catalogue``). Implies not waiting for C1.
+    - ``skip_excluded=true`` (default): drop calculators / dead / manual blocks.
+    - ``sem_refresh_urls``: insert new SEM inventory version rows
+      (``catalogued=0``, ``airtable_id`` NULL) for B1 — typically ``/l/`` list.
+
+    Body example::
+
+        {
+          "urls": ["https://www.forbes.com/advisor/..."],
+          "sem_refresh_urls": ["https://www.forbes.com/advisor/l/..."],
+          "apply": true,
+          "enqueue_crawler": true,
+          "insert_missing_pages": true,
+          "skip_excluded": true
+        }
+    """
+    from app.services.content_mark_urls_recatalogue import run_mark_urls_for_recatalogue
+
+    urls = list(body.urls or [])
+    sem_urls = list(body.sem_refresh_urls or [])
+
+    def _crawler_enqueue(u: list[str]) -> dict[str, Any]:
+        return _enqueue_crawler_pending_runs(u)
+
+    def _live_enqueue(u: list[str]) -> dict[str, Any]:
+        return _enqueue_catalogue_runs("deterministic", u)
+
+    def _schedule(runs: list[dict[str, Any]]) -> None:
+        _schedule_catalogue_batch("deterministic", runs, force_live=False)
+
+    enqueue_fn = None
+    schedule_fn = None
+    if body.apply and body.run_now:
+        enqueue_fn = _live_enqueue
+        schedule_fn = _schedule
+    elif body.apply and body.enqueue_crawler:
+        enqueue_fn = _crawler_enqueue
+
+    return await asyncio.to_thread(
+        run_mark_urls_for_recatalogue,
+        urls=urls,
+        apply=bool(body.apply),
+        enqueue_crawler=bool(body.enqueue_crawler) and not bool(body.run_now),
+        run_now=bool(body.run_now),
+        insert_missing_pages=bool(body.insert_missing_pages),
+        skip_excluded=bool(body.skip_excluded),
+        sem_refresh_urls=sem_urls,
+        sample_limit=int(body.sample_limit or 30),
+        enqueue_fn=enqueue_fn,
+        schedule_fn=schedule_fn,
+    )
+
+
 class BackfillCataloguedRequest(BaseModel):
     """C1 backlog hygiene: mark has-data + excluded done; leave true no-data at 0."""
 
