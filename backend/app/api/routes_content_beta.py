@@ -5752,11 +5752,14 @@ async def mark_urls_for_recatalogue(
     - ``run_now=true``: enqueue + schedule in-process det extraction.
     - ``skip_excluded=true`` (default): drop calculators / methodology / manual.
     - ``revive_dead_status=true``: for URLs excluded **only** by dead/redirect
-      ``status_code`` (JO crawl said 200), set ``status_code=200`` then include
-      them in mark/enqueue. Does not revive rule/manual exclusions.
+      ``status_code`` (JO crawl said 200), set ``status_code=200``. Mark/enqueue
+      is **scoped** to revived pages that still lack usable det cards, plus any
+      other input URLs that are present / not excluded / no usable cards — not
+      the full JO list. Does not revive rule/manual exclusions. Pages that
+      already have usable cards get status cleared only (no re-extract).
     - ``sem_refresh_urls``: SEM inventory refresh / direct-add for B1.
 
-    Body example (JO status=200 list — revive the ~50 stale-dead + catalogue the 1 no-cards)::
+    Body example (full JO status=200 list — safe with revive scoping)::
 
         {
           "urls": ["...from jo_ccat_status_200_urls_only.json..."],
