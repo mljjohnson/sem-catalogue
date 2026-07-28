@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Audit external URL list vs Content Catalogue
+- What: `POST /content-api/admin/audit-url-list` — paste JO/crawl `{urls}` → usable / excluded / no-cards / missing (+ region split).
+- Why: JO CCAT status=200 ~16.3k vs UI ~14k; most of the gap is non-US (CA/UK/AU). Need exclusion check on the remainder.
+- Gotcha: Use `region=us` to match UI default. JSON: `tmp/jo_ccat_status_200_urls_only.json` / `_us_urls.json` (also in Downloads).
+
 ## 2026-07-28 — Retire existing ?check=b as status 410
 - What: `POST /content-api/admin/retire-check-b` sets SEM + content `status_code=410` on existing `check=b` rows. SEM `query_pages`/export hide `AUTO_EXCLUDED` statuses. Session syncs, check=b session copy, low-sessions, A3 SEM fan-out skip dead status. Content Airtable sync will not revive dead `status_code`.
 - Why: check=b CMS variants phased out; keep them out of dashboard/export/recatalogue/sync without blocking brand-new check=b inserts.
