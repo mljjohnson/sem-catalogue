@@ -5568,6 +5568,35 @@ def _already_queued_urls(session, engine: str, urls: list[str]) -> set[str]:
     return found
 
 
+def _pending_catalogue_jobs(engine: str, urls: list[str]) -> list[dict[str, Any]]:
+    """Latest pending/running run id per URL (for re-scheduling stuck batches)."""
+    urls = [u.strip() for u in (urls or []) if u and u.strip()]
+    if not urls:
+        return []
+    out: list[dict[str, Any]] = []
+    with get_session() as session:
+        dialect = session.bind.dialect.name
+        st = _status_json_path(dialect)
+        for i in range(0, len(urls), 500):
+            chunk = urls[i : i + 500]
+            # One row per URL: highest id among pending/running.
+            sel = text(
+                f"""
+                SELECT r.url, r.id FROM content_beta_runs r
+                INNER JOIN (
+                    SELECT url, MAX(id) AS max_id FROM content_beta_runs
+                    WHERE engine = :e
+                      AND {st} IN ('pending', 'running')
+                      AND url IN :urls
+                    GROUP BY url
+                ) t ON r.id = t.max_id
+                """
+            ).bindparams(sa.bindparam("urls", expanding=True))
+            for row in session.execute(sel, {"e": engine, "urls": chunk}).all():
+                out.append({"id": int(row.id), "url": row.url})
+    return out
+
+
 def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
     """Insert pending ContentBetaRun rows for workspace / To-Do catalogue clicks.
 
@@ -5578,7 +5607,14 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
     # De-dup within the request itself.
     urls = list(dict.fromkeys(urls))
     if not urls:
-        return {"queued": 0, "runs": [], "engine": engine, "skipped_excluded": 0, "skipped_in_flight": 0}
+        return {
+            "queued": 0,
+            "runs": [],
+            "runs_to_schedule": [],
+            "engine": engine,
+            "skipped_excluded": 0,
+            "skipped_in_flight": 0,
+        }
 
     from app.services.exclusions import excluded_urls as _excluded_urls
     with get_session() as session:
@@ -5588,11 +5624,15 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
 
         already = _already_queued_urls(session, engine, urls)
         skipped_in_flight = len(already)
-        urls = [u for u in urls if u not in already]
+        to_create = [u for u in urls if u not in already]
 
-        if not urls:
+        if not to_create:
+            pending = _pending_catalogue_jobs(engine, list(already))
             return {
-                "queued": 0, "runs": [], "engine": engine,
+                "queued": 0,
+                "runs": [],
+                "runs_to_schedule": pending,
+                "engine": engine,
                 "skipped_excluded": skipped_excluded,
                 "skipped_in_flight": skipped_in_flight,
             }
@@ -5618,7 +5658,7 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
                     "batch_token": batch_token,
                 },
             }
-            for url in urls
+            for url in to_create
         ]
         # One batched INSERT (pymysql collapses an executemany INSERT into a
         # single multi-row statement) instead of the ORM's per-row INSERT.
@@ -5640,9 +5680,16 @@ def _enqueue_catalogue_runs(engine: str, urls: list[str]) -> dict[str, Any]:
             for r in session.execute(sel, {"tok": batch_token}).all()
         ]
 
+    pending_already = _pending_catalogue_jobs(engine, list(already)) if already else []
+    by_id: dict[int, dict[str, Any]] = {}
+    for job in [*created, *pending_already]:
+        by_id[int(job["id"])] = {"id": int(job["id"]), "url": job["url"]}
+    runs_to_schedule = list(by_id.values())
+
     return {
         "queued": len(created),
         "runs": created,
+        "runs_to_schedule": runs_to_schedule,
         "engine": engine,
         "skipped_excluded": skipped_excluded,
         "skipped_in_flight": skipped_in_flight,
@@ -5654,7 +5701,9 @@ async def todo_catalogue(body: TodoCatalogueRequest):
     """Enqueue extraction for selected URLs and run this batch in-process."""
     engine = "deterministic" if (body.engine or "llm").lower() == "deterministic" else "llm"
     result = _enqueue_catalogue_runs(engine, body.urls or [])
-    _schedule_catalogue_batch(engine, result.get("runs") or [])
+    _schedule_catalogue_batch(
+        engine, result.get("runs_to_schedule") or result.get("runs") or [],
+    )
     return result
 
 
@@ -5886,6 +5935,7 @@ class MarkUrlsForRecatalogueRequest(BaseModel):
 
 @router.post("/admin/mark-urls-for-recatalogue")
 async def mark_urls_for_recatalogue(
+    background_tasks: BackgroundTasks,
     body: MarkUrlsForRecatalogueRequest = MarkUrlsForRecatalogueRequest(),
 ):
     """Mark an explicit URL list for Content Catalogue recatalogue (prod-safe).
@@ -5893,31 +5943,18 @@ async def mark_urls_for_recatalogue(
     Use when you already have the missing-URL list (e.g. outside exclusion
     rules from staging compare). Does **not** need staging DB access.
 
-    - ``apply=false`` (default): counts only.
-    - ``apply=true``: set ``content_pages.catalogued=0`` for URLs present.
+    - ``apply=false`` (default): counts only (sync response).
+    - ``apply=true``: accepted immediately; revive/mark/enqueue run in a
+      background task so ALB's ~60s idle timeout is not hit. Extraction is
+      scheduled on the event loop after DB work (``run_now``), not awaited.
     - ``insert_missing_pages=true`` (default): insert missing ``content_pages``
       as direct-adds (``airtable_id`` NULL, ``catalogued=0``).
     - ``enqueue_crawler=true``: pending ``source=crawler`` runs for daily C1.
     - ``run_now=true``: enqueue + schedule in-process det extraction.
     - ``skip_excluded=true`` (default): drop calculators / methodology / manual.
-    - ``revive_dead_status=true``: for URLs excluded **only** by dead/redirect
-      ``status_code`` (JO crawl said 200), set ``status_code=200``. Mark/enqueue
-      is **scoped** to revived pages that still lack usable det cards, plus any
-      other input URLs that are present / not excluded / no usable cards — not
-      the full JO list. Does not revive rule/manual exclusions. Pages that
-      already have usable cards get status cleared only (no re-extract).
+    - ``revive_dead_status=true``: status-only exclusions cleared to 200;
+      mark/enqueue scoped to revived no-cards + other no-cards gap URLs.
     - ``sem_refresh_urls``: SEM inventory refresh / direct-add for B1.
-
-    Body example (full JO status=200 list — safe with revive scoping)::
-
-        {
-          "urls": ["...from jo_ccat_status_200_urls_only.json..."],
-          "apply": true,
-          "revive_dead_status": true,
-          "run_now": true,
-          "skip_excluded": true,
-          "insert_missing_pages": false
-        }
     """
     from app.services.content_mark_urls_recatalogue import run_mark_urls_for_recatalogue
 
@@ -5930,31 +5967,83 @@ async def mark_urls_for_recatalogue(
     def _live_enqueue(u: list[str]) -> dict[str, Any]:
         return _enqueue_catalogue_runs("deterministic", u)
 
-    def _schedule(runs: list[dict[str, Any]]) -> None:
-        _schedule_catalogue_batch("deterministic", runs, force_live=False)
+    # Dry-run stays synchronous (no schedule / no ALB risk for counts).
+    if not body.apply:
+        return await asyncio.to_thread(
+            run_mark_urls_for_recatalogue,
+            urls=urls,
+            apply=False,
+            enqueue_crawler=False,
+            run_now=False,
+            insert_missing_pages=bool(body.insert_missing_pages),
+            skip_excluded=bool(body.skip_excluded),
+            revive_dead_status=bool(body.revive_dead_status),
+            sem_refresh_urls=sem_urls,
+            sample_limit=int(body.sample_limit or 30),
+            enqueue_fn=None,
+            schedule_fn=None,
+        )
 
-    enqueue_fn = None
-    schedule_fn = None
-    if body.apply and body.run_now:
-        enqueue_fn = _live_enqueue
-        schedule_fn = _schedule
-    elif body.apply and body.enqueue_crawler:
-        enqueue_fn = _crawler_enqueue
+    run_now = bool(body.run_now)
+    enqueue_crawler = bool(body.enqueue_crawler) and not run_now
 
-    return await asyncio.to_thread(
-        run_mark_urls_for_recatalogue,
-        urls=urls,
-        apply=bool(body.apply),
-        enqueue_crawler=bool(body.enqueue_crawler) and not bool(body.run_now),
-        run_now=bool(body.run_now),
-        insert_missing_pages=bool(body.insert_missing_pages),
-        skip_excluded=bool(body.skip_excluded),
-        revive_dead_status=bool(body.revive_dead_status),
-        sem_refresh_urls=sem_urls,
-        sample_limit=int(body.sample_limit or 30),
-        enqueue_fn=enqueue_fn,
-        schedule_fn=schedule_fn,
-    )
+    async def _apply_bg() -> None:
+        try:
+            result = await asyncio.to_thread(
+                run_mark_urls_for_recatalogue,
+                urls=urls,
+                apply=True,
+                enqueue_crawler=enqueue_crawler,
+                run_now=run_now,
+                insert_missing_pages=bool(body.insert_missing_pages),
+                skip_excluded=bool(body.skip_excluded),
+                revive_dead_status=bool(body.revive_dead_status),
+                sem_refresh_urls=sem_urls,
+                sample_limit=int(body.sample_limit or 30),
+                enqueue_fn=(
+                    _live_enqueue if run_now else _crawler_enqueue
+                )
+                if (run_now or enqueue_crawler)
+                else None,
+                # Never asyncio.create_task inside to_thread (no running loop).
+                schedule_fn=None,
+            )
+            queue = result.get("queue") or {}
+            jobs = queue.get("runs_to_schedule") or queue.get("runs") or []
+            # Also schedule any pending runs left over from a prior failed apply.
+            if run_now and not jobs:
+                jobs = _pending_catalogue_jobs(
+                    "deterministic", list(result.get("enqueue_urls") or []),
+                )
+            if run_now and jobs:
+                _schedule_catalogue_batch("deterministic", jobs, force_live=False)
+                logger.info(
+                    "[mark-urls] scheduled {} run(s) after apply | {}",
+                    len(jobs),
+                    result.get("message"),
+                )
+            else:
+                logger.info("[mark-urls] apply finished | {}", result.get("message"))
+        except Exception:
+            logger.exception("[mark-urls] background apply failed")
+
+    background_tasks.add_task(_apply_bg)
+
+    return {
+        "accepted": True,
+        "apply": True,
+        "enqueue_crawler": enqueue_crawler,
+        "run_now": run_now,
+        "insert_missing_pages": bool(body.insert_missing_pages),
+        "skip_excluded": bool(body.skip_excluded),
+        "revive_dead_status": bool(body.revive_dead_status),
+        "input_urls": len(urls),
+        "message": (
+            "Apply accepted and running in the background (revive/mark/enqueue). "
+            "With run_now, extraction is scheduled after DB work — do not wait "
+            "on this response for completion. Re-dry-run to confirm the 51 gap."
+        ),
+    }
 
 
 class BackfillCataloguedRequest(BaseModel):
