@@ -5652,7 +5652,8 @@ class MarkUrlsForRecatalogueRequest(BaseModel):
     apply: bool = False
     enqueue_crawler: bool = True
     run_now: bool = False
-    insert_missing_pages: bool = False
+    # Default true: missing content URLs become searchable direct-adds (airtable_id NULL).
+    insert_missing_pages: bool = True
     skip_excluded: bool = True
     sem_refresh_urls: list[str] = []
     sample_limit: int = 30
@@ -5669,15 +5670,19 @@ async def mark_urls_for_recatalogue(
 
     - ``apply=false`` (default): counts only.
     - ``apply=true``: set ``content_pages.catalogued=0`` for URLs present.
-    - ``insert_missing_pages=true``: insert missing ``content_pages`` rows
-      (``airtable_id`` NULL, ``catalogued=0``) — for SEM direct-add non-``/l/``.
+    - ``insert_missing_pages=true`` (default): insert missing ``content_pages``
+      as direct-adds (``airtable_id`` NULL, ``catalogued=0``). After C1 they
+      appear in Content Catalogue search; A3 content fan-out watches them.
     - ``enqueue_crawler=true`` (default on apply path): pending
       ``source=crawler`` runs for **next daily C1**.
     - ``run_now=true``: enqueue + schedule in-process det extraction (like
       ``/todo/catalogue``). Implies not waiting for C1.
-    - ``skip_excluded=true`` (default): drop calculators / dead / manual blocks.
-    - ``sem_refresh_urls``: insert new SEM inventory version rows
-      (``catalogued=0``, ``airtable_id`` NULL) for B1 — typically ``/l/`` list.
+    - ``skip_excluded=true`` (default): drop calculators / dead / manual blocks
+      (including URL-rule matches not yet in DB).
+    - ``sem_refresh_urls``: insert a new SEM inventory version (``catalogued=0``)
+      for B1. Existing rows keep ``airtable_id``; brand-new URLs are direct-adds
+      (``airtable_id`` NULL). After B1 catalogues them, SEM dashboard
+      (``inventory_scope=all|manual``) and A3 page-updates include them.
 
     Body example::
 

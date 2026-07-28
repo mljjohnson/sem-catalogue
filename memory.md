@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Mark-urls: content + SEM direct-adds for gap backlog
+- What: `insert_missing_pages` defaults **true**. Missing content URLs insert as `airtable_id` NULL. SEM refresh **preserves** existing `airtable_id`; only brand-new SEM URLs are direct-adds. Dry-run counts `would_insert_content_direct_add` / `sem_new_direct_add`. URL-rule filter for missing-not-in-DB.
+- Why: Prod dry-run showed 31 present / 52 missing / 17 SEM — missing must become searchable direct-adds; page updates (A3) + dashboards after C1/B1.
+- Gotcha: Content Catalogue search needs a finished run (C1). SEM dashboard needs `catalogued=1` (`inventory_scope=all|manual`). A3 SEM watches direct-adds only after first catalogue (`catalogued=1`).
+
 ## 2026-07-28 — Admin: mark explicit URL lists for recatalogue (prod)
 - What: `POST /content-api/admin/mark-urls-for-recatalogue` — upload URL list; `apply` sets `catalogued=0`; `enqueue_crawler` queues C1; `run_now` schedules in-process det; `insert_missing_pages` for SEM non-`/l/` gaps; `sem_refresh_urls` for `/l/` SEM B1 rows. `skip_excluded=true` by default.
 - Why: Prod cannot open staging; ops already have outside-3-rules + direct-add lists locally.
