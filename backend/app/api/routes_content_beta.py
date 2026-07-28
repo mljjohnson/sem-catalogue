@@ -4120,6 +4120,9 @@ def export_beta_pages(
     """Export filtered pages + all cards as CSV (one row per card).
 
     Deterministic-only, matching the consumer /pages list (same filter model).
+
+    Streams CSV in chunks so prod does not OOM holding every cards JSON blob
+    plus the full file in memory (exit 137 → ALB returns a .txt error body).
     """
     verticals = _split_multi(vertical)
     categories = _split_multi(primary_category)
@@ -4132,13 +4135,12 @@ def export_beta_pages(
     network_q = (network or "").strip() or None
     affiliate_q = (affiliate_search or "").strip().lower() or None
 
+    # Lightweight page metadata only (no cards) — keep this list; cards load
+    # per chunk inside the generator so peak memory stays bounded.
+    page_rows: list[dict[str, Any]] = []
     with get_session() as session:
+        rules = load_rules(session)
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
-        # No cards in the page query: the export DOES need full cards for its
-        # output rows, but only for pages that survive the filters. We prefilter
-        # via the debug summaries below, then pull cards in bounded chunks for
-        # the survivors only — with a brand/product filter active that's a few
-        # dozen pages instead of the entire catalogue's ~40MB over the VPN.
         base = (
             select(
                 ContentPage.page_id,
@@ -4163,6 +4165,7 @@ def export_beta_pages(
             .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
             .where(ContentBetaRun.id.isnot(None))
         )
+        base = apply_not_excluded(base, session, rules)
         base = _apply_page_scope_filters(
             base,
             search=search,
@@ -4174,9 +4177,6 @@ def export_beta_pages(
 
         all_rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
 
-        # Summary-based prefilter (superset of the exact card-level filters
-        # applied in the output loop; rows lacking a summary key pass through).
-        rows = []
         for r in all_rows:
             dbg = _parse_debug_summary(r.debug)
             if selected_types:
@@ -4191,22 +4191,18 @@ def export_beta_pages(
                 dbg, brand_set=brand_set, product_set=product_set, product_pid=product_q,
             ):
                 continue
-            rows.append(r)
-
-        # Pull full cards for the survivors only, in bounded chunks.
-        cards_map: dict[int, list] = {}
-        surviving_ids = [r.run_id for r in rows if r.run_id is not None]
-        for i in range(0, len(surviving_ids), 100):
-            chunk = surviving_ids[i:i + 100]
-            for rid, cards in session.execute(
-                select(ContentBetaRun.id, ContentBetaRun.cards).where(ContentBetaRun.id.in_(chunk))
-            ):
-                cards_map[rid] = cards or []
-
-    def _matches_components(card_types: set[str]) -> bool:
-        if not selected_types:
-            return True
-        return bool(card_types & selected_types)
+            page_rows.append({
+                "url": r.url,
+                "vertical": r.vertical,
+                "primary_category": r.primary_category,
+                "page_type": r.page_type,
+                "team": r.team,
+                "channel": r.channel,
+                "airtable_id": r.airtable_id,
+                "last_seen": r.last_seen.isoformat() if r.last_seen else "",
+                "run_at": r.run_at.isoformat() if r.run_at else "",
+                "run_id": r.run_id,
+            })
 
     def _na(v):
         if v is None:
@@ -4227,10 +4223,7 @@ def export_beta_pages(
         val = (obj or {}).get("nofollow")
         return "" if val is None else val
 
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([
-        # Page-level columns
+    header = [
         "Page URL",
         "Vertical",
         "Primary Category",
@@ -4240,7 +4233,6 @@ def export_beta_pages(
         "Airtable ID",
         "Last Seen",
         "Run Date",
-        # Card-level columns
         "Card Type",
         "Position",
         "Listing Section",
@@ -4267,94 +4259,122 @@ def export_beta_pages(
         "Has Promotion",
         "Promotion Text",
         "Is LTO",
-    ])
+    ]
 
-    for r in rows:
-        cards = cards_map.get(r.run_id) or []
+    def _csv_chunk(rows_out: list[list[Any]]) -> bytes:
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        for row in rows_out:
+            w.writerow(row)
+        return buf.getvalue().encode("utf-8")
 
-        # Apply component + brand + product filters (same as list endpoint)
-        card_types: set[str] = set()
-        for c in cards:
-            ct = (c.get("card_type") or "").strip()
-            if ct.startswith("table_widget"):
-                ct = "table_widget"
-            if ct:
-                card_types.add(ct)
+    def _generate():
+        # BOM + header first so Excel opens UTF-8 correctly.
+        yield b"\xef\xbb\xbf" + _csv_chunk([header])
 
-        if not _matches_components(card_types):
-            continue
-        scoped = _cards_in_scope(cards, selected_types)
-        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
-            continue
-        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
-            continue
-        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
-            continue
-        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
-            continue
-        if affiliate_q and not any(
-            affiliate_q in url.lower()
-            for c in scoped for url in _card_link_urls(c)
-        ):
-            continue
+        chunk_size = 50
+        for i in range(0, len(page_rows), chunk_size):
+            batch = page_rows[i : i + chunk_size]
+            run_ids = [p["run_id"] for p in batch if p.get("run_id") is not None]
+            cards_map: dict[int, list] = {}
+            if run_ids:
+                with get_session() as session:
+                    for rid, cards in session.execute(
+                        select(ContentBetaRun.id, ContentBetaRun.cards).where(
+                            ContentBetaRun.id.in_(run_ids)
+                        )
+                    ):
+                        cards_map[int(rid)] = cards or []
 
-        page_prefix = [
-            _na(r.url),
-            _na(r.vertical),
-            _na(r.primary_category),
-            _na(r.page_type),
-            _na(r.team),
-            _na(r.channel),
-            _na(r.airtable_id),
-            r.last_seen.isoformat() if r.last_seen else "",
-            r.run_at.isoformat() if r.run_at else "",
-        ]
+            out_rows: list[list[Any]] = []
+            for p in batch:
+                cards = cards_map.get(int(p["run_id"])) if p.get("run_id") is not None else None
+                cards = cards or []
 
-        if cards:
-            for card in cards:
-                image_link = card.get("image_link") or {}
-                name_link = card.get("name_link") or {}
-                button_links = card.get("button_links") or []
-                primary_btn = button_links[0] if button_links else {}
-                all_btn_urls = " | ".join(
-                    b.get("url") or "" for b in button_links if (b.get("url") or "")
-                )
-                writer.writerow(page_prefix + [
-                    _na(card.get("card_type")),
-                    _na(card.get("position")),
-                    _na(card.get("listing_section")),
-                    _na(card.get("carousel_rail_index")),
-                    _na(card.get("brand_name")),
-                    _na(card.get("product_name")),
-                    _na(card.get("item_id")),
-                    _na(card.get("star_rating")),
-                    _na(card.get("superlative")),
-                    _na(card.get("is_monetised")),
-                    _na(card.get("network")),
-                    _na(card.get("has_cta")),
-                    _na(card.get("cta_text")),
-                    _link_url(image_link),
-                    _link_type(image_link),
-                    _link_nofollow(image_link),
-                    _link_url(name_link),
-                    _link_type(name_link),
-                    _link_nofollow(name_link),
-                    _link_url(primary_btn),
-                    _link_type(primary_btn),
-                    _link_nofollow(primary_btn),
-                    all_btn_urls,
-                    _na(card.get("has_promotion")),
-                    _na(card.get("promotion_text")),
-                    _na(card.get("is_lto", False)),
-                ])
-        else:
-            writer.writerow(page_prefix + [""] * 27)
+                card_types: set[str] = set()
+                for c in cards:
+                    ct = (c.get("card_type") or "").strip()
+                    if ct.startswith("table_widget"):
+                        ct = "table_widget"
+                    if ct:
+                        card_types.add(ct)
 
-    csv_text = output.getvalue()
-    csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
+                if selected_types and not (card_types & selected_types):
+                    continue
+                scoped = _cards_in_scope(cards, selected_types)
+                if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+                    continue
+                if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
+                    continue
+                if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
+                    continue
+                if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
+                    continue
+                if affiliate_q and not any(
+                    affiliate_q in url.lower()
+                    for c in scoped for url in _card_link_urls(c)
+                ):
+                    continue
+
+                page_prefix = [
+                    _na(p["url"]),
+                    _na(p["vertical"]),
+                    _na(p["primary_category"]),
+                    _na(p["page_type"]),
+                    _na(p["team"]),
+                    _na(p["channel"]),
+                    _na(p["airtable_id"]),
+                    p["last_seen"],
+                    p["run_at"],
+                ]
+
+                if cards:
+                    for card in cards:
+                        image_link = card.get("image_link") or {}
+                        name_link = card.get("name_link") or {}
+                        button_links = card.get("button_links") or []
+                        primary_btn = button_links[0] if button_links else {}
+                        all_btn_urls = " | ".join(
+                            b.get("url") or "" for b in button_links if (b.get("url") or "")
+                        )
+                        out_rows.append(page_prefix + [
+                            _na(card.get("card_type")),
+                            _na(card.get("position")),
+                            _na(card.get("listing_section")),
+                            _na(card.get("carousel_rail_index")),
+                            _na(card.get("brand_name")),
+                            _na(card.get("product_name")),
+                            _na(card.get("item_id")),
+                            _na(card.get("star_rating")),
+                            _na(card.get("superlative")),
+                            _na(card.get("is_monetised")),
+                            _na(card.get("network")),
+                            _na(card.get("has_cta")),
+                            _na(card.get("cta_text")),
+                            _link_url(image_link),
+                            _link_type(image_link),
+                            _link_nofollow(image_link),
+                            _link_url(name_link),
+                            _link_type(name_link),
+                            _link_nofollow(name_link),
+                            _link_url(primary_btn),
+                            _link_type(primary_btn),
+                            _link_nofollow(primary_btn),
+                            all_btn_urls,
+                            _na(card.get("has_promotion")),
+                            _na(card.get("promotion_text")),
+                            _na(card.get("is_lto", False)),
+                        ])
+                else:
+                    out_rows.append(page_prefix + [""] * 27)
+
+            if out_rows:
+                yield _csv_chunk(out_rows)
+            # cards_map goes out of scope each iteration → GC can reclaim
+
     filename = f"content_beta_export_{date.today().isoformat()}.csv"
     return StreamingResponse(
-        iter([csv_bytes]),
+        _generate(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )

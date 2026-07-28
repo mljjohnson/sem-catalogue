@@ -1184,9 +1184,17 @@ function ContentBetaPagesInner() {
                   Copy URLs
                 </Button>
               </Tooltip>
-              <a href={buildExportUrl(filters)} download>
-                <Button icon={<DownloadOutlined />} size="small">Export ({total})</Button>
-              </a>
+              <Tooltip title="Download matching pages + cards as CSV">
+                <Button
+                  href={buildExportUrl(filters)}
+                  icon={<DownloadOutlined />}
+                  size="small"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Export ({total})
+                </Button>
+              </Tooltip>
               <Link href="/content/pid-report">
                 <Button className="cx-btn-gradient" size="small" icon={<TableOutlined />}>PID report</Button>
               </Link>

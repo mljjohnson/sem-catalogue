@@ -18,10 +18,10 @@ Entry format:
 
 ---
 
-## 2026-07-28 — Audit external URL list vs Content Catalogue
-- What: `POST /content-api/admin/audit-url-list` — paste JO/crawl `{urls}` → usable / excluded / no-cards / missing (+ region split).
-- Why: JO CCAT status=200 ~16.3k vs UI ~14k; most of the gap is non-US (CA/UK/AU). Need exclusion check on the remainder.
-- Gotcha: Use `region=us` to match UI default. JSON: `tmp/jo_ccat_status_200_urls_only.json` / `_us_urls.json` (also in Downloads).
+## 2026-07-28 — Content Catalogue export OOM on prod
+- What: `/content-api/pages/export.csv` now streams CSV in 50-page card chunks (no full `cards_map` + giant StringIO). Also applies `apply_not_excluded`.
+- Why: Prod ECS `sem-catalogue-be` exit 137 OOM on Export; browser got a `.txt` error body. Staging worked (smaller data / more headroom).
+- Gotcha: Still loads page metadata list first (lightweight). Unfiltered US export is large but peak RAM is per-chunk. ALB idle timeout can still bite if a chunk stalls.
 
 ## 2026-07-28 — Retire existing ?check=b as status 410
 - What: `POST /content-api/admin/retire-check-b` sets SEM + content `status_code=410` on existing `check=b` rows. SEM `query_pages`/export hide `AUTO_EXCLUDED` statuses. Session syncs, check=b session copy, low-sessions, A3 SEM fan-out skip dead status. Content Airtable sync will not revive dead `status_code`.
