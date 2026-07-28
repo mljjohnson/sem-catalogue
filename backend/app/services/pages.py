@@ -207,6 +207,8 @@ def query_pages(
     if scope not in ("all", "airtable", "manual"):
         scope = "all"
 
+    from app.services.exclusions import AUTO_EXCLUDED_STATUS_CODES
+
     latest_q = (
         select(
             PageSEMInventory.page_id,
@@ -214,6 +216,15 @@ def query_pages(
         )
         .where(PageSEMInventory.catalogued == 1)
     )
+    # Hide redirect/dead (incl. retired ?check=b at 410) from list + export
+    # unless the caller explicitly asks for a status_code filter.
+    if status is None:
+        latest_q = latest_q.where(
+            or_(
+                PageSEMInventory.status_code.is_(None),
+                PageSEMInventory.status_code.notin_(tuple(AUTO_EXCLUDED_STATUS_CODES)),
+            )
+        )
     if scope == "airtable":
         latest_q = latest_q.where(PageSEMInventory.airtable_id.isnot(None))
     elif scope == "manual":

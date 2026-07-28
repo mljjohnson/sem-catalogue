@@ -341,14 +341,18 @@ def check_updated_urls(days: int = 1):
     updated_ph_only = ph_updated_norms - crawler_updated_norms
 
     # --- DB: normalized URL -> canonical DB url string (one row per norm; prefer latest last_seen) ---
+    from app.services.exclusions import dead_status_sql_tuple
+
+    dead_csv = ",".join(str(c) for c in dead_status_sql_tuple())
     with get_session() as session:
         db_rows = session.execute(
             sa.text(
-                """
+                f"""
                 SELECT url, last_seen
                 FROM pages_sem_inventory
                 WHERE (airtable_id IS NOT NULL OR catalogued = 1)
                   AND url IS NOT NULL AND url != ''
+                  AND (status_code IS NULL OR status_code NOT IN ({dead_csv}))
                 """
             )
         ).fetchall()

@@ -38,6 +38,10 @@ def sync_sessions(use_cache: bool = False, df=None):
         df = bigquery_service.get_page_sessions_data(force_refresh=not use_cache, use_disk_cache=use_cache)
     
     logger.info(f"✅ Fetched {len(df)} records from BigQuery")
+
+    from app.services.exclusions import dead_status_sql_tuple
+
+    dead_csv = ",".join(str(c) for c in dead_status_sql_tuple())
     
     # Build URL -> sessions lookup (and capture property for breakdown)
     url_sessions = {}
@@ -101,8 +105,10 @@ def sync_sessions(use_cache: bool = False, df=None):
     
     with get_session() as session:
         # Get all URLs from database (with current sessions)
-        db_urls = session.execute(sa.text("""
-            SELECT url, sessions FROM pages_sem_inventory WHERE airtable_id IS NOT NULL
+        db_urls = session.execute(sa.text(f"""
+            SELECT url, sessions FROM pages_sem_inventory
+            WHERE airtable_id IS NOT NULL
+              AND (status_code IS NULL OR status_code NOT IN ({dead_csv}))
         """)).fetchall()
         
         for url, sess in db_urls:

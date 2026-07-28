@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Retire existing ?check=b as status 410
+- What: `POST /content-api/admin/retire-check-b` sets SEM + content `status_code=410` on existing `check=b` rows. SEM `query_pages`/export hide `AUTO_EXCLUDED` statuses. Session syncs, check=b session copy, low-sessions, A3 SEM fan-out skip dead status. Content Airtable sync will not revive dead `status_code`.
+- Why: check=b CMS variants phased out; keep them out of dashboard/export/recatalogue/sync without blocking brand-new check=b inserts.
+- Gotcha: New check=b still follow normal insert/catalogue. Re-run retire if more accumulate. B1 already only catalogues `status_code in (0,200)`.
+
 ## 2026-07-28 — Mark-urls: content + SEM direct-adds for gap backlog
 - What: `insert_missing_pages` defaults **true**. Missing content URLs insert as `airtable_id` NULL. SEM refresh **preserves** existing `airtable_id`; only brand-new SEM URLs are direct-adds. Dry-run counts `would_insert_content_direct_add` / `sem_new_direct_add`. URL-rule filter for missing-not-in-DB.
 - Why: Prod dry-run showed 31 present / 52 missing / 17 SEM — missing must become searchable direct-adds; page updates (A3) + dashboards after C1/B1.

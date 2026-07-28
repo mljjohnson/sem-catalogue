@@ -151,6 +151,9 @@ def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False, 
 
     logger.info(f"Built session lookup for {len(path_sessions)} unique paths")
 
+    from app.services.exclusions import dead_status_sql_tuple
+
+    dead_csv = ",".join(str(c) for c in dead_status_sql_tuple())
     matched = 0
     with_gt0 = 0
     cleared_to_null = 0
@@ -158,9 +161,12 @@ def sync_content_sessions(use_cache: bool = False, listicle_only: bool = False, 
 
     with get_session() as session:
         db_rows = session.execute(sa.text(
-            "SELECT id, url, sessions FROM content_pages"
+            f"""
+            SELECT id, url, sessions FROM content_pages
+            WHERE status_code IS NULL OR status_code NOT IN ({dead_csv})
+            """
         )).fetchall()
-        logger.info(f"Found {len(db_rows)} content_pages rows")
+        logger.info(f"Found {len(db_rows)} content_pages rows (excluding dead/redirect status)")
 
         # Decide the target sessions value for every row in Python FIRST and
         # collect only the rows whose value actually changes; _apply_changes then

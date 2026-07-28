@@ -116,15 +116,20 @@ def check_and_sync_check_b_sessions(use_cache: bool = False, dry_run: bool = Fal
     
     logger.info(f"✅ Found {len(bigquery_urls_normalized)} unique normalized URLs in BigQuery")
     logger.info(f"   • URLs with ?check=b in BigQuery: {len(bigquery_urls_with_check_b)}")
+
+    from app.services.exclusions import dead_status_sql_tuple
+
+    dead_csv = ",".join(str(c) for c in dead_status_sql_tuple())
     
     # Get all CMS variant URLs from database
     with get_session() as session:
-        # Get all ?check=b URLs from database
-        cms_variant_records = session.execute(sa.text("""
+        # Get all ?check=b URLs from database (skip retired/dead status)
+        cms_variant_records = session.execute(sa.text(f"""
             SELECT url, sessions, airtable_id, page_status
             FROM pages_sem_inventory
             WHERE (url LIKE '%?check=b%' OR url LIKE '%check=b%')
             AND airtable_id IS NOT NULL
+            AND (status_code IS NULL OR status_code NOT IN ({dead_csv}))
         """)).fetchall()
         
         logger.info(f"✅ Found {len(cms_variant_records)} CMS variant URLs in database")
