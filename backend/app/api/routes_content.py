@@ -121,12 +121,16 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
         skipped_unchanged = 0
         update_errors = 0
         skipped_no_url = 0
+        skipped_excluded = 0
         BATCH_INSERT = 500
         # Rows per CASE WHEN UPDATE statement. Each chunk = 1 wire round-trip.
         UPDATE_CHUNK = 500
         TRACKED_COLS = ("airtable_id", "vertical", "primary_category", "channel", "team", "page_type")
 
         with get_session() as session:
+            from app.services.exclusions import fields_match_exclusion, load_rules  # noqa: PLC0415
+
+            exclusion_rules = load_rules(session)
             # 1) Pre-load existing rows WITH their current field values so we
             #    can skip rows whose metadata already matches Airtable. Earlier
             #    syncs already wrote most of these, so almost everything will
@@ -155,6 +159,10 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
                 else:
                     url_to_row[u + "/"] = snapshot
             print(f"[content_airtable_sync] loaded {len(existing_rows)} existing rows")
+            print(
+                f"[content_airtable_sync] exclusion rules loaded: {len(exclusion_rules)} "
+                "(new matching URLs will not be inserted)"
+            )
 
             insert_buffer: list[dict] = []
             # Per (column-set) bucket: each entry = {"id": int, "<col>": value, ...}
@@ -282,6 +290,20 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
                     if sum(len(v) for v in update_buckets.values()) >= UPDATE_CHUNK * 4:
                         _flush_updates()
                 else:
+                    # Do not add Inventory Exclusion-rule matches (or auto
+                    # dead/redirect status) as new content_pages rows — daily
+                    # C1 would otherwise pick them up as catalogued=0.
+                    at_status = rec.get("status_code")
+                    if fields_match_exclusion(
+                        url=norm,
+                        page_type=metadata.get("page_type"),
+                        vertical=metadata.get("vertical"),
+                        primary_category=metadata.get("primary_category"),
+                        status_code=at_status if isinstance(at_status, int) else None,
+                        rules=exclusion_rules,
+                    ):
+                        skipped_excluded += 1
+                        continue
                     new_id = page_id_from_canonical(norm)
                     insert_buffer.append({
                         "page_id": new_id,
@@ -318,6 +340,7 @@ def _run_content_airtable_sync(fix: bool, force_refetch: bool = False, cache_max
             "airtable_records": len(records),
             "considered": considered,
             "skipped_no_url": skipped_no_url,
+            "skipped_excluded": skipped_excluded,
             "skipped_unchanged": skipped_unchanged,
             "rows_inserted": inserted,
             "rows_updated": updated,

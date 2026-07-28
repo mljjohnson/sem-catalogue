@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Daily tasks honor Inventory exclusion rules (content)
+- What: A2 Content Airtable sync skips **new inserts** matching exclusion rules / auto dead-redirect (`fields_match_exclusion`). C1 skips excluded `catalogued=0` + pending crawler URLs. A3 content fan-out skips excluded before enqueue (`content_skipped_excluded`).
+- Why: Calculators / methodology / `/advisory-board/` (and any future Inventory rules) were still entering inventory + being catalogued by daily tasks; workspace/todo already filtered.
+- Gotcha: Existing excluded rows stay in DB (sync updates metadata only); they just won't be newly inserted or drained by C1/A3. SEM A8 path unchanged (content-only ask).
+
 ## 2026-07-28 — Admin: mark explicit URL lists for recatalogue (prod)
 - What: `POST /content-api/admin/mark-urls-for-recatalogue` — upload URL list; `apply` sets `catalogued=0`; `enqueue_crawler` queues C1; `run_now` schedules in-process det; `insert_missing_pages` for SEM non-`/l/` gaps; `sem_refresh_urls` for `/l/` SEM B1 rows. `skip_excluded=true` by default.
 - Why: Prod cannot open staging; ops already have outside-3-rules + direct-add lists locally.

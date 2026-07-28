@@ -44,19 +44,33 @@ def _collect_uncatalogued_urls(session) -> list[str]:
     New Airtable inserts land with ``catalogued=0``; extraction sets ``1`` (or
     ``2`` on failure) via ``_persist_page_catalogued`` when a run finishes.
     Page updates are handled separately via A3 → ``source=crawler`` pending runs.
+
+    Skips Inventory exclusion rules / auto dead-redirect / manual blocks so
+    calculators & co. are never drained by C1.
     """
-    rows = session.execute(
+    from app.services.exclusions import apply_not_excluded, load_rules
+
+    rules = load_rules(session)
+    q = (
         select(ContentPage.url)
         .where(ContentPage.url.isnot(None))
         .where(ContentPage.url != "")
         .where(ContentPage.catalogued == 0)
         .order_by(ContentPage.url.asc())
-    ).all()
+    )
+    q = apply_not_excluded(q, session, rules)
+    rows = session.execute(q).all()
     return [r.url for r in rows if r.url]
 
 
 def _collect_pending_crawler_urls(session) -> list[str]:
-    """Pending ContentBetaRun URLs tagged source=crawler for the deterministic engine."""
+    """Pending ContentBetaRun URLs tagged source=crawler for the deterministic engine.
+
+    Drops URLs that match current exclusion rules / dead status so C1 does not
+    re-extract calculators or redirects that were enqueued before filtering.
+    """
+    from app.services.exclusions import excluded_urls
+
     dialect = session.bind.dialect.name
     st = _status_json_path(dialect)
     src = _source_json_path(dialect)
@@ -65,7 +79,11 @@ def _collect_pending_crawler_urls(session) -> list[str]:
         f"WHERE engine = :e AND {st} = 'pending' AND {src} = 'crawler' "
         f"AND url IS NOT NULL AND url != ''"
     )
-    return [r.url for r in session.execute(sel, {"e": _ENGINE}).all() if r.url]
+    urls = [r.url for r in session.execute(sel, {"e": _ENGINE}).all() if r.url]
+    if not urls:
+        return []
+    blocked = excluded_urls(session)
+    return [u for u in urls if u not in blocked]
 
 
 def _in_flight_urls(session, urls: list[str]) -> set[str]:
