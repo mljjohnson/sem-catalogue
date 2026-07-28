@@ -5645,6 +5645,39 @@ def mark_updated_uncatalogued(body: MarkUpdatedUncataloguedRequest = MarkUpdated
     )
 
 
+class AuditUrlListRequest(BaseModel):
+    """External URL list (e.g. JO CCAT export) → catalogue / exclusion breakdown."""
+
+    urls: list[str] = []
+    region: str = "all"
+    sample_limit: int = 30
+    include_urls: bool = False
+    max_urls: int = 5000
+
+
+@router.post("/admin/audit-url-list")
+def audit_url_list_endpoint(body: AuditUrlListRequest = AuditUrlListRequest()):
+    """Compare an uploaded URL list to this DB's Content Catalogue.
+
+    Use for JO / crawl exports: paste ``{urls:[...]}`` (status=200 pages) and
+    see how many are already in the UI catalogue vs excluded vs missing.
+
+    - ``region``: ``all`` | ``us`` | ``uk`` | ``ca`` | ``au`` (UI default is US)
+    - ``include_urls=true``: attach capped URL lists for each gap bucket
+    """
+    from app.services.content_audit_url_list import audit_url_list
+
+    if not body.urls:
+        raise HTTPException(status_code=400, detail="urls list is empty")
+    return audit_url_list(
+        list(body.urls),
+        region=str(body.region or "all"),
+        sample_limit=int(body.sample_limit or 30),
+        include_urls=bool(body.include_urls),
+        max_urls=int(body.max_urls or 5000),
+    )
+
+
 class RetireCheckBRequest(BaseModel):
     """One-shot: set existing ``?check=b`` rows to status 410 (Gone)."""
 
