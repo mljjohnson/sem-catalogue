@@ -10,6 +10,9 @@ A page matches when ``catalogued=1`` and either:
 
 By default excluded pages (rules / dead status / manual) are omitted — those
 were marked done on purpose and should not be re-queued.
+
+Implementation is set-based (two bulk queries + Python filter) — the previous
+correlated JSON EXISTS SQL timed out on prod MySQL (~27k pages × beta_runs).
 """
 from __future__ import annotations
 
@@ -33,66 +36,6 @@ def _status_path(dialect: str, *, alias: str = "") -> str:
     return f"json_extract({col}, '$.status')"
 
 
-def _list_sql(dialect: str) -> str:
-    st = _status_path(dialect, alias="r")
-    st_r2 = _status_path(dialect, alias="r2")
-    inner_st = _status_path(dialect, alias="")
-    active_list = ", ".join(f"'{s}'" for s in _ACTIVE)
-    # MySQL has CONCAT; SQLite uses || — keep CONCAT for prod MySQL.
-    reason_expr = (
-        f"CONCAT('latest_', ("
-        f"SELECT {st_r2} FROM content_beta_runs r2 "
-        f"INNER JOIN ("
-        f"  SELECT url, MAX(id) AS max_id FROM content_beta_runs "
-        f"  WHERE engine = :engine AND {inner_st} NOT IN ({active_list}) "
-        f"  GROUP BY url"
-        f") fin2 ON r2.id = fin2.max_id "
-        f"WHERE r2.url = p.url AND r2.engine = :engine LIMIT 1))"
-        if dialect == "mysql"
-        else (
-            f"('latest_' || ("
-            f"SELECT {st_r2} FROM content_beta_runs r2 "
-            f"INNER JOIN ("
-            f"  SELECT url, MAX(id) AS max_id FROM content_beta_runs "
-            f"  WHERE engine = :engine AND {inner_st} NOT IN ({active_list}) "
-            f"  GROUP BY url"
-            f") fin2 ON r2.id = fin2.max_id "
-            f"WHERE r2.url = p.url AND r2.engine = :engine LIMIT 1))"
-        )
-    )
-    return f"""
-        SELECT p.id, p.url, p.page_id, p.page_type, p.vertical, p.primary_category,
-               p.status_code, p.catalogued,
-               CASE
-                 WHEN NOT EXISTS (
-                   SELECT 1 FROM content_beta_runs r
-                   WHERE r.url = p.url AND r.engine = :engine
-                 ) THEN 'no_det_run'
-                 ELSE {reason_expr}
-               END AS reason
-        FROM content_pages p
-        WHERE p.catalogued = 1
-          AND (
-            NOT EXISTS (
-              SELECT 1 FROM content_beta_runs r
-              WHERE r.url = p.url AND r.engine = :engine
-            )
-            OR EXISTS (
-              SELECT 1 FROM content_beta_runs r
-              INNER JOIN (
-                SELECT url, MAX(id) AS max_id
-                FROM content_beta_runs
-                WHERE engine = :engine AND {inner_st} NOT IN ({active_list})
-                GROUP BY url
-              ) fin ON r.id = fin.max_id
-              WHERE r.url = p.url AND r.engine = :engine
-                AND ({st} = 'no_data' OR r.cards_returned = 0)
-            )
-          )
-        ORDER BY p.url
-    """
-
-
 def run_catalogued_1_no_data(
     *,
     sample_limit: int = 50,
@@ -106,14 +49,67 @@ def run_catalogued_1_no_data(
 
     with get_session() as session:
         dialect = session.bind.dialect.name
-        rows = [
-            dict(r)
-            for r in session.execute(
-                sa.text(_list_sql(dialect)), {"engine": _ENGINE}
-            ).mappings().all()
-        ]
+        st = _status_path(dialect, alias="")
+        outer_st = _status_path(dialect, alias="r")
+        active_list = ", ".join(f"'{s}'" for s in _ACTIVE)
 
-        skipped_excluded = 0
+        pages = list(
+            session.execute(
+                select(
+                    ContentPage.id,
+                    ContentPage.url,
+                    ContentPage.page_id,
+                    ContentPage.page_type,
+                    ContentPage.vertical,
+                    ContentPage.primary_category,
+                    ContentPage.status_code,
+                    ContentPage.catalogued,
+                ).where(ContentPage.catalogued == 1)
+            ).all()
+        )
+
+        # One scan: latest finished deterministic run per URL.
+        finished_sql = f"""
+            SELECT r.url AS url,
+                   {outer_st} AS status,
+                   r.cards_returned AS cards_returned
+            FROM content_beta_runs r
+            INNER JOIN (
+                SELECT url, MAX(id) AS max_id
+                FROM content_beta_runs
+                WHERE engine = :engine
+                  AND {st} NOT IN ({active_list})
+                GROUP BY url
+            ) x ON r.id = x.max_id
+            WHERE r.engine = :engine
+        """
+        finished: dict[str, dict[str, Any]] = {
+            row["url"]: {
+                "status": (row["status"] or "").strip() if row["status"] else "",
+                "cards_returned": int(row["cards_returned"] or 0),
+            }
+            for row in session.execute(
+                sa.text(finished_sql), {"engine": _ENGINE}
+            ).mappings().all()
+            if row["url"]
+        }
+
+        # Any det run at all (including active-only) — for reason label.
+        any_det = {
+            u
+            for u in session.execute(
+                sa.text(
+                    """
+                    SELECT DISTINCT url FROM content_beta_runs
+                    WHERE engine = :engine AND url IS NOT NULL AND url != ''
+                    """
+                ),
+                {"engine": _ENGINE},
+            ).scalars().all()
+            if u
+        }
+
+        excl_ids: set[int] = set()
         if skip_excluded:
             rules = load_rules(session)
             excl_ids = {
@@ -122,13 +118,45 @@ def run_catalogued_1_no_data(
                     select(ContentPage.id).where(excluded_clause(session, rules))
                 ).scalars().all()
             }
-            kept: list[dict[str, Any]] = []
-            for r in rows:
-                if int(r["id"]) in excl_ids:
-                    skipped_excluded += 1
+
+        rows: list[dict[str, Any]] = []
+        skipped_excluded = 0
+        for p in pages:
+            if skip_excluded and int(p.id) in excl_ids:
+                skipped_excluded += 1
+                continue
+            url = p.url
+            fin = finished.get(url) if url else None
+            if fin is None:
+                # No finished det run. Skip active-only rows (same as old SQL).
+                if url in any_det:
                     continue
-                kept.append(r)
-            rows = kept
+                reason = "no_det_run"
+            else:
+                status = fin["status"]
+                cards = fin["cards_returned"]
+                if status != "no_data" and cards > 0:
+                    continue
+                if status == "no_data" or not status:
+                    reason = "latest_no_data" if status == "no_data" else "latest_zero_cards"
+                else:
+                    reason = f"latest_{status}_zero_cards"
+
+            rows.append(
+                {
+                    "id": p.id,
+                    "url": url,
+                    "page_id": p.page_id,
+                    "page_type": p.page_type,
+                    "vertical": p.vertical,
+                    "primary_category": p.primary_category,
+                    "status_code": p.status_code,
+                    "catalogued": int(p.catalogued or 0),
+                    "reason": reason,
+                }
+            )
+
+        rows.sort(key=lambda r: r["url"] or "")
 
         by_reason: dict[str, int] = {}
         for r in rows:
@@ -153,8 +181,7 @@ def run_catalogued_1_no_data(
                 ),
             },
             "note": (
-                "These are the Content Catalogue gap vs staging-style lists: "
-                "flag says done, but no components. "
+                "Set-based query (avoids MySQL timeout). "
                 "POST /admin/recatalogue-catalogued-1-no-data to re-queue."
             ),
         }
