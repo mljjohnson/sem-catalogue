@@ -65,31 +65,40 @@ def _cards_for_validation(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for c in (cards or []) if (c.get("card_type") or "") != "table_widget_mob"]
 
 
+def _table_dedupe_key(card: dict[str, Any]) -> str:
+    """Identity key for collapsing mobile/desktop table_widget renders."""
+    item_id = (card.get("item_id") or "").strip().lower()
+    if item_id:
+        return item_id
+    return (
+        f"{(card.get('brand_name') or '').lower()}|"
+        f"{(card.get('product_name') or '').lower()}|"
+        f"{card.get('position')}"
+    )
+
+
+def _dedupe_export_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse table_widget_mob + table_widget_desk into one card (UI parity)."""
+    seen_table_keys: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for c in cards or []:
+        ct = (c.get("card_type") or "").strip().lower()
+        if ct in _TABLE_WIDGET_VARIANTS:
+            key = _table_dedupe_key(c)
+            if key in seen_table_keys:
+                continue
+            seen_table_keys.add(key)
+        out.append(c)
+    return out
+
+
 def _deduped_card_count(cards: list[dict[str, Any]]) -> int:
     """Count cards but collapse table_widget_mob + table_widget_desk variants
     that represent the same product row into one. Keys on item_id when present
     (the data-ecom-product itemId), otherwise on (brand, product, position) —
     same fallback the frontend uses in cardsByType.
     """
-    seen_table_keys: set[str] = set()
-    count = 0
-    for c in cards or []:
-        ct = (c.get("card_type") or "").strip().lower()
-        if ct in _TABLE_WIDGET_VARIANTS:
-            item_id = (c.get("item_id") or "").strip().lower()
-            if item_id:
-                key = item_id
-            else:
-                key = (
-                    f"{(c.get('brand_name') or '').lower()}|"
-                    f"{(c.get('product_name') or '').lower()}|"
-                    f"{c.get('position')}"
-                )
-            if key in seen_table_keys:
-                continue
-            seen_table_keys.add(key)
-        count += 1
-    return count
+    return len(_dedupe_export_cards(cards))
 
 
 def _card_type_counts(cards: list[dict[str, Any]]) -> dict[str, int]:
@@ -4116,14 +4125,25 @@ def export_beta_pages(
     product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
+    detail: str = Query("pages"),
 ):
-    """Export filtered pages + all cards as CSV (one row per card).
+    """Export the filtered Content Catalogue result set as CSV.
 
-    Deterministic-only, matching the consumer /pages list (same filter model).
+    Same filter model as ``GET /pages`` (region, vertical, components, brand, …).
 
-    Streams CSV in chunks so prod does not OOM holding every cards JSON blob
-    plus the full file in memory (exit 137 → ALB returns a .txt error body).
+    ``detail``:
+      * ``pages`` (default) — one row per matching page (matches the table /
+        ``Export (N)`` count).
+      * ``cards`` — one row per product card on those pages (deduped
+        mobile/desktop table renders; only cards matching active card-level
+        filters are emitted).
+
+    Streams in chunks so prod does not OOM (exit 137).
     """
+    detail_key = (detail or "pages").strip().lower()
+    if detail_key not in ("pages", "cards"):
+        detail_key = "pages"
+
     verticals = _split_multi(vertical)
     categories = _split_multi(primary_category)
     page_type_excl = _split_multi(page_type_exclude)
@@ -4134,9 +4154,12 @@ def export_beta_pages(
     product_q = (product_id or "").strip() or None
     network_q = (network or "").strip() or None
     affiliate_q = (affiliate_search or "").strip().lower() or None
+    needs_card_verify = bool(
+        selected_types or brand_set or product_set or product_q or network_q or affiliate_q
+    )
 
     # Lightweight page metadata only (no cards) — keep this list; cards load
-    # per chunk inside the generator so peak memory stays bounded.
+    # per chunk inside the generator when needed so peak memory stays bounded.
     page_rows: list[dict[str, Any]] = []
     with get_session() as session:
         rules = load_rules(session)
@@ -4152,8 +4175,11 @@ def export_beta_pages(
                 ContentPage.page_type,
                 ContentPage.airtable_id,
                 ContentPage.last_seen,
+                ContentPage.status_code,
+                ContentPage.sessions,
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
+                ContentBetaRun.cards_returned.label("cards_returned"),
                 _debug_summary_col(
                     *(["brands"] if brand_set else []),
                     *(["products"] if product_set else []),
@@ -4191,6 +4217,8 @@ def export_beta_pages(
                 dbg, brand_set=brand_set, product_set=product_set, product_pid=product_q,
             ):
                 continue
+            type_counts = dbg.get("card_type_counts") or {}
+            networks = dbg.get("networks") or []
             page_rows.append({
                 "url": r.url,
                 "vertical": r.vertical,
@@ -4202,6 +4230,11 @@ def export_beta_pages(
                 "last_seen": r.last_seen.isoformat() if r.last_seen else "",
                 "run_at": r.run_at.isoformat() if r.run_at else "",
                 "run_id": r.run_id,
+                "status_code": r.status_code,
+                "sessions": r.sessions,
+                "cards_returned": int(r.cards_returned or 0),
+                "card_type_counts": type_counts if isinstance(type_counts, dict) else {},
+                "networks": networks if isinstance(networks, list) else [],
             })
 
     def _na(v):
@@ -4223,7 +4256,75 @@ def export_beta_pages(
         val = (obj or {}).get("nofollow")
         return "" if val is None else val
 
-    header = [
+    def _fmt_components(counts: dict) -> str:
+        if not counts:
+            return ""
+        parts = []
+        for k in sorted(counts.keys()):
+            parts.append(f"{k}:{counts[k]}")
+        return "; ".join(parts)
+
+    def _page_passes_card_filters(cards: list[dict]) -> bool:
+        card_types: set[str] = set()
+        for c in cards:
+            ct = (c.get("card_type") or "").strip()
+            if ct.startswith("table_widget"):
+                ct = "table_widget"
+            if ct:
+                card_types.add(ct)
+        if selected_types and not (card_types & selected_types):
+            return False
+        scoped = _cards_in_scope(cards, selected_types)
+        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+            return False
+        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
+            return False
+        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
+            return False
+        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
+            return False
+        if affiliate_q and not any(
+            affiliate_q in url.lower()
+            for c in scoped for url in _card_link_urls(c)
+        ):
+            return False
+        return True
+
+    def _cards_for_export(cards: list[dict]) -> list[dict]:
+        """Deduped cards that also match active card-level filters."""
+        scoped = _cards_in_scope(_dedupe_export_cards(cards), selected_types)
+        out: list[dict] = []
+        for c in scoped:
+            if brand_set and not _card_brand_matches(c, brand_set):
+                continue
+            if product_set and not _card_product_matches(c, product_set):
+                continue
+            if product_q and product_q != ((c.get("item_id") or "").strip()):
+                continue
+            if network_q and network_q != ((c.get("network") or "").strip()):
+                continue
+            if affiliate_q and not any(affiliate_q in u.lower() for u in _card_link_urls(c)):
+                continue
+            out.append(c)
+        return out
+
+    pages_header = [
+        "Page URL",
+        "Page Type",
+        "Vertical",
+        "Primary Category",
+        "Components",
+        "Networks",
+        "Cards",
+        "Sessions",
+        "Status",
+        "Last Catalogued",
+        "Last Seen",
+        "Team",
+        "Channel",
+        "Airtable ID",
+    ]
+    cards_header = [
         "Page URL",
         "Vertical",
         "Primary Category",
@@ -4260,6 +4361,7 @@ def export_beta_pages(
         "Promotion Text",
         "Is LTO",
     ]
+    header = pages_header if detail_key == "pages" else cards_header
 
     def _csv_chunk(rows_out: list[list[Any]]) -> bytes:
         buf = io.StringIO()
@@ -4268,9 +4370,34 @@ def export_beta_pages(
             w.writerow(row)
         return buf.getvalue().encode("utf-8")
 
-    def _generate():
-        # BOM + header first so Excel opens UTF-8 correctly.
+    def _generate_pages():
         yield b"\xef\xbb\xbf" + _csv_chunk([header])
+        # Fast path: no card-level filters → emit from summary only (N rows).
+        if not needs_card_verify:
+            out_rows = [
+                [
+                    _na(p["url"]),
+                    _na(p["page_type"]),
+                    _na(p["vertical"]),
+                    _na(p["primary_category"]),
+                    _fmt_components(p.get("card_type_counts") or {}),
+                    ", ".join(str(n) for n in (p.get("networks") or []) if n),
+                    _na(p.get("cards_returned")),
+                    _na(p.get("sessions")),
+                    _na(p.get("status_code")),
+                    p.get("run_at") or "",
+                    p.get("last_seen") or "",
+                    _na(p["team"]),
+                    _na(p["channel"]),
+                    _na(p["airtable_id"]),
+                ]
+                for p in page_rows
+            ]
+            if out_rows:
+                # Stream in batches to keep response chunks reasonable.
+                for i in range(0, len(out_rows), 500):
+                    yield _csv_chunk(out_rows[i : i + 500])
+            return
 
         chunk_size = 50
         for i in range(0, len(page_rows), chunk_size):
@@ -4288,32 +4415,50 @@ def export_beta_pages(
 
             out_rows: list[list[Any]] = []
             for p in batch:
-                cards = cards_map.get(int(p["run_id"])) if p.get("run_id") is not None else None
+                cards = cards_map.get(int(p["run_id"])) if p.get("run_id") is not None else []
                 cards = cards or []
+                if not _page_passes_card_filters(cards):
+                    continue
+                out_rows.append([
+                    _na(p["url"]),
+                    _na(p["page_type"]),
+                    _na(p["vertical"]),
+                    _na(p["primary_category"]),
+                    _fmt_components(p.get("card_type_counts") or {}),
+                    ", ".join(str(n) for n in (p.get("networks") or []) if n),
+                    _na(p.get("cards_returned")),
+                    _na(p.get("sessions")),
+                    _na(p.get("status_code")),
+                    p.get("run_at") or "",
+                    p.get("last_seen") or "",
+                    _na(p["team"]),
+                    _na(p["channel"]),
+                    _na(p["airtable_id"]),
+                ])
+            if out_rows:
+                yield _csv_chunk(out_rows)
 
-                card_types: set[str] = set()
-                for c in cards:
-                    ct = (c.get("card_type") or "").strip()
-                    if ct.startswith("table_widget"):
-                        ct = "table_widget"
-                    if ct:
-                        card_types.add(ct)
+    def _generate_cards():
+        yield b"\xef\xbb\xbf" + _csv_chunk([header])
+        chunk_size = 50
+        for i in range(0, len(page_rows), chunk_size):
+            batch = page_rows[i : i + chunk_size]
+            run_ids = [p["run_id"] for p in batch if p.get("run_id") is not None]
+            cards_map: dict[int, list] = {}
+            if run_ids:
+                with get_session() as session:
+                    for rid, cards in session.execute(
+                        select(ContentBetaRun.id, ContentBetaRun.cards).where(
+                            ContentBetaRun.id.in_(run_ids)
+                        )
+                    ):
+                        cards_map[int(rid)] = cards or []
 
-                if selected_types and not (card_types & selected_types):
-                    continue
-                scoped = _cards_in_scope(cards, selected_types)
-                if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
-                    continue
-                if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
-                    continue
-                if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
-                    continue
-                if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
-                    continue
-                if affiliate_q and not any(
-                    affiliate_q in url.lower()
-                    for c in scoped for url in _card_link_urls(c)
-                ):
+            out_rows: list[list[Any]] = []
+            for p in batch:
+                cards = cards_map.get(int(p["run_id"])) if p.get("run_id") is not None else []
+                cards = cards or []
+                if needs_card_verify and not _page_passes_card_filters(cards):
                     continue
 
                 page_prefix = [
@@ -4328,8 +4473,9 @@ def export_beta_pages(
                     p["run_at"],
                 ]
 
-                if cards:
-                    for card in cards:
+                export_cards = _cards_for_export(cards) if cards else []
+                if export_cards:
+                    for card in export_cards:
                         image_link = card.get("image_link") or {}
                         name_link = card.get("name_link") or {}
                         button_links = card.get("button_links") or []
@@ -4370,11 +4516,14 @@ def export_beta_pages(
 
             if out_rows:
                 yield _csv_chunk(out_rows)
-            # cards_map goes out of scope each iteration → GC can reclaim
 
-    filename = f"content_beta_export_{date.today().isoformat()}.csv"
+    filename = (
+        f"content_catalogue_pages_{date.today().isoformat()}.csv"
+        if detail_key == "pages"
+        else f"content_catalogue_cards_{date.today().isoformat()}.csv"
+    )
     return StreamingResponse(
-        _generate(),
+        _generate_pages() if detail_key == "pages" else _generate_cards(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )

@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-28 — Content Catalogue Export defaults to one row per page
+- What: `GET /content-api/pages/export.csv?detail=pages|cards` — default **pages** (matches filtered table N). `detail=cards` keeps product-card CSV; dedupes mobile/desktop tables; only emits cards matching active brand/component/network filters. UI: **Export (N)** + **Export cards**.
+- Why: `Export (14000)` was expanding to ~100k Excel rows (one per raw card including mobile+desktop dups).
+- Gotcha: Old bookmarks without `detail=` now get pages (breaking change vs prior always-cards behaviour). Use `detail=cards` for the old shape.
+
 ## 2026-07-28 — Content Catalogue export OOM on prod
 - What: `/content-api/pages/export.csv` now streams CSV in 50-page card chunks (no full `cards_map` + giant StringIO). Also applies `apply_not_excluded`.
 - Why: Prod ECS `sem-catalogue-be` exit 137 OOM on Export; browser got a `.txt` error body. Staging worked (smaller data / more headroom).
