@@ -75,8 +75,10 @@ def run_mark_urls_for_recatalogue(
 
     ``revive_dead_status``: for input URLs excluded **only** because
     ``status_code`` is dead/redirect (JO said 200, our DB still has 301/404/…),
-    set ``status_code=200`` so they can be marked + catalogued. Does **not**
-    revive calculator / methodology / advisory-board / manual exclusions.
+    set ``status_code=200``. Mark/enqueue is then **scoped** to those revived
+    URLs that still lack usable det cards, plus any other input URLs that are
+    present, not excluded, and have no usable cards — **not** the full JO list.
+    Does **not** revive calculator / methodology / advisory-board / manual.
     """
     urls = _norm_urls(urls)
     sem_urls = _norm_urls(sem_refresh_urls)
@@ -87,6 +89,8 @@ def run_mark_urls_for_recatalogue(
     skipped_excluded_missing = 0
     would_revive: list[str] = []
     revived = 0
+    revive_already_usable = 0
+    scoped_to_revive_gap = False
 
     with get_session() as session:
         rules = load_rules(session)
@@ -116,6 +120,24 @@ def run_mark_urls_for_recatalogue(
             urls = [u for u in urls if u not in blocked]
             skipped_excluded = before - len(urls)
 
+        # When reviving JO stale-dead pages, do not re-catalogue every eligible
+        # URL in the upload (that would flip ~13k already-usable pages).
+        if revive_dead_status:
+            from app.services.content_catalogue_gap_sync import (
+                _usable_det_urls,
+                target_engine,
+            )
+
+            usable = _usable_det_urls(target_engine())
+            revive_set = set(would_revive)
+            revive_already_usable = sum(1 for u in would_revive if u in usable)
+            revive_need_cards = [u for u in would_revive if u not in usable]
+            # Non-excluded input URLs that still have no usable det cards
+            # (e.g. the 1 JO gap page already on content_pages).
+            no_cards = [u for u in urls if u not in usable and u not in revive_set]
+            urls = list(dict.fromkeys([*revive_need_cards, *no_cards]))
+            scoped_to_revive_gap = True
+
         present: set[str] = set()
         for i in range(0, len(urls), 400):
             batch = urls[i : i + 400]
@@ -123,11 +145,15 @@ def run_mark_urls_for_recatalogue(
                 continue
             rows = session.execute(
                 text("SELECT url FROM content_pages WHERE url IN :urls").bindparams(
-                    bindparam("urls", expanding=True)
+                    bindparam("urls", expanding=True),
                 ),
                 {"urls": batch},
             ).fetchall()
             present.update(r[0] for r in rows if r[0])
+
+        # Revived URLs are always on content_pages (we loaded them from there).
+        if revive_dead_status:
+            present.update(would_revive)
 
         to_flip = [u for u in urls if u in present]
         missing_raw = [u for u in urls if u not in present]
@@ -184,14 +210,17 @@ def run_mark_urls_for_recatalogue(
             "insert_missing_pages": bool(insert_missing_pages),
             "skip_excluded": bool(skip_excluded),
             "revive_dead_status": bool(revive_dead_status),
+            "scoped_to_revive_gap": scoped_to_revive_gap,
             "counts": {
                 "input_after_dedupe": input_count,
                 "would_revive_dead_status": len(would_revive),
+                "revive_already_usable": revive_already_usable,
+                "revive_need_catalogue": len(would_revive) - revive_already_usable,
                 "revived_dead_status": revived if apply else 0,
                 "skipped_excluded": skipped_excluded,
                 "skipped_excluded_missing": skipped_excluded_missing,
                 "eligible": len(urls),
-                "present_on_content_pages": len(present),
+                "present_on_content_pages": len(to_flip),
                 "missing_from_content_pages": len(missing),
                 "would_mark_catalogued_0": would_flip,
                 "would_insert_content_direct_add": len(missing) if insert_missing_pages else 0,
@@ -206,6 +235,13 @@ def run_mark_urls_for_recatalogue(
         }
 
         if not apply:
+            scope_note = (
+                " With revive_dead_status, mark/enqueue is scoped to revived "
+                "pages lacking usable cards plus other no-cards gap URLs "
+                "(not the full eligible JO list)."
+                if scoped_to_revive_gap
+                else ""
+            )
             return {
                 **preview,
                 "marked": 0,
@@ -215,7 +251,7 @@ def run_mark_urls_for_recatalogue(
                 "message": (
                     "Dry-run only. Pass apply=true (+ revive_dead_status to clear "
                     "stale dead status on JO-200 pages). Calculators/methodology "
-                    "stay skipped when skip_excluded=true."
+                    f"stay skipped when skip_excluded=true.{scope_note}"
                 ),
             }
 
