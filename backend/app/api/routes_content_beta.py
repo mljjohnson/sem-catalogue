@@ -65,31 +65,40 @@ def _cards_for_validation(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for c in (cards or []) if (c.get("card_type") or "") != "table_widget_mob"]
 
 
+def _table_dedupe_key(card: dict[str, Any]) -> str:
+    """Identity key for collapsing mobile/desktop table_widget renders."""
+    item_id = (card.get("item_id") or "").strip().lower()
+    if item_id:
+        return item_id
+    return (
+        f"{(card.get('brand_name') or '').lower()}|"
+        f"{(card.get('product_name') or '').lower()}|"
+        f"{card.get('position')}"
+    )
+
+
+def _dedupe_export_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse table_widget_mob + table_widget_desk into one card (UI parity)."""
+    seen_table_keys: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for c in cards or []:
+        ct = (c.get("card_type") or "").strip().lower()
+        if ct in _TABLE_WIDGET_VARIANTS:
+            key = _table_dedupe_key(c)
+            if key in seen_table_keys:
+                continue
+            seen_table_keys.add(key)
+        out.append(c)
+    return out
+
+
 def _deduped_card_count(cards: list[dict[str, Any]]) -> int:
     """Count cards but collapse table_widget_mob + table_widget_desk variants
     that represent the same product row into one. Keys on item_id when present
     (the data-ecom-product itemId), otherwise on (brand, product, position) —
     same fallback the frontend uses in cardsByType.
     """
-    seen_table_keys: set[str] = set()
-    count = 0
-    for c in cards or []:
-        ct = (c.get("card_type") or "").strip().lower()
-        if ct in _TABLE_WIDGET_VARIANTS:
-            item_id = (c.get("item_id") or "").strip().lower()
-            if item_id:
-                key = item_id
-            else:
-                key = (
-                    f"{(c.get('brand_name') or '').lower()}|"
-                    f"{(c.get('product_name') or '').lower()}|"
-                    f"{c.get('position')}"
-                )
-            if key in seen_table_keys:
-                continue
-            seen_table_keys.add(key)
-        count += 1
-    return count
+    return len(_dedupe_export_cards(cards))
 
 
 def _card_type_counts(cards: list[dict[str, Any]]) -> dict[str, int]:
@@ -4116,11 +4125,25 @@ def export_beta_pages(
     product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
+    detail: str = Query("pages"),
 ):
-    """Export filtered pages + all cards as CSV (one row per card).
+    """Export the filtered Content Catalogue result set as CSV.
 
-    Deterministic-only, matching the consumer /pages list (same filter model).
+    Same filter model as ``GET /pages`` (region, vertical, components, brand, …).
+
+    ``detail``:
+      * ``pages`` (default) — one row per matching page (matches the table /
+        ``Export (N)`` count).
+      * ``cards`` — one row per product card on those pages (deduped
+        mobile/desktop table renders; only cards matching active card-level
+        filters are emitted).
+
+    Streams in chunks so prod does not OOM (exit 137).
     """
+    detail_key = (detail or "pages").strip().lower()
+    if detail_key not in ("pages", "cards"):
+        detail_key = "pages"
+
     verticals = _split_multi(vertical)
     categories = _split_multi(primary_category)
     page_type_excl = _split_multi(page_type_exclude)
@@ -4131,14 +4154,16 @@ def export_beta_pages(
     product_q = (product_id or "").strip() or None
     network_q = (network or "").strip() or None
     affiliate_q = (affiliate_search or "").strip().lower() or None
+    needs_card_verify = bool(
+        selected_types or brand_set or product_set or product_q or network_q or affiliate_q
+    )
 
+    # Lightweight page metadata only (no cards) — keep this list; cards load
+    # per chunk inside the generator when needed so peak memory stays bounded.
+    page_rows: list[dict[str, Any]] = []
     with get_session() as session:
+        rules = load_rules(session)
         latest_sq = _latest_beta_run_by_url_subq("deterministic")
-        # No cards in the page query: the export DOES need full cards for its
-        # output rows, but only for pages that survive the filters. We prefilter
-        # via the debug summaries below, then pull cards in bounded chunks for
-        # the survivors only — with a brand/product filter active that's a few
-        # dozen pages instead of the entire catalogue's ~40MB over the VPN.
         base = (
             select(
                 ContentPage.page_id,
@@ -4150,8 +4175,11 @@ def export_beta_pages(
                 ContentPage.page_type,
                 ContentPage.airtable_id,
                 ContentPage.last_seen,
+                ContentPage.status_code,
+                ContentPage.sessions,
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
+                ContentBetaRun.cards_returned.label("cards_returned"),
                 _debug_summary_col(
                     *(["brands"] if brand_set else []),
                     *(["products"] if product_set else []),
@@ -4163,6 +4191,7 @@ def export_beta_pages(
             .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id, isouter=True)
             .where(ContentBetaRun.id.isnot(None))
         )
+        base = apply_not_excluded(base, session, rules)
         base = _apply_page_scope_filters(
             base,
             search=search,
@@ -4174,9 +4203,6 @@ def export_beta_pages(
 
         all_rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
 
-        # Summary-based prefilter (superset of the exact card-level filters
-        # applied in the output loop; rows lacking a summary key pass through).
-        rows = []
         for r in all_rows:
             dbg = _parse_debug_summary(r.debug)
             if selected_types:
@@ -4191,22 +4217,25 @@ def export_beta_pages(
                 dbg, brand_set=brand_set, product_set=product_set, product_pid=product_q,
             ):
                 continue
-            rows.append(r)
-
-        # Pull full cards for the survivors only, in bounded chunks.
-        cards_map: dict[int, list] = {}
-        surviving_ids = [r.run_id for r in rows if r.run_id is not None]
-        for i in range(0, len(surviving_ids), 100):
-            chunk = surviving_ids[i:i + 100]
-            for rid, cards in session.execute(
-                select(ContentBetaRun.id, ContentBetaRun.cards).where(ContentBetaRun.id.in_(chunk))
-            ):
-                cards_map[rid] = cards or []
-
-    def _matches_components(card_types: set[str]) -> bool:
-        if not selected_types:
-            return True
-        return bool(card_types & selected_types)
+            type_counts = dbg.get("card_type_counts") or {}
+            networks = dbg.get("networks") or []
+            page_rows.append({
+                "url": r.url,
+                "vertical": r.vertical,
+                "primary_category": r.primary_category,
+                "page_type": r.page_type,
+                "team": r.team,
+                "channel": r.channel,
+                "airtable_id": r.airtable_id,
+                "last_seen": r.last_seen.isoformat() if r.last_seen else "",
+                "run_at": r.run_at.isoformat() if r.run_at else "",
+                "run_id": r.run_id,
+                "status_code": r.status_code,
+                "sessions": r.sessions,
+                "cards_returned": int(r.cards_returned or 0),
+                "card_type_counts": type_counts if isinstance(type_counts, dict) else {},
+                "networks": networks if isinstance(networks, list) else [],
+            })
 
     def _na(v):
         if v is None:
@@ -4227,10 +4256,75 @@ def export_beta_pages(
         val = (obj or {}).get("nofollow")
         return "" if val is None else val
 
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([
-        # Page-level columns
+    def _fmt_components(counts: dict) -> str:
+        if not counts:
+            return ""
+        parts = []
+        for k in sorted(counts.keys()):
+            parts.append(f"{k}:{counts[k]}")
+        return "; ".join(parts)
+
+    def _page_passes_card_filters(cards: list[dict]) -> bool:
+        card_types: set[str] = set()
+        for c in cards:
+            ct = (c.get("card_type") or "").strip()
+            if ct.startswith("table_widget"):
+                ct = "table_widget"
+            if ct:
+                card_types.add(ct)
+        if selected_types and not (card_types & selected_types):
+            return False
+        scoped = _cards_in_scope(cards, selected_types)
+        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+            return False
+        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
+            return False
+        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
+            return False
+        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
+            return False
+        if affiliate_q and not any(
+            affiliate_q in url.lower()
+            for c in scoped for url in _card_link_urls(c)
+        ):
+            return False
+        return True
+
+    def _cards_for_export(cards: list[dict]) -> list[dict]:
+        """Deduped cards that also match active card-level filters."""
+        scoped = _cards_in_scope(_dedupe_export_cards(cards), selected_types)
+        out: list[dict] = []
+        for c in scoped:
+            if brand_set and not _card_brand_matches(c, brand_set):
+                continue
+            if product_set and not _card_product_matches(c, product_set):
+                continue
+            if product_q and product_q != ((c.get("item_id") or "").strip()):
+                continue
+            if network_q and network_q != ((c.get("network") or "").strip()):
+                continue
+            if affiliate_q and not any(affiliate_q in u.lower() for u in _card_link_urls(c)):
+                continue
+            out.append(c)
+        return out
+
+    pages_header = [
+        "Page URL",
+        "Page Type",
+        "Vertical",
+        "Primary Category",
+        "Components",
+        "Networks",
+        "Cards",
+        "Sessions",
+        "Status",
+        "Last Catalogued",
+        "Last Seen",
+        "Team",
+        "Channel",
+        "Airtable ID",
+    ]
+    cards_header = [
         "Page URL",
         "Vertical",
         "Primary Category",
@@ -4240,7 +4334,6 @@ def export_beta_pages(
         "Airtable ID",
         "Last Seen",
         "Run Date",
-        # Card-level columns
         "Card Type",
         "Position",
         "Listing Section",
@@ -4267,94 +4360,170 @@ def export_beta_pages(
         "Has Promotion",
         "Promotion Text",
         "Is LTO",
-    ])
+    ]
+    header = pages_header if detail_key == "pages" else cards_header
 
-    for r in rows:
-        cards = cards_map.get(r.run_id) or []
+    def _csv_chunk(rows_out: list[list[Any]]) -> bytes:
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        for row in rows_out:
+            w.writerow(row)
+        return buf.getvalue().encode("utf-8")
 
-        # Apply component + brand + product filters (same as list endpoint)
-        card_types: set[str] = set()
-        for c in cards:
-            ct = (c.get("card_type") or "").strip()
-            if ct.startswith("table_widget"):
-                ct = "table_widget"
-            if ct:
-                card_types.add(ct)
+    def _generate_pages():
+        yield b"\xef\xbb\xbf" + _csv_chunk([header])
+        # Fast path: no card-level filters → emit from summary only (N rows).
+        if not needs_card_verify:
+            out_rows = [
+                [
+                    _na(p["url"]),
+                    _na(p["page_type"]),
+                    _na(p["vertical"]),
+                    _na(p["primary_category"]),
+                    _fmt_components(p.get("card_type_counts") or {}),
+                    ", ".join(str(n) for n in (p.get("networks") or []) if n),
+                    _na(p.get("cards_returned")),
+                    _na(p.get("sessions")),
+                    _na(p.get("status_code")),
+                    p.get("run_at") or "",
+                    p.get("last_seen") or "",
+                    _na(p["team"]),
+                    _na(p["channel"]),
+                    _na(p["airtable_id"]),
+                ]
+                for p in page_rows
+            ]
+            if out_rows:
+                # Stream in batches to keep response chunks reasonable.
+                for i in range(0, len(out_rows), 500):
+                    yield _csv_chunk(out_rows[i : i + 500])
+            return
 
-        if not _matches_components(card_types):
-            continue
-        scoped = _cards_in_scope(cards, selected_types)
-        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
-            continue
-        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
-            continue
-        if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
-            continue
-        if network_q and not any(network_q == ((c.get("network") or "").strip()) for c in scoped):
-            continue
-        if affiliate_q and not any(
-            affiliate_q in url.lower()
-            for c in scoped for url in _card_link_urls(c)
-        ):
-            continue
+        chunk_size = 50
+        for i in range(0, len(page_rows), chunk_size):
+            batch = page_rows[i : i + chunk_size]
+            run_ids = [p["run_id"] for p in batch if p.get("run_id") is not None]
+            cards_map: dict[int, list] = {}
+            if run_ids:
+                with get_session() as session:
+                    for rid, cards in session.execute(
+                        select(ContentBetaRun.id, ContentBetaRun.cards).where(
+                            ContentBetaRun.id.in_(run_ids)
+                        )
+                    ):
+                        cards_map[int(rid)] = cards or []
 
-        page_prefix = [
-            _na(r.url),
-            _na(r.vertical),
-            _na(r.primary_category),
-            _na(r.page_type),
-            _na(r.team),
-            _na(r.channel),
-            _na(r.airtable_id),
-            r.last_seen.isoformat() if r.last_seen else "",
-            r.run_at.isoformat() if r.run_at else "",
-        ]
-
-        if cards:
-            for card in cards:
-                image_link = card.get("image_link") or {}
-                name_link = card.get("name_link") or {}
-                button_links = card.get("button_links") or []
-                primary_btn = button_links[0] if button_links else {}
-                all_btn_urls = " | ".join(
-                    b.get("url") or "" for b in button_links if (b.get("url") or "")
-                )
-                writer.writerow(page_prefix + [
-                    _na(card.get("card_type")),
-                    _na(card.get("position")),
-                    _na(card.get("listing_section")),
-                    _na(card.get("carousel_rail_index")),
-                    _na(card.get("brand_name")),
-                    _na(card.get("product_name")),
-                    _na(card.get("item_id")),
-                    _na(card.get("star_rating")),
-                    _na(card.get("superlative")),
-                    _na(card.get("is_monetised")),
-                    _na(card.get("network")),
-                    _na(card.get("has_cta")),
-                    _na(card.get("cta_text")),
-                    _link_url(image_link),
-                    _link_type(image_link),
-                    _link_nofollow(image_link),
-                    _link_url(name_link),
-                    _link_type(name_link),
-                    _link_nofollow(name_link),
-                    _link_url(primary_btn),
-                    _link_type(primary_btn),
-                    _link_nofollow(primary_btn),
-                    all_btn_urls,
-                    _na(card.get("has_promotion")),
-                    _na(card.get("promotion_text")),
-                    _na(card.get("is_lto", False)),
+            out_rows: list[list[Any]] = []
+            for p in batch:
+                cards = cards_map.get(int(p["run_id"])) if p.get("run_id") is not None else []
+                cards = cards or []
+                if not _page_passes_card_filters(cards):
+                    continue
+                out_rows.append([
+                    _na(p["url"]),
+                    _na(p["page_type"]),
+                    _na(p["vertical"]),
+                    _na(p["primary_category"]),
+                    _fmt_components(p.get("card_type_counts") or {}),
+                    ", ".join(str(n) for n in (p.get("networks") or []) if n),
+                    _na(p.get("cards_returned")),
+                    _na(p.get("sessions")),
+                    _na(p.get("status_code")),
+                    p.get("run_at") or "",
+                    p.get("last_seen") or "",
+                    _na(p["team"]),
+                    _na(p["channel"]),
+                    _na(p["airtable_id"]),
                 ])
-        else:
-            writer.writerow(page_prefix + [""] * 27)
+            if out_rows:
+                yield _csv_chunk(out_rows)
 
-    csv_text = output.getvalue()
-    csv_bytes = b"\xef\xbb\xbf" + csv_text.encode("utf-8")
-    filename = f"content_beta_export_{date.today().isoformat()}.csv"
+    def _generate_cards():
+        yield b"\xef\xbb\xbf" + _csv_chunk([header])
+        chunk_size = 50
+        for i in range(0, len(page_rows), chunk_size):
+            batch = page_rows[i : i + chunk_size]
+            run_ids = [p["run_id"] for p in batch if p.get("run_id") is not None]
+            cards_map: dict[int, list] = {}
+            if run_ids:
+                with get_session() as session:
+                    for rid, cards in session.execute(
+                        select(ContentBetaRun.id, ContentBetaRun.cards).where(
+                            ContentBetaRun.id.in_(run_ids)
+                        )
+                    ):
+                        cards_map[int(rid)] = cards or []
+
+            out_rows: list[list[Any]] = []
+            for p in batch:
+                cards = cards_map.get(int(p["run_id"])) if p.get("run_id") is not None else []
+                cards = cards or []
+                if needs_card_verify and not _page_passes_card_filters(cards):
+                    continue
+
+                page_prefix = [
+                    _na(p["url"]),
+                    _na(p["vertical"]),
+                    _na(p["primary_category"]),
+                    _na(p["page_type"]),
+                    _na(p["team"]),
+                    _na(p["channel"]),
+                    _na(p["airtable_id"]),
+                    p["last_seen"],
+                    p["run_at"],
+                ]
+
+                export_cards = _cards_for_export(cards) if cards else []
+                if export_cards:
+                    for card in export_cards:
+                        image_link = card.get("image_link") or {}
+                        name_link = card.get("name_link") or {}
+                        button_links = card.get("button_links") or []
+                        primary_btn = button_links[0] if button_links else {}
+                        all_btn_urls = " | ".join(
+                            b.get("url") or "" for b in button_links if (b.get("url") or "")
+                        )
+                        out_rows.append(page_prefix + [
+                            _na(card.get("card_type")),
+                            _na(card.get("position")),
+                            _na(card.get("listing_section")),
+                            _na(card.get("carousel_rail_index")),
+                            _na(card.get("brand_name")),
+                            _na(card.get("product_name")),
+                            _na(card.get("item_id")),
+                            _na(card.get("star_rating")),
+                            _na(card.get("superlative")),
+                            _na(card.get("is_monetised")),
+                            _na(card.get("network")),
+                            _na(card.get("has_cta")),
+                            _na(card.get("cta_text")),
+                            _link_url(image_link),
+                            _link_type(image_link),
+                            _link_nofollow(image_link),
+                            _link_url(name_link),
+                            _link_type(name_link),
+                            _link_nofollow(name_link),
+                            _link_url(primary_btn),
+                            _link_type(primary_btn),
+                            _link_nofollow(primary_btn),
+                            all_btn_urls,
+                            _na(card.get("has_promotion")),
+                            _na(card.get("promotion_text")),
+                            _na(card.get("is_lto", False)),
+                        ])
+                else:
+                    out_rows.append(page_prefix + [""] * 27)
+
+            if out_rows:
+                yield _csv_chunk(out_rows)
+
+    filename = (
+        f"content_catalogue_pages_{date.today().isoformat()}.csv"
+        if detail_key == "pages"
+        else f"content_catalogue_cards_{date.today().isoformat()}.csv"
+    )
     return StreamingResponse(
-        iter([csv_bytes]),
+        _generate_pages() if detail_key == "pages" else _generate_cards(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
@@ -5263,12 +5432,14 @@ def _batch_semaphore_for(engine: str) -> asyncio.Semaphore:
 
 async def _run_batch_extraction(
     jobs: list[dict[str, Any]], per_batch_concurrency: int, engine: str = "llm",
+    force_live: bool = False,
 ) -> None:
     """Run a batch of extractions concurrently with bounded parallelism.
 
     - per_batch_concurrency: how many of THIS batch run in parallel
     - process-wide cap (engine-specific) so concurrent batches don't dogpile
     - engine: "llm" | "deterministic", forwarded to each extraction
+    - force_live: skip S3 archive and fetch live HTML (ScrapingBee)
     """
     inner_sem = asyncio.Semaphore(max(1, per_batch_concurrency))
     proc_sem = _batch_semaphore_for(engine)
@@ -5280,7 +5451,7 @@ async def _run_batch_extraction(
                     url = job["url"]
                     page_type, vertical = _lookup_path_for_url(url)
                     await _run_extraction_background(
-                        job["id"], url, None, page_type, vertical, False, engine,
+                        job["id"], url, None, page_type, vertical, force_live, engine,
                     )
                 except Exception as e:  # noqa: BLE001
                     # Persist the failure so the run row doesn't stay 'pending' forever.
@@ -5320,15 +5491,24 @@ def _status_json_path(dialect: str) -> str:
 _WORKSPACE_SOURCE = "workspace"
 
 
-def _schedule_catalogue_batch(engine: str, jobs: list[dict[str, Any]]) -> None:
+def _schedule_catalogue_batch(
+    engine: str,
+    jobs: list[dict[str, Any]],
+    *,
+    force_live: bool = False,
+) -> None:
     """Fire-and-forget batch extraction for an explicit UI enqueue only."""
     if not jobs:
         return
     concurrency = _catalogue_concurrency(engine)
-    asyncio.create_task(_run_batch_extraction(jobs, concurrency, engine=engine))
+    asyncio.create_task(
+        _run_batch_extraction(
+            jobs, concurrency, engine=engine, force_live=force_live,
+        )
+    )
     logger.info(
-        "[catalogue] scheduled batch engine={} jobs={} concurrency={}",
-        engine, len(jobs), concurrency,
+        "[catalogue] scheduled batch engine={} jobs={} concurrency={} force_live={}",
+        engine, len(jobs), concurrency, force_live,
     )
 
 
@@ -5476,3 +5656,469 @@ async def todo_catalogue(body: TodoCatalogueRequest):
     result = _enqueue_catalogue_runs(engine, body.urls or [])
     _schedule_catalogue_batch(engine, result.get("runs") or [])
     return result
+
+
+class QueueCrawlerRecatalogueRequest(BaseModel):
+    """Queue URLs for the next daily-tasks C1 drain (no immediate extraction)."""
+
+    urls: list[str]
+    dry_run: bool = False
+
+
+def _enqueue_crawler_pending_runs(urls: list[str]) -> dict[str, Any]:
+    """Insert pending deterministic runs tagged source=crawler (A3 / C1 path).
+
+    Does **not** schedule in-process extraction — daily-tasks Phase C1 collects
+    ``debug.source == 'crawler'`` pending rows and drains them.
+    """
+    urls = [u.strip() for u in (urls or []) if u and u.strip()]
+    urls = list(dict.fromkeys(urls))
+    if not urls:
+        return {
+            "queued": 0,
+            "runs": [],
+            "engine": "deterministic",
+            "skipped_excluded": 0,
+            "skipped_in_flight": 0,
+        }
+
+    from app.services.exclusions import excluded_urls as _excluded_urls
+
+    engine = "deterministic"
+    with get_session() as session:
+        blocked = _excluded_urls(session)
+        skipped_excluded = sum(1 for u in urls if u in blocked)
+        urls = [u for u in urls if u not in blocked]
+
+        already = _already_queued_urls(session, engine, urls)
+        skipped_in_flight = len(already)
+        urls = [u for u in urls if u not in already]
+
+        if not urls:
+            return {
+                "queued": 0,
+                "runs": [],
+                "engine": engine,
+                "skipped_excluded": skipped_excluded,
+                "skipped_in_flight": skipped_in_flight,
+            }
+
+        queued_at = datetime.utcnow().isoformat()
+        batch_token = uuid.uuid4().hex
+        now = datetime.utcnow()
+        payload = [
+            {
+                "url": url,
+                "run_at": now,
+                "engine": engine,
+                "model_name": "deterministic-v1",
+                "contexts_sent": 0,
+                "cards_returned": 0,
+                "cards": [],
+                "debug": {
+                    "status": "pending",
+                    "engine": engine,
+                    "queued_at": queued_at,
+                    "source": "crawler",
+                    "batch_token": batch_token,
+                    "catchup": "api_queue_crawler_recatalogue",
+                },
+            }
+            for url in urls
+        ]
+        session.execute(sa.insert(ContentBetaRun), payload)
+        session.commit()
+        dialect = session.bind.dialect.name
+        tok = (
+            "JSON_UNQUOTE(JSON_EXTRACT(content_beta_runs.debug, '$.batch_token'))"
+            if dialect == "mysql"
+            else "json_extract(content_beta_runs.debug, '$.batch_token')"
+        )
+        created = [
+            {"id": r.id, "url": r.url}
+            for r in session.execute(
+                text(f"SELECT id, url FROM content_beta_runs WHERE {tok} = :tok"),
+                {"tok": batch_token},
+            ).all()
+        ]
+
+    return {
+        "queued": len(created),
+        "runs": created,
+        "engine": engine,
+        "skipped_excluded": skipped_excluded,
+        "skipped_in_flight": skipped_in_flight,
+    }
+
+
+@router.post("/admin/queue-crawler-recatalogue")
+def queue_crawler_recatalogue(body: QueueCrawlerRecatalogueRequest):
+    """Queue Content URLs for the **next daily-tasks C1** run.
+
+    Inserts pending ``content_beta_runs`` with ``engine=deterministic`` and
+    ``debug.source=crawler`` — the same shape A3 uses. Does **not** start
+    extraction in this request (unlike ``POST /todo/catalogue``).
+
+    Body: ``{"urls": ["https://...", ...], "dry_run": false}``
+    """
+    urls = [u.strip() for u in (body.urls or []) if u and str(u).strip()]
+    urls = list(dict.fromkeys(urls))
+    if body.dry_run:
+        return {
+            "dry_run": True,
+            "would_queue": len(urls),
+            "sample": urls[:20],
+            "note": "Pass dry_run=false to insert pending source=crawler runs for C1.",
+        }
+    result = _enqueue_crawler_pending_runs(urls)
+    return {
+        "dry_run": False,
+        "queued_for_daily_c1": True,
+        **result,
+        "note": (
+            "Pending source=crawler runs inserted. Next daily-tasks C1 will "
+            "drain them (capped by CONTENT_CATALOGUE_MAX_URLS)."
+        ),
+    }
+
+
+class MarkUpdatedUncataloguedRequest(BaseModel):
+    """Last-N-days crawler/PH updates → catalogued=0 for C1 catch-up."""
+
+    days: int = 14
+    apply: bool = False
+    enqueue_crawler: bool = False
+    sample_limit: int = 30
+
+
+@router.post("/admin/mark-updated-uncatalogued")
+def mark_updated_uncatalogued(body: MarkUpdatedUncataloguedRequest = MarkUpdatedUncataloguedRequest()):
+    """Identify pages updated in the last N days and set ``catalogued=0``.
+
+    Same crawler + Partner Hubs window as daily A3 / the catch-up script.
+    Skips excluded URLs and pages already fresh (catalogued=1 with a complete
+    run on/after lastModified). Does **not** start extraction in-process.
+
+    Body: ``{"days": 14, "apply": false, "enqueue_crawler": false}``
+
+    Set ``enqueue_crawler=true`` to also insert pending ``source=crawler`` runs
+    (C1 refresh priority). Crawler fetch can take several minutes for days=14.
+    """
+    from app.services.content_updated_recatalogue import run_mark_updated_uncatalogued
+
+    return run_mark_updated_uncatalogued(
+        days=int(body.days or 14),
+        apply=bool(body.apply),
+        enqueue_crawler=bool(body.enqueue_crawler),
+        sample_limit=int(body.sample_limit or 30),
+    )
+
+
+class AuditUrlListRequest(BaseModel):
+    """External URL list (e.g. JO CCAT export) → catalogue / exclusion breakdown."""
+
+    urls: list[str] = []
+    region: str = "all"
+    sample_limit: int = 30
+    include_urls: bool = False
+    max_urls: int = 5000
+
+
+@router.post("/admin/audit-url-list")
+def audit_url_list_endpoint(body: AuditUrlListRequest = AuditUrlListRequest()):
+    """Compare an uploaded URL list to this DB's Content Catalogue.
+
+    Use for JO / crawl exports: paste ``{urls:[...]}`` (status=200 pages) and
+    see how many are already in the UI catalogue vs excluded vs missing.
+
+    - ``region``: ``all`` | ``us`` | ``uk`` | ``ca`` | ``au`` (UI default is US)
+    - ``include_urls=true``: attach capped URL lists for each gap bucket
+    """
+    from app.services.content_audit_url_list import audit_url_list
+
+    if not body.urls:
+        raise HTTPException(status_code=400, detail="urls list is empty")
+    return audit_url_list(
+        list(body.urls),
+        region=str(body.region or "all"),
+        sample_limit=int(body.sample_limit or 30),
+        include_urls=bool(body.include_urls),
+        max_urls=int(body.max_urls or 5000),
+    )
+
+
+class RetireCheckBRequest(BaseModel):
+    """One-shot: set existing ``?check=b`` rows to status 410 (Gone)."""
+
+    apply: bool = False
+    sample_limit: int = 20
+
+
+@router.post("/admin/retire-check-b")
+def retire_check_b(body: RetireCheckBRequest = RetireCheckBRequest()):
+    """Mark existing ``?check=b`` SEM + content inventory rows as dead (410).
+
+    Does **not** change how brand-new ``check=b`` inserts are handled. After
+    apply, dead status hides them from Content Catalogue (auto-exclude), SEM
+    list/export, A3 update fan-out, BQ session sync, check=b session copy, and
+    low-sessions page_status updates.
+    """
+    from app.services.retire_check_b import run_retire_check_b
+
+    return run_retire_check_b(apply=bool(body.apply), sample_limit=int(body.sample_limit or 20))
+
+
+class MarkUrlsForRecatalogueRequest(BaseModel):
+    """Explicit URL list → catalogued=0 (+ optional enqueue / SEM refresh)."""
+
+    urls: list[str] = []
+    apply: bool = False
+    enqueue_crawler: bool = True
+    run_now: bool = False
+    # Default true: missing content URLs become searchable direct-adds (airtable_id NULL).
+    insert_missing_pages: bool = True
+    skip_excluded: bool = True
+    # JO said 200 but our DB still has dead/redirect status — clear status then catalogue.
+    revive_dead_status: bool = False
+    sem_refresh_urls: list[str] = []
+    sample_limit: int = 30
+
+
+@router.post("/admin/mark-urls-for-recatalogue")
+async def mark_urls_for_recatalogue(
+    body: MarkUrlsForRecatalogueRequest = MarkUrlsForRecatalogueRequest(),
+):
+    """Mark an explicit URL list for Content Catalogue recatalogue (prod-safe).
+
+    Use when you already have the missing-URL list (e.g. outside exclusion
+    rules from staging compare). Does **not** need staging DB access.
+
+    - ``apply=false`` (default): counts only.
+    - ``apply=true``: set ``content_pages.catalogued=0`` for URLs present.
+    - ``insert_missing_pages=true`` (default): insert missing ``content_pages``
+      as direct-adds (``airtable_id`` NULL, ``catalogued=0``).
+    - ``enqueue_crawler=true``: pending ``source=crawler`` runs for daily C1.
+    - ``run_now=true``: enqueue + schedule in-process det extraction.
+    - ``skip_excluded=true`` (default): drop calculators / methodology / manual.
+    - ``revive_dead_status=true``: for URLs excluded **only** by dead/redirect
+      ``status_code`` (JO crawl said 200), set ``status_code=200``. Mark/enqueue
+      is **scoped** to revived pages that still lack usable det cards, plus any
+      other input URLs that are present / not excluded / no usable cards — not
+      the full JO list. Does not revive rule/manual exclusions. Pages that
+      already have usable cards get status cleared only (no re-extract).
+    - ``sem_refresh_urls``: SEM inventory refresh / direct-add for B1.
+
+    Body example (full JO status=200 list — safe with revive scoping)::
+
+        {
+          "urls": ["...from jo_ccat_status_200_urls_only.json..."],
+          "apply": true,
+          "revive_dead_status": true,
+          "run_now": true,
+          "skip_excluded": true,
+          "insert_missing_pages": false
+        }
+    """
+    from app.services.content_mark_urls_recatalogue import run_mark_urls_for_recatalogue
+
+    urls = list(body.urls or [])
+    sem_urls = list(body.sem_refresh_urls or [])
+
+    def _crawler_enqueue(u: list[str]) -> dict[str, Any]:
+        return _enqueue_crawler_pending_runs(u)
+
+    def _live_enqueue(u: list[str]) -> dict[str, Any]:
+        return _enqueue_catalogue_runs("deterministic", u)
+
+    def _schedule(runs: list[dict[str, Any]]) -> None:
+        _schedule_catalogue_batch("deterministic", runs, force_live=False)
+
+    enqueue_fn = None
+    schedule_fn = None
+    if body.apply and body.run_now:
+        enqueue_fn = _live_enqueue
+        schedule_fn = _schedule
+    elif body.apply and body.enqueue_crawler:
+        enqueue_fn = _crawler_enqueue
+
+    return await asyncio.to_thread(
+        run_mark_urls_for_recatalogue,
+        urls=urls,
+        apply=bool(body.apply),
+        enqueue_crawler=bool(body.enqueue_crawler) and not bool(body.run_now),
+        run_now=bool(body.run_now),
+        insert_missing_pages=bool(body.insert_missing_pages),
+        skip_excluded=bool(body.skip_excluded),
+        revive_dead_status=bool(body.revive_dead_status),
+        sem_refresh_urls=sem_urls,
+        sample_limit=int(body.sample_limit or 30),
+        enqueue_fn=enqueue_fn,
+        schedule_fn=schedule_fn,
+    )
+
+
+class BackfillCataloguedRequest(BaseModel):
+    """C1 backlog hygiene: mark has-data + excluded done; leave true no-data at 0."""
+
+    apply: bool = False
+    cancel_active: bool = True
+
+
+@router.post("/admin/backfill-catalogued-from-runs")
+def backfill_catalogued_from_runs(body: BackfillCataloguedRequest = BackfillCataloguedRequest()):
+    """Hygiene for ``content_pages.catalogued`` (staging-style, selective).
+
+    Ignores pending/queued/running as data. Sets:
+
+    - ``catalogued=1`` when excluded, or finished run / legacy extract exists
+    - ``catalogued=2`` when latest finished run failed
+    - leaves ``catalogued=0`` only for true no-data (not excluded)
+
+    On ``apply=true``, also cancels pending/running/queued deterministic runs
+    unless ``cancel_active=false``.
+
+    Body: ``{"apply": false, "cancel_active": true}``
+    """
+    from app.services.content_catalogued_backfill import run_backfill_catalogued_from_runs
+
+    return run_backfill_catalogued_from_runs(
+        apply=bool(body.apply),
+        cancel_active=bool(body.cancel_active),
+    )
+
+
+@router.get("/admin/catalogue-gaps")
+def catalogue_gaps(
+    sample_limit: int = Query(50, ge=0, le=500),
+    include_urls: bool = Query(False),
+    max_urls: int = Query(5000, ge=1, le=20000),
+):
+    """Inventory audit: no catalogue data / exclusion rules / excluded / non-200.
+
+    Buckets:
+
+    - **no_catalogue_data** — in ``content_pages``, not excluded, and no finished
+      ``content_beta_runs`` / legacy extract (true never-catalogued backlog).
+    - **exclusion_rules** — same list as Inventory → Exclusion rules UI
+      (e.g. ``/advisory-board/``, ``calculator``, ``methodology``), with
+      per-rule ``matches`` + URL sample/list.
+    - **excluded** — all excluded (manual + auto status + rules).
+    - **non_200** — ``status_code`` set and not 200.
+
+    Default: counts + samples only. ``include_urls=true`` adds capped URL lists.
+    """
+    from app.services.content_catalogue_gaps import run_catalogue_gaps
+
+    return run_catalogue_gaps(
+        sample_limit=sample_limit,
+        include_urls=include_urls,
+        max_urls=max_urls,
+    )
+
+
+@router.get("/admin/catalogued-1-no-data")
+def catalogued_1_no_data(
+    sample_limit: int = Query(50, ge=0, le=500),
+    include_urls: bool = Query(False),
+    max_urls: int = Query(5000, ge=1, le=20000),
+    skip_excluded: bool = Query(True),
+):
+    """Pages with ``catalogued=1`` but no deterministic cards (Content Catalogue gap).
+
+    Matches never-tried det runs or latest finished det = ``no_data`` / 0 cards.
+    Default ``skip_excluded=true`` omits calculators / dead / manual blocks.
+    """
+    from app.services.content_catalogued_1_no_data import run_catalogued_1_no_data
+
+    return run_catalogued_1_no_data(
+        sample_limit=sample_limit,
+        include_urls=include_urls,
+        max_urls=max_urls,
+        skip_excluded=skip_excluded,
+    )
+
+
+class RecatalogueCatalogued1NoDataRequest(BaseModel):
+    """Re-queue catalogued=1 / no-cards pages for deterministic extraction."""
+
+    apply: bool = False
+    run_now: bool = True
+    force_live: bool = False
+    skip_excluded: bool = True
+    max_urls: int = 500
+    sample_limit: int = 30
+
+
+@router.post("/admin/recatalogue-catalogued-1-no-data")
+async def recatalogue_catalogued_1_no_data(
+    body: RecatalogueCatalogued1NoDataRequest = RecatalogueCatalogued1NoDataRequest(),
+):
+    """Re-catalogue ``catalogued=1`` pages that have no det cards.
+
+    - ``apply=false`` (default): dry-run counts + sample URLs only.
+    - ``apply=true`` + ``run_now=true`` (default): enqueue pending runs and
+      schedule ``_run_batch_extraction`` **in this backend process** (same as
+      ``POST /todo/catalogue``).
+    - ``apply=true`` + ``run_now=false``: enqueue ``source=crawler`` pending
+      runs for the **next daily-tasks C1** only (no immediate extraction).
+
+    ``force_live=true`` skips S3 archive HTML (only when ``run_now=true``).
+    Cap with ``max_urls`` (default 500). Excluded pages skipped by default.
+    """
+    from app.services.content_catalogued_1_no_data import list_catalogued_1_no_data_urls
+
+    max_urls = max(1, min(int(body.max_urls or 500), 5000))
+    sample_limit = max(0, min(int(body.sample_limit or 30), 200))
+    urls = list_catalogued_1_no_data_urls(
+        skip_excluded=bool(body.skip_excluded),
+        max_urls=max_urls,
+    )
+    preview = {
+        "apply": bool(body.apply),
+        "run_now": bool(body.run_now),
+        "force_live": bool(body.force_live),
+        "skip_excluded": bool(body.skip_excluded),
+        "max_urls": max_urls,
+        "matched": len(urls),
+        "sample": urls[:sample_limit],
+    }
+    if not body.apply:
+        return {
+            **preview,
+            "queued": 0,
+            "message": (
+                "Dry-run only. Pass apply=true to enqueue. "
+                "run_now=true schedules extraction in this backend; "
+                "run_now=false leaves them for daily C1."
+            ),
+        }
+
+    if body.run_now:
+        result = _enqueue_catalogue_runs("deterministic", urls)
+        _schedule_catalogue_batch(
+            "deterministic",
+            result.get("runs") or [],
+            force_live=bool(body.force_live),
+        )
+        return {
+            **preview,
+            **result,
+            "scheduled_in_backend": True,
+            "message": (
+                f"Queued {result.get('queued', 0)} run(s) and scheduled "
+                "in-process deterministic extraction "
+                f"(force_live={bool(body.force_live)})."
+            ),
+        }
+
+    result = _enqueue_crawler_pending_runs(urls)
+    return {
+        **preview,
+        **result,
+        "scheduled_in_backend": False,
+        "queued_for_daily_c1": True,
+        "message": (
+            f"Queued {result.get('queued', 0)} source=crawler pending run(s) "
+            "for the next daily-tasks C1."
+        ),
+    }

@@ -99,14 +99,19 @@ def check_and_update_low_sessions_db(threshold: int = 60):
     na_from_airtable: list[tuple[str, str]] = []
     na_airtable_missing_fallback = 0
 
+    from app.services.exclusions import dead_status_sql_tuple
+
+    dead_csv = ",".join(str(c) for c in dead_status_sql_tuple())
+
     with get_session() as session:
         rows = session.execute(
             sa.text(
-                """
+                f"""
                 SELECT url, page_status, sessions, airtable_id
                 FROM pages_sem_inventory
                 WHERE airtable_id IS NOT NULL
                   AND (page_status = 'Active' OR page_status = 'Paused')
+                  AND (status_code IS NULL OR status_code NOT IN ({dead_csv}))
                 """
             )
         ).fetchall()

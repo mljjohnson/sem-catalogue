@@ -558,8 +558,11 @@ function buildQS(filters: Filters): string {
   return usp.toString();
 }
 
-function buildExportUrl(filters: Filters): string {
-  return `${getApiBase()}/content-api/pages/export.csv?${filterParams(filters).toString()}`;
+function buildExportUrl(filters: Filters, detail: "pages" | "cards" = "pages"): string {
+  const usp = filterParams(filters);
+  // Default is pages (one row per filtered page). Cards = one row per product card.
+  if (detail !== "pages") usp.set("detail", detail);
+  return `${getApiBase()}/content-api/pages/export.csv?${usp.toString()}`;
 }
 
 function buildUrlsUrl(filters: Filters): string {
@@ -1184,9 +1187,28 @@ function ContentBetaPagesInner() {
                   Copy URLs
                 </Button>
               </Tooltip>
-              <a href={buildExportUrl(filters)} download>
-                <Button icon={<DownloadOutlined />} size="small">Export ({total})</Button>
-              </a>
+              <Tooltip title="One row per page in the current filtered result (same N as the table)">
+                <Button
+                  href={buildExportUrl(filters, "pages")}
+                  icon={<DownloadOutlined />}
+                  size="small"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Export ({total})
+                </Button>
+              </Tooltip>
+              <Tooltip title="One row per product card on those pages (deduped; respects brand/component filters)">
+                <Button
+                  href={buildExportUrl(filters, "cards")}
+                  icon={<DownloadOutlined />}
+                  size="small"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Export cards
+                </Button>
+              </Tooltip>
               <Link href="/content/pid-report">
                 <Button className="cx-btn-gradient" size="small" icon={<TableOutlined />}>PID report</Button>
               </Link>

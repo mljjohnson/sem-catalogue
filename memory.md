@@ -152,6 +152,7 @@ Entry format:
 - Gotcha: run 21 (best/bad-credit-zx1fa) is a stale SEM inventory URL that 404s upstream — expected failure, not a pipeline bug. Battery/verify scripts live in /tmp (cc_battery.py, cc_verify.py, list_blocked.py, test_learn_gate.py); venv is `backend/../.venv` (run from `backend/`).
 
 
+## 2026-07-16 — Dependabot fixes: bump 4 pinned deps
 - What: lxml 5.3.0→6.1.0, python-dotenv 1.0.1→1.2.2, cryptography 46.0.5→48.0.1, python-multipart 0.0.22→0.0.31 in root `requirements.txt`; mirrored in `backend/requirements.txt` (lxml, dotenv, multipart floor →0.0.31; cryptography already 48.0.1; removed dup dotenv line). Clears all 11 open Dependabot alerts (4 high) once merged to the default branch.
 - Why: `be_ci_cd.yml` gates deploys on `Check-dependabot` — open alerts block both staging and prod.
 - Gotcha: root `requirements.txt` is what the **daily-tasks** image ships (build context = repo root); the backend ECS image builds with `work_dir: backend` so it ships `backend/requirements.txt`. Keep both in sync. lxml 6.x is safe here: only used as bs4's HTML parser backend, no direct `lxml.etree`/`iterparse` usage. Dev venv upgraded to match; smoke test + `pip check` clean.

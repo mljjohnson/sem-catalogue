@@ -22,7 +22,8 @@ C1  Content deterministic cataloguing (content_beta_runs)
 C2  Brand refresh (brand==product normalisation)
 
 **DB kill switch:** ``daily_tasks_control`` id=1, ``stop_requested=1``.
-Every ORM commit is checked while the orchestrator is active.
+Checked on every ORM commit, on a background poll every 5 minutes
+(``DAILY_TASKS_KILL_POLL_SECONDS``), and between long-running steps.
 
   python scripts/daily_tasks/run_daily_tasks.py
   python scripts/daily_tasks/run_daily_tasks.py --skip-ads --skip-prodcat
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import logging
 import os
 import sys
@@ -53,6 +55,9 @@ from app.services.daily_tasks_killswitch import (
     DailyTasksKilled,
     daily_tasks_kill_context,
     install_daily_tasks_kill_listener,
+    kill_poll_interval_seconds,
+    note_if_stop_requested,
+    raise_if_daily_tasks_killed,
 )
 
 from scripts.daily_tasks.scheduled_airtable_sync_optimized import sync_airtable_data
@@ -75,7 +80,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 CATALOGUER_CONCURRENCY = 10
 CONTENT_CATALOGUE_CONCURRENCY = 10
-CONTENT_CATALOGUE_MAX_URLS = None  # None = no cap
+CONTENT_CATALOGUE_MAX_URLS = 10000
 ADS_TRAFFIC_DAYS = 3  # A7 overlap window (--days 3)
 ADS_INVENTORY_DAYS = 30  # A8 look-back for missing landing pages
 BRAND_REFRESH_SINCE_HOURS = 48
@@ -121,7 +126,7 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         metavar="N",
-        help="Optional cap on content URLs for C1 (default: no cap).",
+        help="Optional cap on content URLs for C1 (default: hardcoded CONTENT_CATALOGUE_MAX_URLS).",
     )
     p.add_argument(
         "--content-catalogue-concurrency",
@@ -157,9 +162,25 @@ def _mute_google_ads_sdk_logging() -> None:
 
 
 def _run_step(name: str, all_stats: Dict[str, Any], task_log, fn):
-    """Run a sync step; record stats or error; re-raise kill."""
+    """Run a sync step; re-check kill every poll interval while it runs."""
     try:
-        stats = fn()
+        raise_if_daily_tasks_killed()
+        interval = kill_poll_interval_seconds()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        fut = pool.submit(fn)
+        try:
+            while True:
+                try:
+                    stats = fut.result(timeout=interval)
+                    break
+                except concurrent.futures.TimeoutError:
+                    raise_if_daily_tasks_killed()
+        except DailyTasksKilled:
+            # Do not wait for in-flight ScrapingBee/LLM/BQ — process exit kills the worker.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
         all_stats[name] = stats
         task_log.update_stats({name: stats})
         return stats
@@ -173,14 +194,34 @@ def _run_step(name: str, all_stats: Dict[str, Any], task_log, fn):
 
 
 async def _run_step_async(name: str, all_stats: Dict[str, Any], task_log, coro):
+    """Await an async step; re-check kill every poll interval while it runs."""
+    task = asyncio.ensure_future(coro)
     try:
-        stats = await coro
+        raise_if_daily_tasks_killed()
+        interval = kill_poll_interval_seconds()
+        while True:
+            done, _pending = await asyncio.wait({task}, timeout=interval)
+            if task in done:
+                stats = task.result()
+                break
+            raise_if_daily_tasks_killed()
         all_stats[name] = stats
         task_log.update_stats({name: stats})
         return stats
     except DailyTasksKilled:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
         raise
     except Exception as e:
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
         logger.error("❌ %s failed: %s", name, e, exc_info=True)
         all_stats[name] = {"error": str(e)}
         task_log.update_stats({name: all_stats[name]})
@@ -238,6 +279,8 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
             "ok": pre["ok"],
             "counts": pre["counts"],
             "blocking": pre["blocking"],
+            # Full per-connector detail for the daily-tasks UI
+            "results": pre.get("results", []),
         }
         if not pre["ok"]:
             logger.error(
@@ -280,7 +323,8 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
         )
 
     def _killed() -> bool:
-        return all_stats.get("stopped_by") == "daily_tasks_control"
+        # Phase boundaries: latch, poller event, or live DB peek (not only prior commit).
+        return note_if_stop_requested(all_stats)
 
     install_daily_tasks_kill_listener()
     try:
@@ -304,7 +348,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE A — Shared discovery
@@ -314,7 +361,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 if not args.skip_content_airtable:
                     _phase_banner("A2: AIRTABLE SYNC (CONTENT)")
@@ -331,7 +381,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 _phase_banner("A3: CRAWLER + PARTNER HUBS (SEM + CONTENT)")
                 _run_step(
@@ -346,7 +399,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # A4–A6 — Sessions (one BQ pull when possible)
@@ -396,7 +452,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("A5: CHECK=B SESSIONS SYNC")
                     _run_step(
@@ -410,7 +469,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("A6: LOW SESSIONS CHECK (DB)")
                     _run_step(
@@ -445,7 +507,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE A (SEM) — Google Ads discovery
@@ -483,7 +548,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("A8: ADS PAGES → SEM INVENTORY")
                     def _a8():
@@ -492,14 +560,33 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                             insert_missing_pages,
                         )
 
+                        # SEM inventory only — publisher landing pages missing from
+                        # pages_sem_inventory. Inserted as catalogued=0 so B1 picks them up.
                         missing = find_missing_ads_pages(
                             ADS_INVENTORY_DAYS, include_external=False
                         )
                         page_ids = insert_missing_pages(missing, dry_run=False)
+                        urls_marked = [
+                            {
+                                "url": m["url_normalized"],
+                                "page_id": pid,
+                                "total_clicks": m.get("total_clicks", 0),
+                                "marked_for_catalogue": True,
+                            }
+                            for m, pid in zip(missing, page_ids)
+                        ]
                         return {
-                            "missing_found": len(missing),
-                            "inserted": len(page_ids),
+                            "scope": "SEM inventory only",
                             "days": ADS_INVENTORY_DAYS,
+                            "missing_found": len(missing),
+                            "missing_urls": [m["url_normalized"] for m in missing],
+                            "inserted": len(page_ids),
+                            "marked_for_catalogue": len(page_ids),
+                            "urls_marked_for_catalogue": urls_marked,
+                            "note": (
+                                "Missing Ads LPs inserted into pages_sem_inventory "
+                                "as uncatalogued (catalogued=0) for the SEM cataloguer"
+                            ),
                             "page_ids_sample": page_ids[:20],
                         }
 
@@ -517,7 +604,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE B — SEM cataloguing
@@ -538,7 +628,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # ============================================================
                 # PHASE C — Content cataloguing
@@ -580,7 +673,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                     if _killed():
                         _on_kill_print()
-                        return _abort_return()
+                        task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                        raise DailyTasksKilled(
+                            "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                        )
 
                     _phase_banner("C2: BRAND REFRESH")
                     def _c2():
@@ -608,7 +704,10 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 if _killed():
                     _on_kill_print()
-                    return _abort_return()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
 
                 # Final summary
                 print("\n" + "=" * 80)
