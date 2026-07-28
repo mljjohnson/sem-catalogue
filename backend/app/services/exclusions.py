@@ -146,6 +146,39 @@ def is_excluded(page: ContentPage, rules: Iterable[ContentExclusionRule]) -> boo
     return any(_rule_matches_page(page, r) for r in rules)
 
 
+def fields_match_exclusion(
+    *,
+    url: Optional[str] = None,
+    page_type: Optional[str] = None,
+    vertical: Optional[str] = None,
+    primary_category: Optional[str] = None,
+    status_code: Optional[int] = None,
+    excluded: bool = False,
+    rules: Iterable[ContentExclusionRule],
+    check_auto_status: bool = True,
+) -> bool:
+    """True if raw fields would be excluded (Airtable sync / pre-insert checks).
+
+    Same rules as ``is_excluded``, without needing a persisted ``ContentPage``.
+    """
+    from types import SimpleNamespace
+
+    if excluded:
+        return True
+    if check_auto_status and status_code in AUTO_EXCLUDED_STATUS_CODES:
+        return True
+    page = SimpleNamespace(
+        excluded=False,
+        excluded_reason=None,
+        url=url,
+        page_type=page_type,
+        vertical=vertical,
+        primary_category=primary_category,
+        status_code=status_code,
+    )
+    return any(_rule_matches_page(page, r) for r in rules)
+
+
 def exclusion_meta(page: ContentPage, rules: Iterable[ContentExclusionRule]) -> Dict[str, Any]:
     """Why a page is excluded, for the UI: source + reason (or not excluded)."""
     if page.excluded:

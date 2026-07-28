@@ -128,6 +128,7 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
 
     Mirrors ``_enqueue_catalogue_runs`` field defaults but tags source=\"crawler\".
     Skips URLs that already have a pending/running deterministic run.
+    Skips Inventory exclusion rules / auto dead-redirect / manual blocks.
     """
     empty = {
         "updated_unique_seen": len(updated_norms),
@@ -137,9 +138,12 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
         "content_marked_for_recatalogue": 0,
         "content_marked_urls": [],
         "content_skipped_already_pending": 0,
+        "content_skipped_excluded": 0,
     }
     if not updated_norms:
         return empty
+
+    from app.services.exclusions import excluded_urls
 
     with get_session() as session:
         content_rows = session.execute(
@@ -158,14 +162,22 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
             for n in sorted(updated_norms)
             if n in norm_to_content_url
         ]
+        blocked = excluded_urls(session)
+        skipped_excluded = sum(1 for u in matching_urls if u in blocked)
+        matching_urls = [u for u in matching_urls if u not in blocked]
+
         base = {
             "updated_unique_seen": len(updated_norms),
-            "found_in_content": len(matching_urls),
+            "found_in_content": len(matching_urls) + skipped_excluded,
             "found_in_content_urls": matching_urls,
-            "not_in_content": len(updated_norms) - len(matching_urls),
+            "not_in_content": len(updated_norms) - (len(matching_urls) + skipped_excluded),
+            "content_skipped_excluded": skipped_excluded,
         }
         if not matching_urls:
-            logger.info("Content fan-out: 0 content_pages intersect updated norms")
+            logger.info(
+                "Content fan-out: 0 eligible content_pages "
+                f"(skipped_excluded={skipped_excluded})"
+            )
             return {
                 **base,
                 "content_marked_for_recatalogue": 0,
@@ -179,7 +191,8 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
         if not to_insert:
             logger.info(
                 f"Content fan-out: {len(matching_urls)} match(es), "
-                f"all already pending/running (skipped={skipped})"
+                f"all already pending/running (skipped={skipped}, "
+                f"skipped_excluded={skipped_excluded})"
             )
             return {
                 **base,
@@ -229,7 +242,8 @@ def _enqueue_content_crawler_runs(updated_norms: set[str]) -> dict:
 
     logger.info(
         f"Content fan-out: marked {len(created)} for recatalogue "
-        f"(skipped_already_pending={skipped}, matched={len(matching_urls)})"
+        f"(skipped_already_pending={skipped}, skipped_excluded={skipped_excluded}, "
+        f"matched={len(matching_urls)})"
     )
     return {
         **base,
