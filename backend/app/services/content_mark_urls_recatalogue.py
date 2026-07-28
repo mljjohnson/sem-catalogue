@@ -363,10 +363,14 @@ def run_mark_urls_for_recatalogue(
     queue_result: dict[str, Any] = {}
     enqueue_urls = list(dict.fromkeys([*to_flip, *missing])) if insert_missing_pages else list(urls)
 
-    if run_now and enqueue_fn and schedule_fn:
+    # Enqueue in this worker; scheduling (asyncio.create_task) must happen on the
+    # request event loop — callers pass schedule_fn=None when running via
+    # asyncio.to_thread and schedule after the thread returns.
+    if run_now and enqueue_fn:
         queue_result = enqueue_fn(enqueue_urls)
-        schedule_fn(queue_result.get("runs") or [])
-        queue_result["scheduled_in_backend"] = True
+        if schedule_fn:
+            schedule_fn(queue_result.get("runs") or [])
+            queue_result["scheduled_in_backend"] = True
     elif enqueue_crawler and enqueue_fn:
         queue_result = enqueue_fn(enqueue_urls)
         queue_result["queued_for_daily_c1"] = True
@@ -379,6 +383,7 @@ def run_mark_urls_for_recatalogue(
         "sem_direct_adds_created": sem_direct_adds_created,
         "queued": int(queue_result.get("queued") or 0),
         "queue": queue_result,
+        "enqueue_urls": enqueue_urls if apply else [],
         "message": (
             f"Revived {revived} dead-status page(s); "
             f"marked {marked} catalogued=0; "
