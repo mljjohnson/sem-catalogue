@@ -20,6 +20,7 @@ import { ArrowLeftOutlined, ExportOutlined, DownloadOutlined } from "@ant-design
 import axios from "axios";
 import { GroupedCards, type Card_ } from "../../cardsTable";
 import { getApiBase } from "@/src/lib/api";
+import EditorialMentionsCard from "@/src/components/EditorialMentionsCard";
 
 const { Title } = Typography;
 
@@ -253,6 +254,8 @@ function ContentPageReportInner({
                 <Empty description="No components catalogued for this page yet." />
               </Card>
             )}
+
+            <EditorialMentionsCard url={data.url} />
           </>
         )}
       </div>

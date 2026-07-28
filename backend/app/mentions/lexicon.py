@@ -51,17 +51,33 @@ IGNORED_BRANDS = {"fico", "myfico"}
 # in mention_blocked_phrases. The seeds below only bootstrap the obvious ones.
 # Enforced wherever a surface is matched: lexicon scan, LLM anchoring,
 # highlight marking and occurrence counting.
-SEED_BLOCKED_PHRASES = {
-    "united states",
-    "united kingdom",
-    "united nations",
-    "united arab emirates",
-    "united healthcare",
+#
+# SURFACE-SCOPED: each phrase maps to the set of surfaces it suppresses.
+# 'united explorer' learned from rejecting brand 'Explorer' must not ALSO
+# suppress 'United' — United Explorer is United's own card. '*' = any surface
+# (legacy rows with no recorded surface).
+SEED_BLOCKED_PHRASES: Dict[str, set] = {
+    "united states": {"united"},
+    "united kingdom": {"united"},
+    "united nations": {"united"},
+    "united arab emirates": {"united"},
+    "united healthcare": {"united"},
 }
 
 _CAP_TOKEN = r"[A-Z][A-Za-z0-9'’&.\-]*"
 _RIGHT_CAP_RE = re.compile(rf"\s+({_CAP_TOKEN})")
 _LEFT_CAP_RE = re.compile(rf"({_CAP_TOKEN})\s+$")
+
+_EDGE_PUNCT = ".,;:!?\"'’“”()[]-"
+
+
+def _norm_phrase(s: str) -> str:
+    """_norm_alias + edge-punctuation strip. Blocked phrases are compared
+    against expansion candidates, so BOTH sides must normalise identically —
+    'Diamond Preferred.' at a sentence end is the phrase 'diamond preferred',
+    not a distinct entry (the _CAP_TOKEN class includes '.' for abbreviations
+    like 'U.S.', which lets sentence punctuation leak into raw spans)."""
+    return _norm_alias(s).strip(_EDGE_PUNCT)
 
 
 def expansion_candidates(text: str, start: int, end: int, max_tokens: int = 3) -> List[str]:
@@ -91,18 +107,32 @@ def expansion_candidates(text: str, start: int, end: int, max_tokens: int = 3) -
         for rs in [end, *rights]:
             if ls == start and rs == end:
                 continue
-            out.append(_norm_alias(text[ls:rs]))
+            out.append(_norm_phrase(text[ls:rs]))
     return out
 
 
-def blocked_phrase_at(text: str, start: int, end: int, blocked: Optional[set]) -> bool:
+def blocked_phrase_at(text: str, start: int, end: int, blocked) -> bool:
     """True if the surface at text[start:end] sits inside a blocked longer
     proper noun (e.g. 'United' within 'United States'). A full match OF the
     longer phrase itself (a real 'United Healthcare' alias) is never blocked —
-    only the shorter surface trapped inside it."""
+    only the shorter surface trapped inside it.
+
+    `blocked` is a dict {phrase → set of suppressed surfaces} ('*' = any).
+    Surface scoping keeps the blast radius per-collision: 'united explorer'
+    (learned from rejecting brand 'Explorer') suppresses 'Explorer' inside
+    'United Explorer' but leaves 'United' matchable. A plain set is accepted
+    for backwards compatibility and blocks any surface."""
     if not blocked:
         return False
-    return any(p in blocked for p in expansion_candidates(text, start, end))
+    cands = expansion_candidates(text, start, end)
+    if not cands:
+        return False
+    if isinstance(blocked, dict):
+        surf = _norm_phrase(text[start:end])
+        return any(
+            p in blocked and ("*" in blocked[p] or surf in blocked[p]) for p in cands
+        )
+    return any(p in blocked for p in cands)
 
 
 # Alias strings too generic to ever be a useful mention on their own.
@@ -119,10 +149,43 @@ _ALIAS_STOPLIST = {
 _MARKS_RE = re.compile(r"[®™*^†‡]|\(r\)|\(tm\)", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9&.'’\-]*", re.IGNORECASE)
 
+# Char class of trademark/footnote marks that get printed inside rendered page
+# text but carry no lexical meaning ("Bank of America® Travel Rewards…"). The
+# lexicon scan already sees through them (it tokenises and ignores marks); the
+# LLM-anchoring and highlight paths must too, or a ® sitting between "America"
+# and "Travel" makes a literal find/regex miss the whole product and only the
+# bare brand survives. Keep in sync with _MARKS_RE.
+_MARK_CLASS = r"®™*^†‡"
+
 
 def _norm_alias(s: str) -> str:
     s = _MARKS_RE.sub("", s or "")
     return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def mark_tolerant_body(surface: str) -> Optional[str]:
+    """Inner regex (no anchors/groups) matching `surface` while tolerating
+    embedded trademark marks and flexible whitespace between tokens. Marks are
+    dropped from the surface first, so the words match across a printed
+    "America® Travel" gap; a trailing-mark allowance lets the match span the ®.
+    Returns None when the surface has no matchable tokens."""
+    words = _MARKS_RE.sub(" ", surface or "").split()
+    if not words:
+        return None
+    sep = rf"[\s{_MARK_CLASS}]+"
+    return sep.join(re.escape(w) for w in words) + rf"[{_MARK_CLASS}]*"
+
+
+def mark_tolerant_pattern(surface: str, *, boundary: bool = True, flags: int = 0):
+    """Compiled mark/whitespace-tolerant matcher for `surface` (see
+    mark_tolerant_body). `boundary` guards against matching inside a larger
+    alphanumeric run. None if the surface has no matchable tokens."""
+    body = mark_tolerant_body(surface)
+    if body is None:
+        return None
+    if boundary:
+        body = rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])"
+    return re.compile(body, flags)
 
 
 @dataclass
@@ -142,7 +205,10 @@ class AliasEntry:
 class Lexicon:
     def __init__(self, entries: List[AliasEntry]):
         # Refreshed on every load_lexicon() call (separately cached + learned).
-        self.blocked_phrases: set = set(SEED_BLOCKED_PHRASES)
+        # {phrase → set of suppressed surfaces} — see blocked_phrase_at.
+        self.blocked_phrases: Dict[str, set] = {
+            p: set(s) for p, s in SEED_BLOCKED_PHRASES.items()
+        }
         # first token → entries starting with it, longest first
         self.index: Dict[str, List[AliasEntry]] = {}
         for e in entries:
@@ -220,24 +286,27 @@ class Lexicon:
 # ── loading + cache ──────────────────────────────────────────────────────────
 
 _cache: Optional[Tuple[float, Lexicon]] = None
-_blocked_cache: Optional[Tuple[float, set]] = None
+_blocked_cache: Optional[Tuple[float, Dict[str, set]]] = None
 _CACHE_TTL_S = 600
 
 
-def load_blocked_phrases(session) -> set:
-    """Seed phrases ∪ everything JOB B rejections have taught us (cached)."""
+def load_blocked_phrases(session) -> Dict[str, set]:
+    """Seed phrases ∪ everything JOB B rejections have taught us (cached).
+
+    Returns {phrase → set of suppressed surfaces}; rows without a recorded
+    surface block any surface ('*')."""
     global _blocked_cache
     now = time.time()
     if _blocked_cache and now - _blocked_cache[0] < _CACHE_TTL_S:
         return _blocked_cache[1]
-    phrases = set(SEED_BLOCKED_PHRASES)
+    phrases: Dict[str, set] = {p: set(s) for p, s in SEED_BLOCKED_PHRASES.items()}
     try:
         from app.models.mentions import MentionBlockedPhrase  # noqa: PLC0415
 
         for row in session.query(MentionBlockedPhrase).all():
-            p = _norm_alias(row.phrase)
+            p = _norm_phrase(row.phrase)
             if p:
-                phrases.add(p)
+                phrases.setdefault(p, set()).add(_norm_phrase(row.surface or "") or "*")
     except Exception as e:  # noqa: BLE001  (table may not exist yet)
         logger.warning(f"[mentions] blocked-phrase load skipped: {e}")
     _blocked_cache = (now, phrases)
@@ -258,13 +327,13 @@ def learn_blocked_phrases(session, items: List[Tuple[str, str]], source_url: str
     existing = set(load_blocked_phrases(session))
     learned: List[str] = []
     for phrase, surface in items:
-        p = _norm_alias(phrase)
+        p = _norm_phrase(phrase)
         if not p or p in existing or len(p.split()) < 2 or len(p) > 255:
             continue
         session.add(
             MentionBlockedPhrase(
                 phrase=p,
-                surface=_norm_alias(surface),
+                surface=_norm_phrase(surface),
                 first_seen_url=source_url,
                 created_at=datetime.utcnow(),
             )

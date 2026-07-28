@@ -1,14 +1,29 @@
-"""Run the innovate-scrapy organic extraction engine in-process.
+"""Turn page HTML into innovate-scrapy organic structured_content blocks.
 
-Why local: the hosted Scrapy staging endpoint sits behind the staging host's
-basic-auth wall (see memory.md 2026-07-09), and the engine itself is pure
-BeautifulSoup — no network, no DB. So for dev we import it straight from a
-local clone and feed it HTML fetched via our own S3-first fetch_html stack.
+Two backends, same output contract (``extract_structured_content(html) ->
+List[block dict]``); the caller in ``extract_mentions`` never sees which ran:
 
-The clone location is configurable via SCRAPY_LOCAL_PATH (defaults to
-~/projects/innovate-scrapy/server). Swapping this module for an HTTP client
-against POST /scrapy-api/public/v2/page-content is a drop-in change later —
-both produce the same structured_content block list.
+  * HTTP (preferred on deploy): POST our already-fetched HTML to the hosted
+    Scrapy service's v1 endpoint
+    ``POST {SCRAPY_API_URL}/v1/extract-content-for-internal-linking`` with body
+    ``{"html": ...}``. That route runs ``ContentExtractorEngine.
+    extract_content_from_html(html)`` server-side and returns
+    ``structured_content`` — the identical call the local engine makes, so the
+    block list is byte-for-byte what the in-process path produced. No re-fetch
+    (we pass our own S3-first HTML), no auth (v1 is unauthenticated; only the
+    ``/public/v2`` routes gate on a token), and no version skew because
+    sem-catalogue and innovate-scrapy both auto-deploy from ``staging``.
+
+  * Local import (fallback for dev): import ``ContentExtractorEngine`` straight
+    from a local clone and run it in-process. Used when ``SCRAPY_API_URL`` is
+    unset — the deployed container has no clone, which is the whole reason the
+    HTTP path exists.
+
+Why the split: the hosted staging box historically sat behind a basic-auth wall
+(memory.md 2026-07-09) and the deploy container has no innovate-scrapy checkout,
+so in-process import fails there. Point ``SCRAPY_API_URL`` at the service
+(internal cluster URL to skip the auth wall, or the public ``…/scrapy-api``
+base) and mentions extraction stops depending on a local clone.
 """
 from __future__ import annotations
 
@@ -19,12 +34,61 @@ import sys
 import types
 from typing import Any, Dict, List, Optional
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_PATH = os.path.expanduser("~/projects/innovate-scrapy/server")
 
-_engine = None  # cached ContentExtractorEngine instance
+# v1 route path (mounted with no prefix under the app's /scrapy-api root_path).
+# Accepts {"html": ...} and returns {"structured_content": [...]}.
+_EXTRACT_ROUTE = "/v1/extract-content-for-internal-linking"
+
+# Read timeout is generous: the engine is pure BeautifulSoup but a large page
+# can take a few seconds, and this call is already off the request hot path.
+_HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=45.0, write=10.0, pool=None)
+
+_engine = None  # cached ContentExtractorEngine instance (local fallback only)
 _load_error: Optional[str] = None
+
+
+def _api_base() -> Optional[str]:
+    """Base URL of the hosted Scrapy service, or None to use the local clone.
+
+    The value should be a base to which we can append ``_EXTRACT_ROUTE`` —
+    e.g. ``http://scrapy.internal:8086`` (hitting the container directly) or
+    ``https://host/scrapy-api`` (through the proxy that strips the prefix)."""
+    base = (os.environ.get("SCRAPY_API_URL") or "").strip()
+    return base.rstrip("/") or None
+
+
+# ── HTTP backend ──────────────────────────────────────────────────────────
+
+
+async def _extract_http(base: str, html: str) -> List[Dict[str, Any]]:
+    url = f"{base}{_EXTRACT_ROUTE}"
+    headers = {"Content-Type": "application/json"}
+    # Only sent if configured; the v1 route ignores it today, but this keeps us
+    # working if the endpoint is later placed behind the public token gate.
+    token = (os.environ.get("SCRAPY_API_TOKEN") or "").strip()
+    if token:
+        headers["x-api-token"] = token
+    try:
+        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, headers=headers) as client:
+            resp = await client.post(url, json={"html": html})
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"Scrapy HTTP request failed ({url}): {e}") from e
+    if resp.status_code != 200:
+        body = (resp.text or "")[:300]
+        raise RuntimeError(f"Scrapy HTTP {resp.status_code} from {url}: {body}")
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise RuntimeError(f"Scrapy HTTP returned non-JSON from {url}: {e}") from e
+    return data.get("structured_content") or []
+
+
+# ── Local-clone backend (dev fallback) ────────────────────────────────────
 
 
 def _stub_scrapingbee() -> None:
@@ -56,8 +120,10 @@ def _load_engine():
     path = os.environ.get("SCRAPY_LOCAL_PATH", _DEFAULT_PATH)
     if not os.path.isdir(os.path.join(path, "organic")):
         _load_error = (
-            f"innovate-scrapy clone not found at {path} (set SCRAPY_LOCAL_PATH). "
-            "Clone with: gh repo clone forbesadvisor/innovate-scrapy -- -b staging"
+            f"innovate-scrapy clone not found at {path} (set SCRAPY_LOCAL_PATH), "
+            f"and no SCRAPY_API_URL configured to use the hosted service. "
+            "Set SCRAPY_API_URL (preferred) or clone with: "
+            "gh repo clone forbesadvisor/innovate-scrapy -- -b staging"
         )
         raise RuntimeError(_load_error)
 
@@ -77,11 +143,20 @@ def _load_engine():
     return _engine
 
 
-def _extract_sync(html: str) -> List[Dict[str, Any]]:
+def _extract_local_sync(html: str) -> List[Dict[str, Any]]:
     engine = _load_engine()
     return engine.extract_content_from_html(html) or []
 
 
+# ── Public API ────────────────────────────────────────────────────────────
+
+
 async def extract_structured_content(html: str) -> List[Dict[str, Any]]:
-    """html → Scrapy structured_content blocks. CPU-bound parse, so off-thread."""
-    return await asyncio.to_thread(_extract_sync, html)
+    """html → Scrapy structured_content blocks.
+
+    Uses the hosted HTTP service when ``SCRAPY_API_URL`` is set; otherwise runs
+    the local clone in-process (CPU-bound parse, so off-thread)."""
+    base = _api_base()
+    if base:
+        return await _extract_http(base, html)
+    return await asyncio.to_thread(_extract_local_sync, html)
