@@ -29,6 +29,7 @@ from app.services.exclusions import (
     fields_match_exclusion,
     load_rules,
 )
+from app.services.url_normalize import normalize_url as _normalize_sem_url
 
 
 def _page_id_for_url(url: str) -> str:
@@ -193,15 +194,18 @@ def run_mark_urls_for_recatalogue(
                 sem_skipped_non_listicle += 1
                 continue
             sem_urls_eligible.append(url)
+            nrm = _normalize_sem_url(url) or url
             row = session.execute(
                 text(
                     """
                     SELECT id, airtable_id FROM pages_sem_inventory
                     WHERE url = :url OR canonical_url = :url
+                       OR url = :nrm OR canonical_url = :nrm
+                       OR url_normalized = :nrm
                     ORDER BY id DESC LIMIT 1
                     """
                 ),
-                {"url": url},
+                {"url": url, "nrm": nrm},
             ).mappings().first()
             if row:
                 sem_already_in_db += 1
@@ -300,6 +304,7 @@ def run_mark_urls_for_recatalogue(
         sem_direct_adds_created = 0
         today = date.today()
         for url in sem_urls_eligible:
+            nrm = _normalize_sem_url(url) or url
             row = session.execute(
                 text(
                     """
@@ -308,49 +313,59 @@ def run_mark_urls_for_recatalogue(
                            page_status, airtable_id
                     FROM pages_sem_inventory
                     WHERE url = :url OR canonical_url = :url
+                       OR url = :nrm OR canonical_url = :nrm
+                       OR url_normalized = :nrm
                     ORDER BY id DESC LIMIT 1
                     """
                 ),
-                {"url": url},
+                {"url": url, "nrm": nrm},
             ).mappings().first()
             if not row:
+                store_url = nrm or url
                 session.execute(
                     text(
                         """
                         INSERT INTO pages_sem_inventory
-                          (page_id, url, canonical_url, status_code, catalogued,
-                           brand_list, product_list, first_seen, last_seen, airtable_id)
+                          (page_id, url, canonical_url, url_normalized, status_code,
+                           catalogued, brand_list, product_list, first_seen, last_seen,
+                           airtable_id)
                         VALUES
-                          (:page_id, :url, :url, 0, 0, '[]', '[]', :today, :today, NULL)
+                          (:page_id, :url, :url, :url_normalized, 0, 0, '[]', '[]',
+                           :today, :today, NULL)
                         """
                     ),
                     {
                         "page_id": _next_unified_page_id(session),
-                        "url": url,
+                        "url": store_url,
+                        "url_normalized": store_url,
                         "today": today,
                     },
                 )
                 sem_direct_adds_created += 1
             else:
+                store_url = row["url"] or nrm or url
+                store_canonical = row["canonical_url"] or store_url
+                store_nrm = _normalize_sem_url(store_url) or store_url
                 session.execute(
                     text(
                         """
                         INSERT INTO pages_sem_inventory
-                          (page_id, url, canonical_url, status_code, catalogued,
-                           brand_list, product_list, first_seen, last_seen,
+                          (page_id, url, canonical_url, url_normalized, status_code,
+                           catalogued, brand_list, product_list, first_seen, last_seen,
                            vertical, primary_category, brand, channel, team,
                            department, page_status, airtable_id)
                         VALUES
-                          (:page_id, :url, :canonical_url, :status_code, 0,
-                           '[]', '[]', :today, :today,
+                          (:page_id, :url, :canonical_url, :url_normalized, :status_code,
+                           0, '[]', '[]', :today, :today,
                            :vertical, :primary_category, :brand, :channel, :team,
                            :department, :page_status, :airtable_id)
                         """
                     ),
                     {
                         "page_id": row["page_id"],
-                        "url": row["url"] or url,
-                        "canonical_url": row["canonical_url"] or url,
+                        "url": store_url,
+                        "canonical_url": store_canonical,
+                        "url_normalized": store_nrm,
                         "status_code": row["status_code"] or 0,
                         "today": today,
                         "vertical": row.get("vertical"),

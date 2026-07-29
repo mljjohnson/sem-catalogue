@@ -30,6 +30,7 @@ ROUTE_LABELS: dict[str, str] = {
     "/page-views": "Page views dashboard",
     "/daily-tasks": "Daily tasks",
     "/admin": "Admin",
+    "/admin/users": "Admins",
     "/admin/scripts": "Script runner",
     "/admin/migration": "DB migration",
     "/data-gaps": "Data gaps",

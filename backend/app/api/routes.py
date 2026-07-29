@@ -354,18 +354,56 @@ def admin_list_users(
         rows = session.execute(
             select(AdminUser).order_by(AdminUser.is_active.desc(), AdminUser.email.asc())
         ).scalars().all()
+        users = [
+            {
+                "id": r.id,
+                "email": r.email,
+                "name": r.name,
+                "is_active": bool(r.is_active),
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+            }
+            for r in rows
+        ]
         return {
+            "users": users,
+            # Convenience: active emails only (same as GET /admin/emails).
+            "emails": [u["email"] for u in users if u["is_active"]],
+        }
+
+
+@router.get("/admin/emails")
+def admin_list_emails(
+    active_only: bool = Query(True, description="If true, only active admin emails."),
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """List admin emails from ``admin_users`` (requires admin or X-Admin-Token)."""
+    if not _has_admin_access(user_info, x_admin_token):
+        return JSONResponse(status_code=403, content={"error": "Unauthorized. Admin access required."})
+
+    with get_session() as session:
+        q = select(AdminUser.email, AdminUser.is_active, AdminUser.name).order_by(
+            AdminUser.is_active.desc(), AdminUser.email.asc()
+        )
+        rows = session.execute(q).all()
+        if active_only:
+            emails = [r.email for r in rows if bool(r.is_active)]
+        else:
+            emails = [r.email for r in rows]
+        return {
+            "emails": emails,
+            "count": len(emails),
+            "active_only": bool(active_only),
             "users": [
                 {
-                    "id": r.id,
                     "email": r.email,
                     "name": r.name,
                     "is_active": bool(r.is_active),
-                    "created_at": r.created_at.isoformat() if r.created_at else None,
-                    "updated_at": r.updated_at.isoformat() if r.updated_at else None,
                 }
                 for r in rows
-            ]
+                if (bool(r.is_active) if active_only else True)
+            ],
         }
 
 
