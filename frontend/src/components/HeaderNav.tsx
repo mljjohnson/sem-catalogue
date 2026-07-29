@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
-import { SettingOutlined, ExperimentOutlined, AppstoreOutlined } from "@ant-design/icons";
+import { SettingOutlined, ExperimentOutlined, AppstoreOutlined, TeamOutlined } from "@ant-design/icons";
 import { getApiBase } from "@/src/lib/api";
 
 
@@ -61,6 +61,11 @@ export default function HeaderNav() {
   const adminItems: MenuProps["items"] = isAdmin
     ? [
         { type: "divider" as const },
+        {
+          key: "admins",
+          label: <Link href="/admin/users">Admins</Link>,
+          icon: <TeamOutlined />,
+        },
         {
           key: "workspace",
           label: <Link href="/content/workspace-det">Cataloguing workspace</Link>,

@@ -18,6 +18,21 @@ Entry format:
 
 ---
 
+## 2026-07-29 — Admin users UI in settings
+- What: `/admin/users` page (RequireAdmin) lists/add/exclude/restore admins via existing `/admin/users` APIs. Gear menu link **Admins**.
+- Why: Manage `admin_users` without Swagger/SQL.
+- Gotcha: Exclude = `is_active=false` (not hard delete). Cannot exclude yourself from the UI.
+
+## 2026-07-29 — Admin route gates + list admin emails
+- What: `RequireAdmin` wraps `/content/workspace-det`, `/daily-tasks`, and `/page-views` (403 UI if `GET /admin/me` is not admin). New `GET /admin/emails` (+ `emails` on `GET /admin/users`).
+- Why: Gear menu hid links but deep-links still opened those pages; needed a way to see who is on `admin_users`.
+- Gotcha: `/admin` + `/admin/migration` left ungated at the page shell (migration uses `X-Admin-Token`). Script runner already 403s via API.
+
+## 2026-07-29 — SEM UI duplicates = multiple page_ids per URL
+- What: `POST /content-api/admin/retire-sem-url-duplicates` groups live SEM latest-rows by `normalize_url`, keeps one `page_id` (Airtable → `/l/` → highest id), sets others to `status_code=410`. Mark-urls + `add_url.py` now match on `url_normalized` / normalized forms and store `url_normalized` on insert so new rows reuse the existing identity.
+- Why: SEM list is one row per `page_id`; same path under several `unified_…` ids (e.g. `/health/l/walk-in-tubs-box` ×7) looked like DB dupes.
+- Gotcha: `direct_add_only=true` scopes to `airtable_id IS NULL`. Ads sync already dedupes via `load_existing_normalized_urls`. Dry-run before apply.
+
 ## 2026-07-29 — Retire non-/l/ SEM direct-adds as status 410
 - What: `POST /content-api/admin/retire-sem-direct-add-non-l` (dry-run/apply) sets `status_code=410` on `pages_sem_inventory` where `airtable_id IS NULL` and url/canonical lack `/l/`. A8 Ads sync + mark-urls SEM refresh only insert `/l/` going forward.
 - Why: SEM Direct add should be listicle-only; non-/l/ junk was showing in UI and could be recatalogued via A3/B1.

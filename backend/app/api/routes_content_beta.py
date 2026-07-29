@@ -5945,6 +5945,38 @@ def retire_sem_direct_add_non_l(
     )
 
 
+class RetireSemUrlDuplicatesRequest(BaseModel):
+    """One-shot: same URL under multiple page_ids → keep one, 410 the rest."""
+
+    apply: bool = False
+    sample_limit: int = 20
+    # When true, only consider airtable_id IS NULL identities (Direct add filter).
+    direct_add_only: bool = False
+
+
+@router.post("/admin/retire-sem-url-duplicates")
+def retire_sem_url_duplicates(
+    body: RetireSemUrlDuplicatesRequest = RetireSemUrlDuplicatesRequest(),
+):
+    """Collapse duplicate SEM identities that share one canonical URL.
+
+    The SEM list shows one row per ``page_id``. Direct-add / Ads inserts that
+    minted a new ``unified_…`` for an URL that already had another page_id
+    (e.g. trailing-slash variants) show as repeats in the UI — like
+    ``/health/l/walk-in-tubs-box`` seven times.
+
+    Keeps one page_id per URL (prefer Airtable-linked, then ``/l/``, then
+    highest id); sets ``status_code=410`` on live rows of the other page_ids.
+    """
+    from app.services.retire_sem_url_duplicates import run_retire_sem_url_duplicates
+
+    return run_retire_sem_url_duplicates(
+        apply=bool(body.apply),
+        sample_limit=int(body.sample_limit or 20),
+        direct_add_only=bool(body.direct_add_only),
+    )
+
+
 class MarkUrlsForRecatalogueRequest(BaseModel):
     """Explicit URL list → catalogued=0 (+ optional enqueue / SEM refresh)."""
 
