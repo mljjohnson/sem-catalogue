@@ -56,8 +56,7 @@
     filter: brightness(0.96);
   }
 
-  /* Ghost variant — subtle utility button, used for secondary header actions
-     like What's New so it doesn't compete with the primary settings button. */
+  /* Ghost variant — subtle utility button for secondary header actions. */
   .header-nav-icon-btn--ghost {
     background-image: none !important;
     background-color: #ffffff !important;
@@ -73,14 +72,6 @@
     background-color: #fff5f0 !important;
     border-color: #FF512F !important;
     color: #DD2476 !important;
-  }
-
-  /* Larger, ringed unread dot so it reads against any button background. */
-  .header-nav-whats-new .ant-badge-dot {
-    width: 9px !important;
-    height: 9px !important;
-    box-shadow: 0 0 0 2px #ffffff !important;
-    background: #DD2476 !important;
   }
 
   @media (max-width: 640px) {
@@ -119,10 +110,6 @@
     background-color: #eff6ff !important;
     border-color: #2563eb !important;
     color: #1e3a8a !important;
-  }
-
-  body.cx-blue-chrome .header-nav-whats-new .ant-badge-dot {
-    background: #2563eb !important;
   }
   
   .header-title {
