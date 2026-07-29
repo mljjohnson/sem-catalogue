@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-29 — Retire non-/l/ SEM direct-adds as status 410
+- What: `POST /content-api/admin/retire-sem-direct-add-non-l` (dry-run/apply) sets `status_code=410` on `pages_sem_inventory` where `airtable_id IS NULL` and url/canonical lack `/l/`. A8 Ads sync + mark-urls SEM refresh only insert `/l/` going forward.
+- Why: SEM Direct add should be listicle-only; non-/l/ junk was showing in UI and could be recatalogued via A3/B1.
+- Gotcha: Content Catalogue untouched. Airtable-linked SEM rows unchanged. Same dead-status skips as retire-check-b (list/export/A3/B1).
+
 ## 2026-07-28 — mark-urls run_now: schedule outside to_thread + accept bg apply
 - What: `POST .../mark-urls-for-recatalogue` `apply=true` returns `accepted` immediately (BackgroundTasks). Enqueue stays in worker thread; `asyncio.create_task` / `_schedule_catalogue_batch` runs on the request loop after. `runs_to_schedule` includes already-pending jobs so a failed prior apply can be re-kicked.
 - Why: Prod 500 `RuntimeError: no running event loop` + ALB 60s when `run_now` scheduled inside `asyncio.to_thread`. Revive/mark had already committed.

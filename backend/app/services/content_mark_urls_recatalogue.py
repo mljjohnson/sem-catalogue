@@ -185,8 +185,14 @@ def run_mark_urls_for_recatalogue(
 
         sem_already_in_db = 0
         sem_new_direct_add = 0
+        sem_skipped_non_listicle = 0
         sem_new_urls: list[str] = []
+        sem_urls_eligible: list[str] = []
         for url in sem_urls:
+            if "/l/" not in url.lower():
+                sem_skipped_non_listicle += 1
+                continue
+            sem_urls_eligible.append(url)
             row = session.execute(
                 text(
                     """
@@ -225,6 +231,7 @@ def run_mark_urls_for_recatalogue(
                 "would_mark_catalogued_0": would_flip,
                 "would_insert_content_direct_add": len(missing) if insert_missing_pages else 0,
                 "sem_refresh_urls": len(sem_urls),
+                "sem_skipped_non_listicle": sem_skipped_non_listicle,
                 "sem_already_in_db": sem_already_in_db,
                 "sem_new_direct_add": sem_new_direct_add,
             },
@@ -292,7 +299,7 @@ def run_mark_urls_for_recatalogue(
         sem_rows = 0
         sem_direct_adds_created = 0
         today = date.today()
-        for url in sem_urls:
+        for url in sem_urls_eligible:
             row = session.execute(
                 text(
                     """

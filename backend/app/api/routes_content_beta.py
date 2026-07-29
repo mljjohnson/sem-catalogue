@@ -5917,6 +5917,34 @@ def retire_check_b(body: RetireCheckBRequest = RetireCheckBRequest()):
     return run_retire_check_b(apply=bool(body.apply), sample_limit=int(body.sample_limit or 20))
 
 
+class RetireSemDirectAddNonLRequest(BaseModel):
+    """One-shot: non-``/l/`` SEM direct-adds → status 410 (Gone)."""
+
+    apply: bool = False
+    sample_limit: int = 20
+
+
+@router.post("/admin/retire-sem-direct-add-non-l")
+def retire_sem_direct_add_non_l(
+    body: RetireSemDirectAddNonLRequest = RetireSemDirectAddNonLRequest(),
+):
+    """Mark SEM direct-add rows without ``/l/`` as dead (410).
+
+    Direct-add = ``pages_sem_inventory.airtable_id IS NULL`` (UI Source →
+    Direct add). Only listicle ``/l/`` URLs belong there; this retires the rest
+    the same way as ``retire-check-b`` (status 410 → auto-skip SEM list/export,
+    A3 recatalogue, B1 uncatalogued drain).
+
+    Content Catalogue is **not** touched. Airtable-linked SEM rows and ``/l/``
+    direct-adds are unchanged.
+    """
+    from app.services.retire_sem_direct_add_non_l import run_retire_sem_direct_add_non_l
+
+    return run_retire_sem_direct_add_non_l(
+        apply=bool(body.apply), sample_limit=int(body.sample_limit or 20),
+    )
+
+
 class MarkUrlsForRecatalogueRequest(BaseModel):
     """Explicit URL list → catalogued=0 (+ optional enqueue / SEM refresh)."""
 
