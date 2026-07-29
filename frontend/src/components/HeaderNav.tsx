@@ -5,7 +5,6 @@ import Link from "next/link";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
 import { SettingOutlined, ExperimentOutlined, AppstoreOutlined } from "@ant-design/icons";
-import WhatsNewButton from "./WhatsNew";
 import { getApiBase } from "@/src/lib/api";
 
 
@@ -97,7 +96,6 @@ export default function HeaderNav() {
 
   return (
     <nav className="header-nav" aria-label="Main" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-      <WhatsNewButton />
       <Dropdown
         menu={{ items: [...commonItems, ...adminItems] }}
         trigger={["click"]}
