@@ -106,11 +106,17 @@ def load_existing_normalized_urls() -> set:
     return existing
 
 
+def is_listicle_path(url: str) -> bool:
+    """True if the URL path contains SEM listicle segment ``/l/``."""
+    return "/l/" in (url or "").lower()
+
+
 def find_missing_ads_pages(days: int, *, include_external: bool = False) -> List[dict]:
     """Recent Google Ads landing pages that are absent from pages_sem_inventory.
 
-    By default only pages on KNOWN_PUBLISHER_HOSTS are returned; pass
-    include_external=True to also return external advertiser destinations.
+    By default only pages on KNOWN_PUBLISHER_HOSTS with a ``/l/`` path are
+    returned (SEM direct-adds are listicle-only). Pass include_external=True to
+    also return external advertiser destinations (still require ``/l/``).
     Returns dicts sorted by total_clicks desc (highest-value pages first).
     """
     cutoff = date.today() - timedelta(days=days)
@@ -130,6 +136,7 @@ def find_missing_ads_pages(days: int, *, include_external: bool = False) -> List
 
     missing: List[dict] = []
     skipped_external = 0
+    skipped_non_listicle = 0
     for r in rows:
         nrm = r["url_normalized"]
         if not nrm or nrm in existing:
@@ -137,14 +144,24 @@ def find_missing_ads_pages(days: int, *, include_external: bool = False) -> List
         if not include_external and not is_forbes_network(nrm):
             skipped_external += 1
             continue
+        if not is_listicle_path(nrm):
+            skipped_non_listicle += 1
+            continue
         missing.append({
             "url_normalized": nrm,
             "first_traffic_date": r["first_traffic_date"],
             "last_traffic_date": r["last_traffic_date"],
             "total_clicks": int(r["total_clicks"] or 0),
         })
-    _p(f"{len(rows)} pages with traffic since {cutoff}; {len(missing)} missing from inventory"
-       + (f" (skipped {skipped_external} external/non-publisher pages)" if skipped_external else ""))
+    extra = []
+    if skipped_external:
+        extra.append(f"skipped {skipped_external} external/non-publisher pages")
+    if skipped_non_listicle:
+        extra.append(f"skipped {skipped_non_listicle} non-/l/ pages")
+    _p(
+        f"{len(rows)} pages with traffic since {cutoff}; {len(missing)} missing from inventory"
+        + (f" ({'; '.join(extra)})" if extra else "")
+    )
     return missing
 
 
