@@ -2853,6 +2853,117 @@ def _latest_beta_run_by_url_subq(engine: str | None = None):
     return q.group_by(ContentBetaRun.url).subquery()
 
 
+def _link_has_nofollow_issue(link: Any) -> bool:
+    """Same rules as legacy NofollowStatusTag / content_listings report.
+
+    - internal + nofollow → issue
+    - external + nofollow is not strictly true (false or null) → issue
+    Empty / none link_type ignored.
+    """
+    if not isinstance(link, dict):
+        return False
+    url = (link.get("url") or "").strip()
+    lt = (link.get("link_type") or "").strip().lower()
+    if not url or lt in ("", "none"):
+        return False
+    nf = link.get("nofollow")
+    if lt == "internal" and nf is True:
+        return True
+    if lt == "external" and nf is not True:
+        return True
+    return False
+
+
+def _card_link_slots(card: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    slots: list[tuple[str, dict[str, Any]]] = []
+    for name in ("image_link", "name_link"):
+        obj = card.get(name)
+        if isinstance(obj, dict):
+            slots.append((name, obj))
+    for i, obj in enumerate(card.get("button_links") or []):
+        if isinstance(obj, dict):
+            slots.append((f"button_{i + 1}", obj))
+    return slots
+
+
+def _card_has_nofollow_issue(card: dict[str, Any]) -> bool:
+    return any(_link_has_nofollow_issue(obj) for _, obj in _card_link_slots(card))
+
+
+def _nofollow_issue_label(link: dict[str, Any]) -> str:
+    lt = (link.get("link_type") or "").strip().lower()
+    nf = link.get("nofollow")
+    if lt == "internal" and nf is True:
+        return "Internal link has nofollow"
+    if lt == "external" and nf is not True:
+        return "External link missing nofollow"
+    return ""
+
+
+def _scan_beta_nofollow_issue_pages(*, engine: str = "deterministic") -> list[dict[str, Any]]:
+    """Latest deterministic run per URL → pages with ≥1 card nofollow issue.
+
+    Loads cards in batches so peak memory stays bounded. Exclusions match /pages.
+    """
+    pages: list[dict[str, Any]] = []
+    with get_session() as session:
+        rules = load_rules(session)
+        latest_sq = _latest_beta_run_by_url_subq(engine)
+        base = (
+            select(
+                ContentPage.page_id,
+                ContentPage.url,
+                ContentPage.vertical,
+                ContentPage.primary_category,
+                ContentPage.last_seen,
+                ContentBetaRun.id.label("run_id"),
+                ContentBetaRun.run_at.label("run_at"),
+            )
+            .select_from(ContentPage)
+            .join(latest_sq, latest_sq.c.url == ContentPage.url)
+            .join(ContentBetaRun, ContentBetaRun.id == latest_sq.c.max_id)
+            .where(ContentBetaRun.id.isnot(None))
+        )
+        base = apply_not_excluded(base, session, rules)
+        meta_rows = session.execute(base.order_by(ContentBetaRun.run_at.desc())).all()
+
+    # Batch-load cards JSON
+    chunk = 80
+    for i in range(0, len(meta_rows), chunk):
+        batch = meta_rows[i : i + chunk]
+        run_ids = [int(r.run_id) for r in batch if r.run_id is not None]
+        cards_map: dict[int, list] = {}
+        if run_ids:
+            with get_session() as session:
+                for rid, cards in session.execute(
+                    select(ContentBetaRun.id, ContentBetaRun.cards).where(
+                        ContentBetaRun.id.in_(run_ids)
+                    )
+                ):
+                    cards_map[int(rid)] = cards or []
+
+        for r in batch:
+            rid = int(r.run_id) if r.run_id is not None else None
+            cards = _dedupe_export_cards(cards_map.get(rid, []) if rid is not None else [])
+            affected = sum(1 for c in cards if _card_has_nofollow_issue(c))
+            if affected <= 0:
+                continue
+            pages.append({
+                "page_id": r.page_id,
+                "url": r.url,
+                "vertical": r.vertical,
+                "primary_category": r.primary_category,
+                "last_seen": r.last_seen.isoformat() if r.last_seen else None,
+                "run_at": r.run_at.isoformat() if r.run_at else None,
+                "run_id": rid,
+                "affected_card_count": affected,
+                # Compat with legacy UI column name
+                "affected_listing_count": affected,
+                "source": engine,
+            })
+    return pages
+
+
 # In-process TTL cache for the progress snapshot. The snapshot is GLOBAL per
 # engine, so every open progress tab computing it independently is pure waste —
 # and the underlying query is a full scan over JSON-extracted columns (no index)
@@ -3801,6 +3912,17 @@ def list_beta_pages(
     # just the rows on the current page (filtering + pagination both happen in
     # Python above, so we sort here too).
     sort_key = (sort or "recent").strip().lower()
+
+    def _comp_total(it: dict) -> int:
+        counts = it.get("card_type_counts") or {}
+        return sum(int(v or 0) for v in counts.values()) if isinstance(counts, dict) else 0
+
+    def _net_key(it: dict) -> tuple:
+        nets = it.get("networks") or []
+        if not isinstance(nets, list):
+            nets = []
+        return (len(nets), ",".join(str(n).lower() for n in nets))
+
     if sort_key == "cards_desc":
         items.sort(key=lambda it: it["cards_returned"], reverse=True)
     elif sort_key == "cards_asc":
@@ -3810,9 +3932,43 @@ def list_beta_pages(
         items.sort(key=lambda it: (it["sessions"] is None, -(it["sessions"] or 0)))
     elif sort_key == "sessions_asc":
         items.sort(key=lambda it: (it["sessions"] is None, it["sessions"] or 0))
+    elif sort_key == "components_desc":
+        items.sort(key=_comp_total, reverse=True)
+    elif sort_key == "components_asc":
+        items.sort(key=_comp_total)
+    elif sort_key == "networks_desc":
+        items.sort(key=_net_key, reverse=True)
+    elif sort_key == "networks_asc":
+        items.sort(key=_net_key)
+    elif sort_key == "status_desc":
+        items.sort(key=lambda it: (it["status_code"] is None, -(it["status_code"] or 0)))
+    elif sort_key == "status_asc":
+        items.sort(key=lambda it: (it["status_code"] is None, it["status_code"] or 0))
     elif sort_key == "url":
         items.sort(key=lambda it: (it["url"] or "").lower())
-    else:  # "recent" (default): most-recently catalogued first, NULLs last
+    elif sort_key == "url_desc":
+        items.sort(key=lambda it: (it["url"] or "").lower(), reverse=True)
+    elif sort_key == "vertical":
+        items.sort(key=lambda it: ((it["vertical"] or "").lower(), (it["url"] or "").lower()))
+    elif sort_key == "vertical_desc":
+        items.sort(key=lambda it: ((it["vertical"] or "").lower(), (it["url"] or "").lower()), reverse=True)
+    elif sort_key == "category":
+        items.sort(key=lambda it: ((it["primary_category"] or "").lower(), (it["url"] or "").lower()))
+    elif sort_key == "category_desc":
+        items.sort(
+            key=lambda it: ((it["primary_category"] or "").lower(), (it["url"] or "").lower()),
+            reverse=True,
+        )
+    elif sort_key == "page_type":
+        items.sort(key=lambda it: ((it["page_type"] or "").lower(), (it["url"] or "").lower()))
+    elif sort_key == "page_type_desc":
+        items.sort(
+            key=lambda it: ((it["page_type"] or "").lower(), (it["url"] or "").lower()),
+            reverse=True,
+        )
+    elif sort_key == "run_at_asc":
+        items.sort(key=lambda it: (it["run_at"] or ""))
+    else:  # "recent" / run_at_desc (default): most-recently catalogued first, NULLs last
         items.sort(key=lambda it: (it["run_at"] or ""), reverse=True)
 
     total = len(items)
@@ -4110,6 +4266,116 @@ def list_beta_pages_product_facet(
             contains.append(name)
     matches = prefix + contains
     return {"products": matches[:limit], "total": len(matches)}
+
+
+@router.get("/utils/nofollow-issues")
+def get_beta_nofollow_issue_pages(
+    limit: int = Query(200, ge=1, le=2000),
+    offset: int = Query(0, ge=0),
+):
+    """Pages whose latest deterministic beta cards have a nofollow compliance issue.
+
+    Same rules as the catalogue NofollowBadge: internal+nofollow, or external
+    missing nofollow. Scans ``content_beta_runs`` (not legacy content_listings).
+    """
+    pages = _scan_beta_nofollow_issue_pages(engine="deterministic")
+    total = len(pages)
+    slice_ = pages[offset : offset + limit]
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "source": "deterministic",
+        "pages": slice_,
+    }
+
+
+@router.get("/utils/nofollow-issues/export.csv")
+def export_beta_nofollow_issue_pages():
+    """CSV of card-level nofollow issues from latest deterministic beta runs."""
+    pages_meta = _scan_beta_nofollow_issue_pages(engine="deterministic")
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Page URL",
+        "Category",
+        "Vertical",
+        "Last Catalogued",
+        "Last Seen",
+        "Card Type",
+        "Position",
+        "Brand",
+        "Product",
+        "Product ID",
+        "Issue Summary",
+        "Image Link Issue",
+        "Name Link Issue",
+        "Button Issues",
+        "Image Link URL",
+        "Name Link URL",
+        "Primary Button URL",
+    ])
+
+    # Re-load cards for issue pages only (batched).
+    run_ids = [int(p["run_id"]) for p in pages_meta if p.get("run_id") is not None]
+    cards_map: dict[int, list] = {}
+    for i in range(0, len(run_ids), 80):
+        batch = run_ids[i : i + 80]
+        with get_session() as session:
+            for rid, cards in session.execute(
+                select(ContentBetaRun.id, ContentBetaRun.cards).where(
+                    ContentBetaRun.id.in_(batch)
+                )
+            ):
+                cards_map[int(rid)] = cards or []
+
+    for p in pages_meta:
+        rid = p.get("run_id")
+        cards = _dedupe_export_cards(cards_map.get(int(rid), []) if rid is not None else [])
+        for card in cards:
+            if not _card_has_nofollow_issue(card):
+                continue
+            image = card.get("image_link") if isinstance(card.get("image_link"), dict) else {}
+            name = card.get("name_link") if isinstance(card.get("name_link"), dict) else {}
+            buttons = [b for b in (card.get("button_links") or []) if isinstance(b, dict)]
+            primary = buttons[0] if buttons else {}
+            img_issue = _nofollow_issue_label(image) if _link_has_nofollow_issue(image) else ""
+            name_issue = _nofollow_issue_label(name) if _link_has_nofollow_issue(name) else ""
+            btn_issues = []
+            for bi, b in enumerate(buttons):
+                if _link_has_nofollow_issue(b):
+                    btn_issues.append(f"button_{bi + 1}: {_nofollow_issue_label(b)}")
+            summary = "; ".join(
+                x for x in [img_issue, name_issue, *btn_issues] if x
+            )
+            writer.writerow([
+                p.get("url") or "",
+                p.get("primary_category") or "",
+                p.get("vertical") or "",
+                p.get("run_at") or "",
+                p.get("last_seen") or "",
+                card.get("card_type") or "",
+                card.get("position") or "",
+                card.get("brand_name") or "",
+                card.get("product_name") or "",
+                card.get("item_id") or "",
+                summary,
+                img_issue,
+                name_issue,
+                " | ".join(btn_issues),
+                (image or {}).get("url") or "",
+                (name or {}).get("url") or "",
+                (primary or {}).get("url") or "",
+            ])
+
+    data = buf.getvalue().encode("utf-8")
+    filename = f"nofollow_issues_beta_{date.today().isoformat()}.csv"
+    return StreamingResponse(
+        iter([b"\xef\xbb\xbf" + data]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/pages/export.csv")

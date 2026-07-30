@@ -16,6 +16,9 @@ const nextConfig: NextConfig = {
       // so these match /catalogue/content-beta/* → /catalogue/content/*.
       { source: "/content-beta", destination: "/content", permanent: true },
       { source: "/content-beta/:path*", destination: "/content/:path*", permanent: true },
+      // Content tools hub moved off content-v1 branding.
+      { source: "/content-v1/utils", destination: "/content/utils", permanent: true },
+      { source: "/content-v1/utils/:path*", destination: "/content/utils/:path*", permanent: true },
     ];
   },
 };

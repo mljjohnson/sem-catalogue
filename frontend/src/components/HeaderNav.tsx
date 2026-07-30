@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
-import { SettingOutlined, ExperimentOutlined, AppstoreOutlined, TeamOutlined } from "@ant-design/icons";
+import { SettingOutlined, ExperimentOutlined, AppstoreOutlined, TeamOutlined, ToolOutlined } from "@ant-design/icons";
 import { getApiBase } from "@/src/lib/api";
 
 
@@ -52,12 +52,15 @@ export default function HeaderNav() {
       label: <Link href="/content">Catalogued content</Link>,
       icon: <AppstoreOutlined />,
     },
+    {
+      key: "content-tools",
+      label: <Link href="/content/utils">Content tools</Link>,
+      icon: <ToolOutlined />,
+    },
   ];
 
-  // Admin-only tooling. Archived/experiment surfaces (legacy Content tools,
-  // Vision/Web-search extraction experiments, Self-improvement) are intentionally
-  // omitted — they still exist as routes but are no longer linked from the nav
-  // now that the deterministic pipeline is the primary method.
+  // Admin-only tooling. Vision/Web-search extraction experiments and
+  // Self-improvement are intentionally omitted from the nav.
   const adminItems: MenuProps["items"] = isAdmin
     ? [
         { type: "divider" as const },

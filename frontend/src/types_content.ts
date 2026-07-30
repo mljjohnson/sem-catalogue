@@ -104,20 +104,26 @@ export type ContentFacetsResponse = {
   verticals: string[];
 };
 
-/** Pages with at least one listing row matching NofollowStatusTag (latest extract). */
+/** Pages with ≥1 beta card matching NofollowBadge rules (latest deterministic run). */
 export type NofollowIssuePageRow = {
   page_id: string;
   url: string;
   vertical: string | null;
   primary_category: string | null;
   last_seen: string | null;
+  /** ISO timestamp of the latest deterministic beta run. */
+  run_at?: string | null;
+  run_id?: number | null;
   affected_listing_count: number;
+  affected_card_count?: number;
+  source?: string;
 };
 
 export type NofollowIssuesResponse = {
   total: number;
   limit: number;
   offset: number;
+  source?: string;
   pages: NofollowIssuePageRow[];
 };
 
