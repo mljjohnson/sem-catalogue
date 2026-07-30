@@ -1,4 +1,18 @@
-"""Turn page HTML into innovate-scrapy organic structured_content blocks.
+"""Turn page HTML into innovate-scrapy structured content blocks.
+
+Two public entry points, each with the same HTTP-preferred / local-fallback
+split; the caller never sees which backend ran:
+
+  * ``extract_resolved_page(html)`` — the CURRENT mentions path. Runs the
+    deterministic-v2 pipeline (``POST {SCRAPY_API_URL}/v2/deterministic/extract``,
+    or ``content_extraction.deterministic.pipeline.extract_from_html`` from a
+    local clone) and returns a typed ``{"metadata": {...}, "blocks": [...]}``
+    ResolvedPage. Universal (LLM structural classifier + verbatim DOM +
+    fake-table→real-table synthesis), so it subsumes the accordion/fallback DOM
+    supplements the v1 engine needed. See ``blocks.flatten_resolved_page``.
+
+  * ``extract_structured_content(html)`` — the LEGACY v1 contract, retained for
+    the trademark-drop diagnostic script. Details below describe this path.
 
 Two backends, same output contract (``extract_structured_content(html) ->
 List[block dict]``); the caller in ``extract_mentions`` never sees which ran:
@@ -44,9 +58,23 @@ _DEFAULT_PATH = os.path.expanduser("~/projects/innovate-scrapy/server")
 # Accepts {"html": ...} and returns {"structured_content": [...]}.
 _EXTRACT_ROUTE = "/v1/extract-content-for-internal-linking"
 
+# v2 deterministic route (LLM structural classifier + verbatim DOM extraction +
+# fake-table→real-table synthesis). Accepts {"html": ..., "use_llm": true} and
+# returns {"extracted": {"metadata": {...}, "blocks": [...]}, ...}. This is the
+# universal extractor the mentions pipeline now consumes — it subsumes the
+# per-template blind spots the v1 engine had (best-listing-v2 card widgets,
+# standalone accordions) that we used to patch with DOM supplements.
+_V2_EXTRACT_ROUTE = "/v2/deterministic/extract"
+
 # Read timeout is generous: the engine is pure BeautifulSoup but a large page
 # can take a few seconds, and this call is already off the request hot path.
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=45.0, write=10.0, pool=None)
+
+# The v2 deterministic pipeline runs an LLM structural classifier: 30-60s on a
+# cache miss (~1s once cached per URL-content-hash). Point SCRAPY_API_URL at the
+# INTERNAL container URL (not through the ALB) so this long non-streaming call
+# isn't killed by the load balancer's ~60s idle timeout.
+_V2_HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=None)
 
 _engine = None  # cached ContentExtractorEngine instance (local fallback only)
 _load_error: Optional[str] = None
@@ -86,6 +114,33 @@ async def _extract_http(base: str, html: str) -> List[Dict[str, Any]]:
     except ValueError as e:
         raise RuntimeError(f"Scrapy HTTP returned non-JSON from {url}: {e}") from e
     return data.get("structured_content") or []
+
+
+async def _extract_v2_http(base: str, html: str) -> Dict[str, Any]:
+    """POST our HTML to the hosted deterministic pipeline; return the
+    ResolvedPage ``{"metadata": {...}, "blocks": [...]}`` dict."""
+    url = f"{base}{_V2_EXTRACT_ROUTE}"
+    headers = {"Content-Type": "application/json"}
+    token = (os.environ.get("SCRAPY_API_TOKEN") or "").strip()
+    if token:
+        headers["x-api-token"] = token
+    try:
+        async with httpx.AsyncClient(timeout=_V2_HTTP_TIMEOUT, headers=headers) as client:
+            resp = await client.post(url, json={"html": html, "use_llm": True})
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"Scrapy v2 HTTP request failed ({url}): {e}") from e
+    if resp.status_code != 200:
+        body = (resp.text or "")[:300]
+        raise RuntimeError(f"Scrapy v2 HTTP {resp.status_code} from {url}: {body}")
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise RuntimeError(f"Scrapy v2 HTTP returned non-JSON from {url}: {e}") from e
+    extracted = data.get("extracted") or {}
+    return {
+        "metadata": extracted.get("metadata") or {},
+        "blocks": extracted.get("blocks") or [],
+    }
 
 
 # ── Local-clone backend (dev fallback) ────────────────────────────────────
@@ -148,15 +203,58 @@ def _extract_local_sync(html: str) -> List[Dict[str, Any]]:
     return engine.extract_content_from_html(html) or []
 
 
+def _extract_v2_local_sync(html: str) -> Dict[str, Any]:
+    """Run the deterministic pipeline in-process from a local clone and return
+    the ResolvedPage as a plain ``{"metadata", "blocks"}`` dict (same shape the
+    HTTP route emits under its ``extracted`` key)."""
+    from dataclasses import asdict  # noqa: PLC0415
+
+    path = os.environ.get("SCRAPY_LOCAL_PATH", _DEFAULT_PATH)
+    if not os.path.isdir(os.path.join(path, "content_extraction")):
+        raise RuntimeError(
+            f"innovate-scrapy clone not found at {path} (set SCRAPY_LOCAL_PATH), "
+            "and no SCRAPY_API_URL configured to use the hosted deterministic "
+            "service. Set SCRAPY_API_URL (preferred) or clone with: "
+            "gh repo clone forbesadvisor/innovate-scrapy -- -b staging"
+        )
+    if path not in sys.path:
+        sys.path.append(path)  # APPEND so our own packages win name collisions
+    _stub_scrapingbee()
+
+    from content_extraction.deterministic.pipeline import extract_from_html  # noqa: PLC0415
+
+    page = extract_from_html(html, use_llm=True)
+    return {
+        "metadata": asdict(page.metadata),
+        "blocks": [asdict(b) for b in page.blocks],
+    }
+
+
 # ── Public API ────────────────────────────────────────────────────────────
 
 
 async def extract_structured_content(html: str) -> List[Dict[str, Any]]:
-    """html → Scrapy structured_content blocks.
+    """html → Scrapy v1 structured_content blocks (legacy).
 
     Uses the hosted HTTP service when ``SCRAPY_API_URL`` is set; otherwise runs
-    the local clone in-process (CPU-bound parse, so off-thread)."""
+    the local clone in-process (CPU-bound parse, so off-thread). Retained for
+    any consumer still on the v1 contract; the mentions pipeline now uses
+    ``extract_resolved_page`` instead."""
     base = _api_base()
     if base:
         return await _extract_http(base, html)
     return await asyncio.to_thread(_extract_local_sync, html)
+
+
+async def extract_resolved_page(html: str) -> Dict[str, Any]:
+    """html → deterministic-v2 ResolvedPage ``{"metadata": {...}, "blocks": [...]}``.
+
+    Prefers the hosted ``/v2/deterministic/extract`` service when
+    ``SCRAPY_API_URL`` is set; otherwise runs the deterministic pipeline from a
+    local clone in-process (CPU + LLM-bound, so off-thread). Blocks are typed
+    (heading / paragraph / list / table / image / container) — see
+    ``blocks.flatten_resolved_page`` for the segment adapter."""
+    base = _api_base()
+    if base:
+        return await _extract_v2_http(base, html)
+    return await asyncio.to_thread(_extract_v2_local_sync, html)
