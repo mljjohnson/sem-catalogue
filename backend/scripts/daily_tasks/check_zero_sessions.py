@@ -77,12 +77,16 @@ def check_and_update_low_sessions(use_cache=False, auto_update=False, export_csv
     
     # Get database URLs with Airtable IDs (both Active and Paused)
     print("🗄️  Fetching URLs from database...")
+    from app.services.exclusions import dead_status_sql_tuple
+
+    dead_csv = ",".join(str(c) for c in dead_status_sql_tuple())
     with get_session() as session:
         db_results = session.execute(sa.text(
-            """SELECT DISTINCT url, airtable_id, page_status 
+            f"""SELECT DISTINCT url, airtable_id, page_status 
                FROM pages_sem_inventory 
                WHERE airtable_id IS NOT NULL 
-               AND (page_status = 'Active' OR page_status = 'Paused')"""
+               AND (page_status = 'Active' OR page_status = 'Paused')
+               AND (status_code IS NULL OR status_code NOT IN ({dead_csv}))"""
         )).fetchall()
     
     total_checked = len(db_results)

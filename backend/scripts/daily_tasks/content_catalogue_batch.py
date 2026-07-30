@@ -28,7 +28,7 @@ from sqlalchemy import select
 
 from app.ai.process_content import process_content_url
 from app.models.db import get_session
-from app.services.daily_tasks_killswitch import DailyTasksKilled
+from app.services.daily_tasks_killswitch import DailyTasksKilled, raise_if_daily_tasks_killed
 from app.models.tables import ContentPage
 from app.utils.canonical import normalize_url
 
@@ -175,6 +175,7 @@ async def run_content_catalogue_batch(
     fallback_flag = bool(fallback_on_context_error or fallback_model)
     results: List[dict] = []
     async def run_one(i: int, url: str) -> dict:
+        raise_if_daily_tasks_killed()
         if verbose:
             print(f"\n{'=' * 80}\n PROCESSING URL {i + 1}/{len(urls)}: {url}\n{'=' * 80}")
         try:
