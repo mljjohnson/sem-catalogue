@@ -18,6 +18,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.mentions.navfilter import is_link_list
+
 logger = logging.getLogger(__name__)
 
 _WS_RE = re.compile(r"[\s ​]+")
@@ -31,10 +33,14 @@ def _norm(text: str) -> str:
 
 
 class _SegmentBuilder:
-    def __init__(self) -> None:
+    def __init__(self, page_url: Optional[str] = None) -> None:
         self.segments: List[Dict[str, Any]] = []
         self.heading: Optional[str] = None
         self.skipped_types: Dict[str, int] = {}
+        # Needed to tell a table-of-contents jump list (links back to this page)
+        # from a recirculation module (links away). See navfilter.
+        self.page_url = page_url
+        self.skipped_nav_lists = 0
 
     def add(
         self,
@@ -82,6 +88,32 @@ class _SegmentBuilder:
                 "links": links,
             }
         )
+
+    def is_nav_list(
+        self, item_parts: List[List[Tuple[str, Optional[Dict[str, str]]]]]
+    ) -> bool:
+        """True if this whole list block is a recirculation link module.
+
+        Judged across ALL the block's items at once, never per item: Forbes'
+        "Next Up In Credit Cards" emits one <li> per link, so any per-segment
+        test sees a single anchor and can't reach the 3-link threshold.
+        """
+        total = 0
+        texts: List[str] = []
+        urls: List[str] = []
+        for parts in item_parts:
+            for raw, link in parts:
+                part = _norm(raw)
+                if not part:
+                    continue
+                total += len(part)
+                if link is not None:
+                    texts.append(part)
+                    urls.append(link.get("url", ""))
+        if is_link_list(total, texts, urls, self.page_url):
+            self.skipped_nav_lists += 1
+            return True
+        return False
 
 
 def _span_parts(spans: Any) -> List[Tuple[str, Optional[Dict[str, str]]]]:
@@ -324,9 +356,171 @@ def extract_fallback_blocks(html: str, existing_blocks: List[Dict[str, Any]]) ->
     return out
 
 
-def flatten_blocks(blocks: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+# ── Deterministic-v2 ResolvedPage adapter ──────────────────────────────────
+#
+# The v2 pipeline (scrapy_local.extract_resolved_page) returns TYPED blocks with
+# a different shape from v1 structured_content:
+#   heading   {text, inner_html, level}
+#   paragraph {inner_html, plain_text}
+#   list      {items_html[], items_text[], ordered}
+#   table     {outer_html, caption}
+#   image     {url, alt}
+#   container {kind, subkind, title, roles{}, cta_url, content[recursive], tags}
+# All inline formatting (anchors included) lives in the *_html fields, so
+# _html_cell_parts does the anchor-splitting the v1 span parser used to do.
+# Because v2 is universal (LLM classifier + verbatim DOM + table synthesis) it
+# subsumes the accordion/fallback DOM supplements v1 needed — the mentions
+# orchestrator no longer runs those.
+
+# Roles whose value is a linkable name/CTA — when the container carries a
+# cta_url and the role text has no inline anchor of its own, we attach the
+# cta_url so monetisation link-typing still works for the brand/product name.
+_LINKY_ROLES = {"name", "title", "cta_text", "brand", "brand_name", "product", "product_name", "tagline"}
+
+
+def _resolved_table_rows(outer_html: str) -> List[List[Tuple[str, Optional[Dict[str, str]]]]]:
+    """Parse a v2 table's outer_html into per-row (text, link) part lists."""
+    from bs4 import BeautifulSoup  # noqa: PLC0415
+
+    soup = BeautifulSoup(outer_html or "", "lxml")
+    rows: List[List[Tuple[str, Optional[Dict[str, str]]]]] = []
+    for tr in soup.find_all("tr"):
+        parts: List[Tuple[str, Optional[Dict[str, str]]]] = []
+        for cell in tr.find_all(["td", "th"]):
+            parts.extend(_html_cell_parts(cell.decode_contents()))
+        if parts:
+            rows.append(parts)
+    return rows
+
+
+def _walk_resolved(
+    blocks: List[Dict[str, Any]],
+    b: "_SegmentBuilder",
+    state: Dict[str, int],
+    container_type: str,
+    container_title: Optional[str],
+) -> None:
+    for block in blocks or []:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type") or "unknown"
+        bid = block.get("extract_id")
+        idx = state["idx"]
+        state["idx"] += 1
+
+        if btype == "heading":
+            text = _norm(str(block.get("text", "")))
+            # Only body-level headings define the running heading_context;
+            # container headings are localised to their card/section title.
+            if container_type == "body" and text:
+                b.heading = text
+            parts = _html_cell_parts(str(block.get("inner_html") or ""))
+            if not parts and text:
+                parts = [(text, None)]
+            if parts:
+                b.add(parts, block_id=bid, block_idx=idx, block_type="heading",
+                      container_type=container_type, container_title=container_title)
+
+        elif btype == "paragraph":
+            parts = _html_cell_parts(str(block.get("inner_html") or ""))
+            if not parts:
+                pt = _norm(str(block.get("plain_text", "")))
+                parts = [(pt, None)] if pt else []
+            b.add(parts, block_id=bid, block_idx=idx, block_type="paragraph",
+                  container_type=container_type, container_title=container_title)
+
+        elif btype == "list":
+            items_html = block.get("items_html") or []
+            items_text = block.get("items_text") or []
+            if items_html:
+                item_parts = [_html_cell_parts(str(item)) for item in items_html]
+                # "Next Up In…", right-rail "Bottom Line" stacks, "Other Cards
+                # To Consider" — navigation, not editorial. A Table of Contents
+                # survives because its links are same-page anchors.
+                if b.is_nav_list(item_parts):
+                    continue
+                for parts in item_parts:
+                    b.add(parts, block_id=bid, block_idx=idx,
+                          block_type="list", container_type=container_type,
+                          container_title=container_title)
+            else:
+                for item in items_text:
+                    txt = _norm(str(item))
+                    if txt:
+                        b.add([(txt, None)], block_id=bid, block_idx=idx,
+                              block_type="list", container_type=container_type,
+                              container_title=container_title)
+
+        elif btype == "table":
+            for parts in _resolved_table_rows(str(block.get("outer_html") or "")):
+                b.add(parts, block_id=bid, block_idx=idx, block_type="table",
+                      container_type="table", container_title=container_title)
+            cap = _norm(str(block.get("caption") or ""))
+            if cap:
+                b.add([(cap, None)], block_id=bid, block_idx=idx, block_type="table",
+                      container_type="table", container_title=container_title)
+
+        elif btype == "container":
+            kind = _norm(str(block.get("kind") or "")) or "container"
+            title = _norm(str(block.get("title") or "")) or None
+            cta_url = str(block.get("cta_url") or "")
+            ctitle = title or container_title
+            # The container's own title/name is matchable text; link it to the
+            # CTA so a monetised card's brand name gets an external link_type.
+            if title:
+                link = {"url": cta_url} if cta_url else None
+                b.add([(title, link)], block_id=bid, block_idx=idx, block_type="container",
+                      container_type=kind, container_title=title)
+            roles = block.get("roles") or {}
+            if isinstance(roles, dict):
+                title_norm = _norm(title or "")
+                for rname, rval in roles.items():
+                    if not isinstance(rval, str) or not rval.strip():
+                        continue
+                    # The name/title role usually echoes the container title we
+                    # already emitted above — don't duplicate that segment.
+                    if title_norm and _norm(_TAG_RE.sub(" ", rval)) == title_norm:
+                        continue
+                    parts = _html_cell_parts(rval)
+                    if cta_url and rname in _LINKY_ROLES and not any(p[1] for p in parts):
+                        flat = _TAG_RE.sub(" ", rval)
+                        parts = [(flat, {"url": cta_url})]
+                    b.add(parts, block_id=bid, block_idx=idx, block_type="container",
+                          container_type=kind, container_title=ctitle)
+            _walk_resolved(block.get("content") or [], b, state, kind, ctitle)
+
+        else:  # image, unknown
+            b.skipped_types[btype] = b.skipped_types.get(btype, 0) + 1
+
+
+def flatten_resolved_page(
+    blocks: List[Dict[str, Any]], page_url: Optional[str] = None
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """deterministic-v2 ResolvedPage blocks → (segments, debug_info).
+
+    Same segment contract as ``flatten_blocks`` (text, links, container_*,
+    heading_context) so the mentions orchestrator is agnostic to which
+    extractor produced the blocks.
+
+    ``page_url`` lets the recirculation filter tell a same-page jump list
+    (table of contents — kept) from an off-page link module (dropped)."""
+    b = _SegmentBuilder(page_url)
+    state = {"idx": 0}
+    _walk_resolved(blocks or [], b, state, "body", None)
+    debug = {
+        "blocks_in": len(blocks or []),
+        "segments_out": len(b.segments),
+        "skipped_block_types": b.skipped_types,
+        "skipped_nav_lists": b.skipped_nav_lists,
+    }
+    return b.segments, debug
+
+
+def flatten_blocks(
+    blocks: List[Dict[str, Any]], page_url: Optional[str] = None
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """structured_content → (segments, debug_info)."""
-    b = _SegmentBuilder()
+    b = _SegmentBuilder(page_url)
 
     for idx, block in enumerate(blocks or []):
         btype = block.get("type") or "unknown"
@@ -341,8 +535,11 @@ def flatten_blocks(blocks: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], 
             b.add(_span_parts(block.get("content")), block_id=bid, block_idx=idx, block_type="paragraph")
 
         elif btype == "list":
-            for item in block.get("items") or []:
-                b.add(_span_parts(item), block_id=bid, block_idx=idx, block_type="list")
+            item_parts = [_span_parts(item) for item in block.get("items") or []]
+            if b.is_nav_list(item_parts):
+                continue  # recirculation module — see navfilter
+            for parts in item_parts:
+                b.add(parts, block_id=bid, block_idx=idx, block_type="list")
 
         elif btype == "faq":
             q = _norm(str(block.get("question", "")))
@@ -437,5 +634,6 @@ def flatten_blocks(blocks: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], 
         "blocks_in": len(blocks or []),
         "segments_out": len(b.segments),
         "skipped_block_types": b.skipped_types,
+        "skipped_nav_lists": b.skipped_nav_lists,
     }
     return b.segments, debug

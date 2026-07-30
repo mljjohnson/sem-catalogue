@@ -29,12 +29,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 
 from app.api.routes_mentions import ensure_mention_tables, extract_and_persist  # noqa: E402
 from app.models.db import get_session  # noqa: E402
 from app.models.mentions import Mention, MentionRun  # noqa: E402
 from app.models.tables import ContentPage  # noqa: E402
+
+
+def _db_ok() -> bool:
+    """Cheap 'is the staging DB reachable right now?' probe (SELECT 1).
+
+    The batch's circuit breaker calls this before each URL's ~60-90s extraction:
+    the ONLY step that needs the VPN is the final persist, so if the tunnel has
+    dropped we want to skip immediately rather than spend an OpenAI classifier +
+    mention call on a run that will just crash at commit. Extraction (S3 HTML,
+    ScrapingBee, OpenAI) is all VPN-free; persistence is not."""
+    try:
+        with get_session() as session:
+            session.execute(text("SELECT 1"))
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def build_todo(url_filter: str, *, include_complete: bool = False) -> tuple[int, int, list[str]]:
@@ -222,17 +239,48 @@ async def main() -> int:
         _write_snapshot(args.snapshot_before, before_snap)
 
     sem = asyncio.Semaphore(max(1, args.concurrency))
-    counts = {"done": 0, "ok": 0, "fail": 0}
+    counts = {"done": 0, "ok": 0, "fail": 0, "skipped_db": 0}
     t_start = time.monotonic()
+
+    # Circuit breaker: the ONLY VPN-dependent step is the final DB persist. When
+    # the tunnel drops mid-batch, every remaining URL would still run the full
+    # ~60-90s extraction (S3 + scrapy classifier + mention LLM — all VPN-free)
+    # and only THEN crash at commit, burning OpenAI spend on runs that can't be
+    # saved. Once tripped, we stop starting new extractions: bounded waste is
+    # just the ~concurrency already in flight. Reconnect the VPN and rerun the
+    # SAME command — resumability skips everything already persisted.
+    db_down = asyncio.Event()
 
     async def one(url: str) -> None:
         async with sem:
+            if db_down.is_set():
+                counts["skipped_db"] += 1
+                return
+            # Cheap SELECT 1 before spending an LLM call: if the VPN is already
+            # down, don't pay for extraction we can't persist.
+            if not await asyncio.to_thread(_db_ok):
+                if not db_down.is_set():
+                    db_down.set()
+                    print("\n!! DB unreachable (VPN likely dropped) — pausing: no "
+                          "new extractions will start. Reconnect the VPN and rerun "
+                          "the SAME command to resume.\n", flush=True)
+                counts["skipped_db"] += 1
+                return
             t0 = time.monotonic()
             try:
                 res = await extract_and_persist(url)
                 status = res.get("status") or "failed"
                 extra = f"mentions={res.get('mention_count')}  {res.get('source') or '-'}"
                 err = res.get("error")
+            except OperationalError as e:  # noqa: BLE001
+                # A commit-time DB failure IS the VPN drop signature — trip the
+                # breaker so the rest of the batch skips instead of burning LLM.
+                if not db_down.is_set():
+                    db_down.set()
+                    print("\n!! DB persist failed (VPN likely dropped) — pausing: no "
+                          "new extractions will start. Reconnect the VPN and rerun "
+                          "the SAME command to resume.\n", flush=True)
+                status, extra, err = "db-down", "-", str(e)[:200]
             except Exception as e:  # noqa: BLE001
                 status, extra, err = "crashed", "-", str(e)[:200]
             counts["done"] += 1
@@ -249,7 +297,11 @@ async def main() -> int:
     mins = (time.monotonic() - t_start) / 60
     print(f"\nDONE in {mins:.1f} min: {counts['ok']}/{total} complete, "
           f"{counts['fail']} failed.", flush=True)
-    if counts["fail"]:
+    if db_down.is_set():
+        print(f"PAUSED: DB was unreachable — {counts['skipped_db']} URLs skipped "
+              "without running. Reconnect the VPN and rerun the SAME command to "
+              "resume (already-persisted URLs are skipped automatically).", flush=True)
+    elif counts["fail"]:
         print("Rerun the same command to retry failures.", flush=True)
 
     regressed = 0
@@ -260,9 +312,11 @@ async def main() -> int:
             print("\n── only-gains audit (before vs after) ──", flush=True)
             regressed = audit_only_gains(before_snap, after_snap)
 
-    # Non-zero exit on any failure OR any only-gains violation, so a wrapping
-    # script/CI treats a mention-losing batch as a hard failure.
-    return 0 if (counts["fail"] == 0 and regressed == 0) else 1
+    # Non-zero exit on any failure, only-gains violation, OR a tripped DB
+    # breaker, so a wrapping script/CI treats an incomplete/mention-losing batch
+    # as a hard failure (and a resume is clearly still owed).
+    ok = counts["fail"] == 0 and regressed == 0 and not db_down.is_set()
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

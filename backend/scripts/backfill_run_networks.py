@@ -113,9 +113,10 @@ def _pids_by_component_from_pairs(card_types: list, item_ids: list) -> dict[str,
     return {comp: sorted(pids) for comp, pids in by_component.items()}
 
 
-# --- Facet-name hygiene: keep in sync with _clean_facet_name /
-# _is_junk_facet_name / _card_brands / _card_product_names in
-# routes_content_beta.py ------------------------------------------------------
+# --- Facet-name hygiene: keep in sync with clean_facet_name /
+# is_junk_facet_name / card_brands / card_product_names in
+# app/utils/facet_names.py (kept inline here because this script operates on
+# parallel JSON_EXTRACT arrays, not card dicts) --------------------------------
 _RANK_PREFIX_RE = re.compile(r"^#?\d{1,2}(?:[.):]\s*|\s+)(?=\D)")
 _CORP_SUFFIXES = ("inc.", "co.", "corp.", "ltd.", "llc.", "l.l.c.", "p.c.", "jr.", "sr.")
 _TM_CHARS_RE = re.compile(r"[®™℠©]")
@@ -145,8 +146,8 @@ def _is_junk_facet_name(s: str) -> bool:
 
 def _distinct_names_from_pairs(card_types: list, values: list) -> list[str]:
     """Distinct cleaned brand/product names, case-insensitive dedup keeping
-    first-seen casing. Mirrors _card_brands / _card_product_names in
-    routes_content_beta.py: cta_builder cards skipped (their name slots hold
+    first-seen casing. Mirrors card_brands / card_product_names in
+    app/utils/facet_names.py: cta_builder cards skipped (their name slots hold
     the CTA label), rank prefixes stripped, footnote junk dropped.
     ``card_types``/``values`` are parallel JSON_EXTRACT($[*].x) arrays —
     card_type is required in the extraction schema so they align."""

@@ -3,17 +3,16 @@
 import "@ant-design/v5-patch-for-react-19";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Checkbox, Col, ConfigProvider, Drawer, Empty, Input, InputNumber,
-  Modal, Row, Segmented, Space, Spin, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Checkbox, ConfigProvider, Drawer, Empty, Input, InputNumber,
+  Modal, Segmented, Space, Spin, Table, Tag, Tooltip, Typography, message,
 } from "antd";
-import type { ColumnsType } from "antd/es/table";
 import {
-  ArrowLeftOutlined, ExportOutlined, HighlightOutlined, LinkOutlined,
+  HighlightOutlined,
   PlayCircleOutlined, ReloadOutlined, RightOutlined, DownOutlined, ThunderboltOutlined,
   SearchOutlined, CloudUploadOutlined, WarningOutlined, RedoOutlined,
 } from "@ant-design/icons";
-import Link from "next/link";
 import axios from "axios";
+import Link from "next/link";
 import { StatusFunnel, groupCounts, type SectionCard } from "@/app/content/workspace/shared";
 
 const { Text } = Typography;
@@ -49,53 +48,6 @@ type DetailPage = {
   error?: string | null;   // failure reason (failed rows only), inline from /sections/detail
   run_id: number | null;
   latest_run_id: number | null;
-};
-
-type MentionRow = {
-  id?: number;
-  kind: "brand" | "product";
-  brand_name: string | null;
-  product_name: string | null;
-  item_id: string | null;
-  surface_text: string | null;
-  seg_idx: number | null;
-  char_start: number | null;
-  snippet: string | null;
-  block_type: string | null;
-  container_type: string | null;
-  container_title: string | null;
-  heading_context: string | null;
-  link_url: string | null;
-  link_type: string | null;
-  match_method: "lexicon" | "link" | "llm";
-  confidence: string | null;
-};
-
-type BrandAgg = {
-  brand_name: string;
-  mentions: number;
-  products: string[];
-  methods: string[];
-  linked: number;
-};
-
-type RunSummary = {
-  id: number;
-  url: string;
-  status: string;
-  source: string | null;
-  created_at: string | null;
-  duration_ms: number | null;
-  mention_count: number;
-  mentions_found: number | null;
-  segments_out: number | null;
-  error?: string | null;
-};
-
-type RunDetail = RunSummary & {
-  debug?: Record<string, unknown>;
-  mentions: MentionRow[];
-  brands: BrandAgg[];
 };
 
 type QueueItem = { url: string; state: "pending" | "running" | "done" | "failed" | "skipped"; note?: string };
@@ -138,13 +90,6 @@ const ACTIVE_BATCH_KEY = "mentions_active_batch";
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-const METHOD_COLOR: Record<string, string> = { lexicon: "green", link: "blue", llm: "purple" };
-const METHOD_DOT: Record<string, string> = { lexicon: "#16a34a", link: "#2563eb", llm: "#9333ea" };
-const CONTAINER_COLOR: Record<string, string> = {
-  body: "default", card: "gold", faq: "cyan", methodology: "geekblue", table: "magenta",
-  ask_the_expert: "orange", article_section: "default", accordion: "volcano",
-};
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function shortUrl(url: string): string {
@@ -154,10 +99,6 @@ function shortUrl(url: string): string {
   } catch {
     return url;
   }
-}
-
-function mentionKey(r: MentionRow): string {
-  return String(r.id ?? `${r.seg_idx}-${r.char_start}-${r.surface_text}`);
 }
 
 // Coverage = fraction of a section's pages that have a complete mentions run.
@@ -266,10 +207,16 @@ export default function MentionsPage() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [catBusy, setCatBusy] = useState<string | null>(null);
 
-  // ── section drill-in (click a card) ──
+  // ── section drill-in (click a card) — this IS the per-cut workspace ──
   const [openSec, setOpenSec] = useState<MSection | null>(null);
   const [secPages, setSecPages] = useState<DetailPage[]>([]);
   const [secPagesLoading, setSecPagesLoading] = useState(false);
+  // Server-side totals for the cut (catalogued / failed / untried). Kept
+  // separate from the row list so the header counts stay stable while you
+  // filter the list down.
+  const [secCounts, setSecCounts] = useState<Record<string, number>>({});
+  const [secStatus, setSecStatus] = useState<"all" | "catalogued" | "failed" | "untried">("all");
+  const [secQ, setSecQ] = useState("");
 
   // ── region-wide "issues" drawer (failed / untried across the whole region) ──
   const [issueStatus, setIssueStatus] = useState<"failed" | "untried" | null>(null);
@@ -288,14 +235,6 @@ export default function MentionsPage() {
   const [running, setRunning] = useState(false);
   const [batchInfo, setBatchInfo] = useState<BatchInfo | null>(null);
 
-  // ── run detail viewer ──
-  const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [runsLoading, setRunsLoading] = useState(false);
-  const [detail, setDetail] = useState<RunDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [view, setView] = useState<"overview" | "all">("overview");
-  const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
-
   // ── loaders ──
   const loadSections = useCallback(async (rg: Region) => {
     setSectionsLoading(true);
@@ -311,47 +250,15 @@ export default function MentionsPage() {
 
   useEffect(() => { loadSections(region); }, [region, loadSections]);
 
-  const loadRuns = useCallback(async () => {
-    setRunsLoading(true);
-    try {
-      const res = await axios.get(`${API_BASE}/mentions-api/runs`, { params: { limit: 50 } });
-      setRuns(res.data.runs || []);
-    } catch {
-      msg.error("Failed to load recent runs");
-    } finally {
-      setRunsLoading(false);
-    }
-  }, [msg]);
-
-  useEffect(() => { loadRuns(); }, [loadRuns]);
-
-  const showDetail = useCallback((d: RunDetail) => {
-    setDetail(d);
-    setSelectedBrand(null);
-    setView("overview");
-  }, []);
-
-  const loadDetail = useCallback(
-    async (runId: number) => {
-      setDetailLoading(true);
-      try {
-        const res = await axios.get(`${API_BASE}/mentions-api/runs/${runId}`);
-        showDetail(res.data);
-      } catch {
-        msg.error(`Failed to load run ${runId}`);
-      } finally {
-        setDetailLoading(false);
-      }
-    },
-    [showDetail, msg],
-  );
-
   // Open a section card → load its per-page rows (status + latest run) so the
   // user can drill in, click through to a page's mentions, or see why it failed.
   const openSection = useCallback(
     async (s: MSection) => {
       setOpenSec(s);
       setSecPages([]);
+      setSecCounts({});
+      setSecStatus("all");
+      setSecQ("");
       setSecPagesLoading(true);
       try {
         const params: Record<string, unknown> = { region };
@@ -363,6 +270,7 @@ export default function MentionsPage() {
         }
         const r = await axios.get(`${API_BASE}/mentions-api/sections/detail`, { params });
         setSecPages(r.data.pages || []);
+        setSecCounts(r.data.counts || {});
       } catch {
         msg.error("Failed to load section pages");
       } finally {
@@ -421,15 +329,14 @@ export default function MentionsPage() {
     });
   }, []);
 
-  // Poll a running batch until the server marks it complete. Refresh coverage
-  // rings + recent runs periodically so the dashboard fills in live.
+  // Poll a running batch until the server marks it complete, refreshing coverage
+  // rings periodically so the dashboard fills in live.
   const pollBatch = useCallback(
-    async (batchId: string, opts?: { openDetail?: boolean }) => {
+    async (batchId: string) => {
       setRunning(true);
       // Persist so a page refresh can resume this poll (the backend rebuilds the
       // batch from its durable manifest even after a reload wipes it in memory).
       try { localStorage.setItem(ACTIVE_BATCH_KEY, batchId); } catch { /* ignore */ }
-      let openedDetail = !(opts?.openDetail);
       let ticks = 0;
       let missCount = 0;
       for (;;) {
@@ -446,19 +353,14 @@ export default function MentionsPage() {
           continue; // transient — keep polling
         }
         applyBatch(d);
-        if (!openedDetail) {
-          const fd = (d.items || []).find((it) => it.state === "done" && it.run_id);
-          if (fd?.run_id) { openedDetail = true; loadDetail(fd.run_id); }
-        }
         if (++ticks % 5 === 0) loadSections(region);   // ~every 10s
         if (d.status === "complete") break;
       }
       try { localStorage.removeItem(ACTIVE_BATCH_KEY); } catch { /* ignore */ }
       setRunning(false);
       loadSections(region);
-      loadRuns();
     },
-    [applyBatch, loadDetail, loadSections, loadRuns, region],
+    [applyBatch, loadSections, region],
   );
 
   // Resume a batch left running when the page was last closed/refreshed. The
@@ -512,7 +414,7 @@ export default function MentionsPage() {
         }
         msg.success(`Queued ${d.queued} page${d.queued === 1 ? "" : "s"} for ${mode === "all" ? "re-cataloguing" : "cataloguing"}.`);
         setBatchInfo(null);
-        if (d.batch_id) pollBatch(d.batch_id, { openDetail: true });
+        if (d.batch_id) pollBatch(d.batch_id);
       } catch {
         msg.error("Failed to queue cataloguing.");
       } finally {
@@ -546,7 +448,7 @@ export default function MentionsPage() {
       setRunning(false);
       return;
     }
-    pollBatch(batchId, { openDetail: true });
+    pollBatch(batchId);
   }, [urlText, useLlm, forceLive, concurrency, skipComplete, applyBatch, msg, pollBatch]);
 
   // Re-run a single URL from the issues drawer (force a fresh fetch so a healed
@@ -563,7 +465,7 @@ export default function MentionsPage() {
         applyBatch(d0);
         if (!d0.total) { msg.info("Nothing to run — URL was skipped (redirect/gone)."); return; }
         msg.success("Re-running…");
-        await pollBatch(d0.id, { openDetail: true });
+        await pollBatch(d0.id);
         // Refresh whichever drawer is open so the retried row updates in place.
         if (issueStatus) openIssues(issueStatus);
         if (openSec) openSection(openSec);
@@ -589,6 +491,15 @@ export default function MentionsPage() {
   const failedTotal = allSections.reduce((acc, s) => acc + (s.status_counts.failed || 0), 0);
   const untriedTotal = allSections.reduce((acc, s) => acc + (s.status_counts.untried || 0), 0);
 
+  // ─── derived: the open cut's URL list, after status chip + URL search ───────
+  const secFilteredPages = useMemo(() => {
+    const needle = secQ.trim().toLowerCase();
+    return secPages.filter((p) => {
+      if (secStatus !== "all" && p.status !== secStatus) return false;
+      return !needle || p.url.toLowerCase().includes(needle);
+    });
+  }, [secPages, secStatus, secQ]);
+
   const grouped = useMemo(() => {
     const m = new Map<string, SectionCard[]>();
     for (const s of filtered) {
@@ -612,219 +523,6 @@ export default function MentionsPage() {
       if (next.has(vertical)) next.delete(vertical); else next.add(vertical);
       return next;
     });
-
-  // ─── derived data for the drill-down ────────────────────────────────────────
-  const brandMentions = useMemo<MentionRow[]>(() => {
-    if (!detail || !selectedBrand) return [];
-    return (detail.mentions || []).filter((m) => (m.brand_name || "(unknown)") === selectedBrand);
-  }, [detail, selectedBrand]);
-
-  const brandProductCounts = useMemo<{ name: string; count: number }[]>(() => {
-    const counts = new Map<string, number>();
-    for (const m of brandMentions) {
-      if (m.kind === "product" && m.product_name) {
-        counts.set(m.product_name, (counts.get(m.product_name) || 0) + 1);
-      }
-    }
-    return Array.from(counts, ([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
-  }, [brandMentions]);
-
-  const brandLinks = useMemo(() => brandMentions.filter((m) => m.link_url), [brandMentions]);
-
-  // ─── tables ─────────────────────────────────────────────────────────────────
-  const runColumns: ColumnsType<RunSummary> = useMemo(
-    () => [
-      { title: "#", dataIndex: "id", width: 60 },
-      {
-        title: "URL",
-        dataIndex: "url",
-        ellipsis: true,
-        render: (url: string) => (
-          <Tooltip title={url}>
-            <Text style={{ fontSize: 12 }}>{shortUrl(url)}</Text>
-          </Tooltip>
-        ),
-      },
-      {
-        title: "Status",
-        dataIndex: "status",
-        width: 90,
-        render: (s: string) => <Tag color={s === "complete" ? "green" : "red"}>{s}</Tag>,
-      },
-      { title: "Mentions", dataIndex: "mention_count", width: 90, align: "right" as const },
-      {
-        title: "Time",
-        dataIndex: "duration_ms",
-        width: 80,
-        align: "right" as const,
-        render: (ms: number | null) => (ms != null ? `${(ms / 1000).toFixed(1)}s` : "–"),
-      },
-    ],
-    [],
-  );
-
-  const brandColumns: ColumnsType<BrandAgg> = useMemo(
-    () => [
-      {
-        title: "Brand",
-        dataIndex: "brand_name",
-        sorter: (a: BrandAgg, b: BrandAgg) => a.brand_name.localeCompare(b.brand_name),
-        render: (v: string) => <Text strong>{v}</Text>,
-      },
-      {
-        title: "Mentions",
-        dataIndex: "mentions",
-        width: 92,
-        align: "right" as const,
-        defaultSortOrder: "descend" as const,
-        sorter: (a: BrandAgg, b: BrandAgg) => a.mentions - b.mentions,
-        render: (n: number) => <Text strong>{n}</Text>,
-      },
-      {
-        title: "Products mentioned",
-        dataIndex: "products",
-        render: (products: string[]) =>
-          products.length ? (
-            <Space wrap size={[4, 4]}>
-              {products.slice(0, 3).map((p) => (
-                <Tag key={p} style={{ marginInlineEnd: 0, fontSize: 11.5 }}>{p}</Tag>
-              ))}
-              {products.length > 3 && (
-                <Tooltip title={products.slice(3).join(", ")}>
-                  <Tag style={{ marginInlineEnd: 0, fontSize: 11.5 }}>+{products.length - 3}</Tag>
-                </Tooltip>
-              )}
-            </Space>
-          ) : (
-            <Text type="secondary" style={{ fontSize: 12 }}>brand only</Text>
-          ),
-      },
-      {
-        title: "Linked",
-        dataIndex: "linked",
-        width: 84,
-        align: "right" as const,
-        sorter: (a: BrandAgg, b: BrandAgg) => a.linked - b.linked,
-        render: (n: number, r: BrandAgg) =>
-          n > 0 ? (
-            <Text style={{ fontSize: 12.5, color: "#475569" }}>
-              <LinkOutlined style={{ marginRight: 4, color: "#94a3b8" }} />
-              {n}/{r.mentions}
-            </Text>
-          ) : (
-            <Text type="secondary">–</Text>
-          ),
-      },
-      {
-        title: "Found via",
-        dataIndex: "methods",
-        width: 150,
-        render: (methods: string[]) => (
-          <Space size={10}>
-            {methods.map((m) => (
-              <span key={m} style={{ fontSize: 12, color: "#475569", display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 7, height: 7, borderRadius: 999, background: METHOD_DOT[m] || "#94a3b8", display: "inline-block" }} />
-                {m}
-              </span>
-            ))}
-          </Space>
-        ),
-      },
-      { title: "", width: 36, render: () => <RightOutlined style={{ color: "#cbd5e1", fontSize: 11 }} /> },
-    ],
-    [],
-  );
-
-  const mentionColumns: ColumnsType<MentionRow> = useMemo(
-    () => [
-      {
-        title: "Brand",
-        dataIndex: "brand_name",
-        width: 170,
-        sorter: (a: MentionRow, b: MentionRow) =>
-          (a.brand_name || "").localeCompare(b.brand_name || ""),
-        render: (v: string | null) => v || <Text type="secondary">?</Text>,
-      },
-      {
-        title: "Product",
-        dataIndex: "product_name",
-        width: 210,
-        ellipsis: true,
-        render: (v: string | null, r: MentionRow) =>
-          r.kind === "product" && v ? v : <Text type="secondary">–</Text>,
-      },
-      {
-        title: "Surface text",
-        dataIndex: "surface_text",
-        ellipsis: true,
-        render: (v: string | null, r: MentionRow) => (
-          <Tooltip title={r.snippet || undefined} styles={{ root: { maxWidth: 520 } }}>
-            <Text code style={{ fontSize: 12 }}>{v}</Text>
-          </Tooltip>
-        ),
-      },
-      {
-        title: "Where",
-        width: 125,
-        filters: Object.keys(CONTAINER_COLOR).map((c) => ({ text: c, value: c })),
-        onFilter: (v, r) => r.container_type === v,
-        render: (_: unknown, r: MentionRow) => (
-          <Tooltip title={r.container_title || undefined}>
-            <Tag color={CONTAINER_COLOR[r.container_type || "body"] || "default"}>
-              {r.container_type || "body"}
-            </Tag>
-          </Tooltip>
-        ),
-      },
-      {
-        title: "Section",
-        dataIndex: "heading_context",
-        width: 190,
-        ellipsis: true,
-        render: (v: string | null) => <Text type="secondary" style={{ fontSize: 12 }}>{v}</Text>,
-      },
-      {
-        title: "Method",
-        dataIndex: "match_method",
-        width: 95,
-        filters: ["lexicon", "link", "llm"].map((m) => ({ text: m, value: m })),
-        onFilter: (v, r) => r.match_method === v,
-        render: (m: string) => <Tag color={METHOD_COLOR[m] || "default"}>{m}</Tag>,
-      },
-      {
-        title: "Conf",
-        dataIndex: "confidence",
-        width: 78,
-        render: (c: string | null) =>
-          c ? <Tag color={c === "high" ? "green" : c === "medium" ? "orange" : "red"}>{c}</Tag> : null,
-      },
-      {
-        title: "Link",
-        width: 56,
-        align: "center" as const,
-        render: (_: unknown, r: MentionRow) =>
-          r.link_url ? (
-            <Tooltip title={`${r.link_type}: ${r.link_url}`}>
-              <a
-                href={r.link_url.startsWith("http") ? r.link_url : undefined}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {r.link_type === "external" ? <ExportOutlined /> : <LinkOutlined />}
-              </a>
-            </Tooltip>
-          ) : null,
-      },
-    ],
-    [],
-  );
-
-  const brandMentionColumns = useMemo(
-    () => mentionColumns.filter((c) => c.title !== "Brand"),
-    [mentionColumns],
-  );
-
-  const debug = (detail?.debug || {}) as Record<string, unknown>;
 
   // ─── batch progress banner ──────────────────────────────────────────────────
   const batchBanner = batchInfo && (running || batchInfo.status === "running" || batchInfo.done < batchInfo.total) ? (
@@ -917,6 +615,7 @@ export default function MentionsPage() {
         </h1>
         <Text style={{ fontSize: 13, color: "#64748b" }}>
           Catalogue brand &amp; product mentions across the editorial inventory — pick a section and run the pipeline.
+          {" "}<Link href="/mentions/catalogue">Review the brand &amp; product list →</Link>
         </Text>
       </div>
 
@@ -1018,161 +717,15 @@ export default function MentionsPage() {
         </div>
       )}
 
-      {/* ── recent runs + run detail ── */}
-      <Row gutter={16} style={{ marginTop: 26 }}>
-        <Col xs={24} lg={8}>
-          <Card
-            size="small"
-            className="cx-card"
-            title="Recent runs"
-            extra={<Button size="small" icon={<ReloadOutlined />} onClick={loadRuns} loading={runsLoading} />}
-          >
-            {runsLoading && <div className="cx-loading" style={{ marginBottom: 8 }} />}
-            <Table<RunSummary>
-              rowKey="id"
-              size="small"
-              columns={runColumns}
-              dataSource={runs}
-              pagination={{ pageSize: 10, size: "small" }}
-              onRow={(r: RunSummary) => ({ onClick: () => loadDetail(r.id), style: { cursor: "pointer" } })}
-              rowClassName={(r: RunSummary) => (detail && r.id === detail.id ? "ant-table-row-selected" : "")}
-            />
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={16}>
-          {detailLoading ? (
-            <Card className="cx-card"><div className="cx-loading" /></Card>
-          ) : !detail ? (
-            <Card className="cx-card">
-              <Empty description="Pick a recent run to see its mentions, or catalogue a section above" />
-            </Card>
-          ) : (
-            <>
-              <Card size="small" className="cx-card" style={{ marginBottom: 16 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 11.5, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 2 }}>
-                      Run #{detail.id}
-                      <span style={{ margin: "0 6px" }}>·</span>
-                      <span style={{ color: detail.status === "complete" ? "#16a34a" : "#dc2626" }}>{detail.status}</span>
-                      {detail.source && (<><span style={{ margin: "0 6px" }}>·</span>{detail.source}</>)}
-                      {detail.duration_ms != null && (<><span style={{ margin: "0 6px" }}>·</span>{(detail.duration_ms / 1000).toFixed(1)}s</>)}
-                    </div>
-                    <a href={detail.url} target="_blank" rel="noreferrer" style={{ fontSize: 15, fontWeight: 700, color: "#0f172a" }}>
-                      {shortUrl(detail.url)} <ExportOutlined style={{ fontSize: 12, color: "#94a3b8" }} />
-                    </a>
-                  </div>
-                  {detail.status === "complete" && detail.mention_count > 0 && (
-                    <Link href={`/content/mentions/highlight/${detail.id}`} target="_blank">
-                      <Button className="cx-btn-gradient" size="small" icon={<HighlightOutlined />}>
-                        Highlight on page
-                      </Button>
-                    </Link>
-                  )}
-                </div>
-                {detail.error && <Alert type="error" showIcon message={detail.error} style={{ marginTop: 10 }} />}
-                {typeof debug.llm_error === "string" && (
-                  <Alert type="warning" showIcon message={`LLM detection failed: ${debug.llm_error}`} style={{ marginTop: 10 }} />
-                )}
-                <div style={{ display: "flex", gap: 0, marginTop: 12, flexWrap: "wrap", alignItems: "baseline" }}>
-                  {[
-                    { v: detail.brands?.length ?? 0, l: "brands" },
-                    { v: detail.mention_count, l: "mentions" },
-                    { v: (debug.links_external as number) ?? 0, l: "ext. links" },
-                  ].map((s, i) => (
-                    <React.Fragment key={s.l}>
-                      {i > 0 && <span style={{ margin: "0 12px", color: "#e2e8f0" }}>|</span>}
-                      <span style={{ whiteSpace: "nowrap" }}>
-                        <Text strong style={{ fontSize: 15 }}>{s.v}</Text>
-                        <Text type="secondary" style={{ fontSize: 12, marginLeft: 5 }}>{s.l}</Text>
-                      </span>
-                    </React.Fragment>
-                  ))}
-                </div>
-              </Card>
-
-              {selectedBrand ? (
-                <Card
-                  size="small"
-                  className="cx-card"
-                  title={
-                    <Space>
-                      <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => setSelectedBrand(null)}>
-                        Brands
-                      </Button>
-                      <Text strong style={{ fontSize: 15 }}>{selectedBrand}</Text>
-                      <Text type="secondary" style={{ fontSize: 12.5, fontWeight: 400 }}>
-                        {brandMentions.length} mentions{brandLinks.length > 0 && ` · ${brandLinks.length} linked`}
-                      </Text>
-                    </Space>
-                  }
-                >
-                  {brandProductCounts.length > 0 && (
-                    <div style={{ marginBottom: 12 }}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>Products: </Text>
-                      <Space wrap size={[4, 4]}>
-                        {brandProductCounts.map((p) => (
-                          <Tag key={p.name}>{p.name} × {p.count}</Tag>
-                        ))}
-                      </Space>
-                    </div>
-                  )}
-                  <Table<MentionRow>
-                    rowKey={mentionKey}
-                    size="small"
-                    columns={brandMentionColumns}
-                    dataSource={brandMentions}
-                    pagination={{ pageSize: 25, size: "small" }}
-                    scroll={{ x: 1000 }}
-                  />
-                </Card>
-              ) : (
-                <Card
-                  size="small"
-                  className="cx-card"
-                  title={
-                    <Segmented
-                      value={view}
-                      onChange={(v) => setView(v as "overview" | "all")}
-                      options={[
-                        { label: `Brands (${detail.brands?.length ?? 0})`, value: "overview" },
-                        { label: `All mentions (${detail.mentions?.length ?? 0})`, value: "all" },
-                      ]}
-                    />
-                  }
-                >
-                  {view === "overview" ? (
-                    <Table<BrandAgg>
-                      rowKey="brand_name"
-                      size="small"
-                      columns={brandColumns}
-                      dataSource={detail.brands || []}
-                      pagination={{ pageSize: 25, size: "small" }}
-                      onRow={(r: BrandAgg) => ({
-                        onClick: () => setSelectedBrand(r.brand_name),
-                        style: { cursor: "pointer" },
-                      })}
-                    />
-                  ) : (
-                    <Table<MentionRow>
-                      rowKey={mentionKey}
-                      size="small"
-                      columns={mentionColumns}
-                      dataSource={detail.mentions || []}
-                      pagination={{ pageSize: 50, size: "small", showSizeChanger: true }}
-                      scroll={{ x: 1150 }}
-                    />
-                  )}
-                </Card>
-              )}
-            </>
-          )}
-        </Col>
-      </Row>
 
       {/* ── section drill-in drawer (click a card) ── */}
       <Drawer
+        // antd renders Drawers in a PORTAL on document.body, i.e. OUTSIDE the
+        // .cx-scope wrapper. The cx design tokens (--cx-gradient etc.) are custom
+        // properties declared on .cx-scope, so inside the portal they resolve to
+        // nothing: .cx-btn-gradient then renders white-on-white with border:none —
+        // an invisible button. Re-scoping the portal root fixes the tokens.
+        rootClassName="cx-scope cx-ember"
         title={
           openSec ? (
             <Space direction="vertical" size={2}>
@@ -1210,14 +763,57 @@ export default function MentionsPage() {
           )
         }
       >
+        {/* Per-cut summary: total / complete / failed / not run. Each tile is a
+            filter — click "Failed" to see only failures and their reasons. The
+            numbers come from the server's counts for the WHOLE cut, so they stay
+            put while the list below is filtered down. */}
+        {!secPagesLoading && openSec && (
+          <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+            {([
+              { k: "all", label: "URLs", n: secPages.length, col: "#0f172a" },
+              { k: "catalogued", label: "Complete", n: secCounts.catalogued ?? 0, col: "#15803d" },
+              { k: "failed", label: "Failed", n: secCounts.failed ?? 0, col: "#dc2626" },
+              { k: "untried", label: "Not run", n: secCounts.untried ?? 0, col: "#94a3b8" },
+            ] as const).map((t) => {
+              const active = secStatus === t.k;
+              return (
+                <div
+                  key={t.k}
+                  onClick={() => setSecStatus(t.k as typeof secStatus)}
+                  style={{
+                    cursor: "pointer", flex: "1 1 0", minWidth: 92, padding: "8px 12px",
+                    borderRadius: 10, textAlign: "center",
+                    background: active ? "#fff7f2" : "#fafafa",
+                    boxShadow: active ? "inset 0 0 0 2px #ea580c" : "inset 0 0 0 1px #eef0f4",
+                  }}
+                >
+                  <div style={{ fontSize: 19, fontWeight: 800, color: t.col, lineHeight: 1.15 }}>{t.n}</div>
+                  <div style={{ fontSize: 11, color: "#64748b", fontWeight: 600 }}>{t.label}</div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {!secPagesLoading && (
+          <Input
+            allowClear
+            prefix={<SearchOutlined style={{ color: "#cbd5e1" }} />}
+            placeholder="Filter these URLs…"
+            value={secQ}
+            onChange={(e) => setSecQ(e.target.value)}
+            style={{ marginBottom: 12 }}
+          />
+        )}
+
         {secPagesLoading ? (
           <div style={{ textAlign: "center", padding: 60 }}><Spin /></div>
         ) : (
           <Table<DetailPage>
             rowKey="page_id"
             size="small"
-            pagination={{ pageSize: 25, size: "small" }}
-            dataSource={secPages}
+            pagination={{ pageSize: 25, size: "small", showSizeChanger: true, pageSizeOptions: [25, 50, 100] }}
+            dataSource={secFilteredPages}
             expandable={{
               rowExpandable: (r: DetailPage) => r.status === "failed" && !!r.error,
               expandedRowRender: (r: DetailPage) => (
@@ -1250,12 +846,9 @@ export default function MentionsPage() {
                 title: "Status",
                 dataIndex: "status",
                 width: 96,
-                filters: [
-                  { text: "catalogued", value: "catalogued" },
-                  { text: "failed", value: "failed" },
-                  { text: "untried", value: "untried" },
-                ],
-                onFilter: (v, r) => r.status === v,
+                // No antd column filter here on purpose — the count tiles above
+                // are the status filter. Two competing filter mechanisms on the
+                // same field is how you end up with an empty table and no idea why.
                 render: (s: DetailPage["status"]) => (
                   <Tag color={s === "catalogued" ? "green" : s === "failed" ? "red" : "default"}>{s}</Tag>
                 ),
@@ -1281,7 +874,7 @@ export default function MentionsPage() {
               },
               {
                 title: "",
-                width: 120,
+                width: 132,
                 align: "right" as const,
                 render: (_: unknown, r: DetailPage) => {
                   if (r.status === "failed") {
@@ -1297,23 +890,27 @@ export default function MentionsPage() {
                       </Button>
                     );
                   }
+                  // run_id is the latest COMPLETE run; latest_run_id is the
+                  // latest run of any status. Prefer the complete one — the
+                  // highlight view needs stored mentions to render marks.
                   const rid = r.run_id ?? r.latest_run_id;
                   if (!rid) return <Text type="secondary" style={{ fontSize: 12 }}>not run yet</Text>;
+                  // The ONE action per URL: straight into the highlight view.
+                  // A real anchor (antd Button emits <a class="ant-btn"> when
+                  // given href), so middle-click / cmd-click open a background
+                  // tab and this drawer keeps its place and its filters. Raw
+                  // hrefs don't get next.config's basePath — hence /catalogue.
                   return (
-                    <Space size={4}>
-                      <Button
-                        size="small"
-                        type="link"
-                        onClick={() => { loadDetail(rid); setOpenSec(null); }}
-                      >
-                        View mentions
-                      </Button>
-                      {r.status === "catalogued" && r.run_id && (
-                        <Link href={`/content/mentions/highlight/${r.run_id}`} target="_blank">
-                          <Tooltip title="Highlight on page"><HighlightOutlined style={{ color: "#94a3b8" }} /></Tooltip>
-                        </Link>
-                      )}
-                    </Space>
+                    <Button
+                      size="small"
+                      className="cx-btn-gradient"
+                      icon={<HighlightOutlined />}
+                      href={`/catalogue/content/mentions/highlight/${rid}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Highlights
+                    </Button>
                   );
                 },
               },
@@ -1324,6 +921,12 @@ export default function MentionsPage() {
 
       {/* ── region-wide issues drawer (Failed / Untried quick-filter) ── */}
       <Drawer
+        // antd renders Drawers in a PORTAL on document.body, i.e. OUTSIDE the
+        // .cx-scope wrapper. The cx design tokens (--cx-gradient etc.) are custom
+        // properties declared on .cx-scope, so inside the portal they resolve to
+        // nothing: .cx-btn-gradient then renders white-on-white with border:none —
+        // an invisible button. Re-scoping the portal root fixes the tokens.
+        rootClassName="cx-scope cx-ember"
         title={
           <Space direction="vertical" size={2}>
             <Text strong style={{ fontSize: 15 }}>
@@ -1446,6 +1049,12 @@ export default function MentionsPage() {
 
       {/* ── ad-hoc URL paste drawer ── */}
       <Drawer
+        // antd renders Drawers in a PORTAL on document.body, i.e. OUTSIDE the
+        // .cx-scope wrapper. The cx design tokens (--cx-gradient etc.) are custom
+        // properties declared on .cx-scope, so inside the portal they resolve to
+        // nothing: .cx-btn-gradient then renders white-on-white with border:none —
+        // an invisible button. Re-scoping the portal root fixes the tokens.
+        rootClassName="cx-scope cx-ember"
         title="Catalogue specific URLs"
         placement="right"
         width={460}
