@@ -1,4 +1,7 @@
 """SEM Catalogue FastAPI application."""
+# NOTE: uvicorn --reload does NOT respawn a worker that dies without a file
+# change; if :8000 stops accepting with the reload master alive, save any
+# watched .py file (or restart bin/launch) to force a respawn.
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

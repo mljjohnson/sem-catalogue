@@ -17,18 +17,27 @@ set -euo pipefail
 # Where this file lives — the repo root by convention.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Ports — resolved through Vibestar's central port manager when available,
+# else the project defaults below. `vibestar-port` is a machine-local helper
+# (~/.claude-pilot/bin/vibestar-port) that reads assignments from
+# ~/.claude-pilot/config.json. When it isn't on PATH (plain WSL, SSH, cron,
+# a machine with no Vibestar) each port falls back to its hardcoded default,
+# so this script behaves identically everywhere.
+BACKEND_PORT="$(vibestar-port "$ROOT" backend 2>/dev/null || true)"; BACKEND_PORT="${BACKEND_PORT:-8000}"
+FRONTEND_PORT="$(vibestar-port "$ROOT" frontend 2>/dev/null || true)"; FRONTEND_PORT="${FRONTEND_PORT:-3009}"
+
 # Each service is a name + working dir + command. They run in parallel
 # and their stdout is prefixed with the service name so you can tell
 # what's what. Order doesn't matter — they all start together.
 SERVICES=(
-  "backend|$ROOT/backend|ENV=development $ROOT/.venv/bin/uvicorn app.main:app --reload --reload-exclude 'app/ai/extract_beta.py' --reload-exclude 'app/ai/extract_beta_prompts.py' --port 8000"
-  "frontend|$ROOT/frontend|npm run dev"
+  "backend|$ROOT/backend|ENV=development $ROOT/.venv/bin/uvicorn app.main:app --reload --reload-exclude 'app/ai/extract_beta.py' --reload-exclude 'app/ai/extract_beta_prompts.py' --port $BACKEND_PORT"
+  "frontend|$ROOT/frontend|npm run dev -- -p $FRONTEND_PORT"
 )
 
 # Print this once at startup so the user knows where things are.
 banner_lines=(
-  "backend   → http://localhost:8000/sem-api/docs"
-  "frontend  → http://localhost:3000"
+  "backend   → http://localhost:$BACKEND_PORT/sem-api/docs"
+  "frontend  → http://localhost:$FRONTEND_PORT"
   "DB        → mysql on :3307 (docker-compose up db if not running)"
 )
 

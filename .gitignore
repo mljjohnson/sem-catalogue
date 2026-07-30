@@ -60,6 +60,14 @@ backend/venv/
 .mypy_cache/
 .ruff_cache/
 
+# Local mirror of S3 page snapshots (highlight view fallback when the .env
+# AWS session token has expired) — regenerated on demand, never commit.
+backend/.cache/
+
+# Throwaway git worktrees created by Claude Code agents — full checkouts
+# (~11MB each), recreated on demand. Committing them nests a repo in a repo.
+.claude/worktrees/
+
 backend/sem-catalogue-verticals.csv
 backend/sem-pages.csv
 backend/sem-missing.csv

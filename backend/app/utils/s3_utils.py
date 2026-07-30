@@ -193,7 +193,15 @@ def fetch_html_from_s3_ex(
 
     try:
         logger.info(f"[S3] 🔍 Attempting archived HTML fetch from bucket='{bucket}' for url='{url}'")
-        s3 = _create_s3_client()
+        # Bounded timeouts: this sync fetch runs inside async request handlers,
+        # so boto3's defaults (60s connect/read x several retries) freeze the
+        # whole event loop when a VPN socket stalls — observed as the dev
+        # server going unresponsive for minutes. Normal fetch is ~1.5s.
+        from botocore.config import Config  # noqa: PLC0415
+
+        s3 = _create_s3_client(
+            config=Config(connect_timeout=5, read_timeout=30, retries={"max_attempts": 2})
+        )
 
         for key in possible_s3_keys_for_url(url):
             try:
