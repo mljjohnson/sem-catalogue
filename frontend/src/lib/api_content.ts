@@ -66,7 +66,10 @@ export async function fetchNofollowIssuePages(
   offset = 0,
 ): Promise<NofollowIssuesResponse> {
   const query = buildQuery({ limit, offset });
-  const { data } = await axios.get<NofollowIssuesResponse>(`${getContentApiBase()}/utils/nofollow-issues?${query}`);
+  // Beta / deterministic catalogue — same store daily tasks write to.
+  const { data } = await axios.get<NofollowIssuesResponse>(
+    `${getApiBase()}/content-api/utils/nofollow-issues?${query}`,
+  );
   return data;
 }
 
@@ -88,7 +91,7 @@ export function buildContentExportCsvUrl(filters: ContentFilters): string {
   return `${getContentApiBase()}/pages/export.csv?${query}`;
 }
 
-/** Full nofollow-issues list (latest extract, up to 50k rows) — not limited to the current table page. */
+/** Full nofollow-issues list from latest deterministic beta runs. */
 export function buildNofollowIssuesExportCsvUrl(): string {
-  return `${getContentApiBase()}/utils/nofollow-issues/export.csv`;
+  return `${getApiBase()}/content-api/utils/nofollow-issues/export.csv`;
 }

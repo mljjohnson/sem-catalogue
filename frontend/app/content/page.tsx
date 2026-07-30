@@ -100,12 +100,78 @@ const DEFAULT_FILTERS: Filters = {
 
 const SORT_OPTIONS = [
   { label: "Recently catalogued", value: "recent" },
+  { label: "Oldest catalogued", value: "run_at_asc" },
   { label: "Most cards", value: "cards_desc" },
   { label: "Fewest cards", value: "cards_asc" },
+  { label: "Most components", value: "components_desc" },
+  { label: "Fewest components", value: "components_asc" },
   { label: "Most sessions", value: "sessions_desc" },
   { label: "Fewest sessions", value: "sessions_asc" },
   { label: "URL (A–Z)", value: "url" },
+  { label: "URL (Z–A)", value: "url_desc" },
 ];
+
+/** Map Ant Design column sorter → API sort key. */
+function sortKeyFromColumn(columnKey: string | number | undefined, order: "ascend" | "descend" | null | undefined): string | null {
+  if (!columnKey || !order) return null;
+  const key = String(columnKey);
+  const desc = order === "descend";
+  switch (key) {
+    case "url":
+      return desc ? "url_desc" : "url";
+    case "page_type":
+      return desc ? "page_type_desc" : "page_type";
+    case "vertical":
+      return desc ? "vertical_desc" : "vertical";
+    case "primary_category":
+      return desc ? "category_desc" : "category";
+    case "widgets":
+      return desc ? "components_desc" : "components_asc";
+    case "networks":
+      return desc ? "networks_desc" : "networks_asc";
+    case "cards_returned":
+      return desc ? "cards_desc" : "cards_asc";
+    case "sessions":
+      return desc ? "sessions_desc" : "sessions_asc";
+    case "status_code":
+      return desc ? "status_desc" : "status_asc";
+    case "run_at":
+      return desc ? "recent" : "run_at_asc";
+    default:
+      return null;
+  }
+}
+
+const COLUMN_SORT_ORDER: Record<string, "ascend" | "descend"> = {
+  url: "ascend",
+  url_desc: "descend",
+  page_type: "ascend",
+  page_type_desc: "descend",
+  vertical: "ascend",
+  vertical_desc: "descend",
+  category: "ascend",
+  category_desc: "descend",
+  components_asc: "ascend",
+  components_desc: "descend",
+  networks_asc: "ascend",
+  networks_desc: "descend",
+  cards_asc: "ascend",
+  cards_desc: "descend",
+  sessions_asc: "ascend",
+  sessions_desc: "descend",
+  status_asc: "ascend",
+  status_desc: "descend",
+  run_at_asc: "ascend",
+  recent: "descend",
+};
+
+function columnSortOrder(filtersSort: string | undefined, ...apiKeys: string[]): "ascend" | "descend" | null {
+  const s = filtersSort || "recent";
+  for (const k of apiKeys) {
+    if (s === k) return COLUMN_SORT_ORDER[k] ?? null;
+  }
+  return null;
+}
 
 // Country selector: flag PNGs (from flagcdn) + a globe for worldwide (default).
 // Emoji regional-indicator flags don't render on Windows, so we use small PNGs
@@ -988,6 +1054,8 @@ function ContentBetaPagesInner() {
       title: "URL",
       dataIndex: "url",
       key: "url",
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "url", "url_desc"),
       render: (u: string, r) => {
         const logoSrc = getLogoForUrl(u);
         return (
@@ -1009,6 +1077,8 @@ function ContentBetaPagesInner() {
       dataIndex: "page_type",
       key: "page_type",
       width: 96,
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "page_type", "page_type_desc"),
       render: (t: string | null) =>
         t ? (
           <span style={{ fontSize: 10, color: "#94a3b8", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" }}>
@@ -1023,6 +1093,8 @@ function ContentBetaPagesInner() {
       dataIndex: "vertical",
       key: "vertical",
       width: 120,
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "vertical", "vertical_desc"),
       render: (v: string | null) =>
         v ? <span style={{ fontSize: 12 }}>{v}</span> : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
     },
@@ -1031,6 +1103,8 @@ function ContentBetaPagesInner() {
       dataIndex: "primary_category",
       key: "primary_category",
       width: 140,
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "category", "category_desc"),
       render: (v: string | null) =>
         v ? <span style={{ fontSize: 12, color: "#475569" }}>{v}</span> : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>,
     },
@@ -1038,6 +1112,8 @@ function ContentBetaPagesInner() {
       title: "Components",
       key: "widgets",
       width: 184,
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "components_asc", "components_desc"),
       render: (_: any, r) => (
         <Space size={12} wrap>
           {WIDGET_ORDER.map((t) => {
@@ -1059,6 +1135,8 @@ function ContentBetaPagesInner() {
       title: "Networks",
       key: "networks",
       width: 160,
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "networks_asc", "networks_desc"),
       render: (_: any, r) => (
         <Space size={4} wrap>
           {(r.networks || []).slice(0, 3).map((n) => (
@@ -1079,6 +1157,8 @@ function ContentBetaPagesInner() {
       key: "cards_returned",
       width: 70,
       align: "center",
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "cards_asc", "cards_desc"),
       render: (n: number) => <Text style={{ fontSize: 12 }}>{n}</Text>,
     },
     {
@@ -1088,10 +1168,7 @@ function ContentBetaPagesInner() {
       width: 90,
       align: "center",
       sorter: true,
-      sortOrder:
-        filters.sort === "sessions_desc" ? "descend"
-        : filters.sort === "sessions_asc" ? "ascend"
-        : null,
+      sortOrder: columnSortOrder(filters.sort, "sessions_asc", "sessions_desc"),
       render: (n: number | null) => (
         <Text style={{ fontSize: 12 }}>{n == null ? "—" : n.toLocaleString()}</Text>
       ),
@@ -1102,6 +1179,8 @@ function ContentBetaPagesInner() {
       key: "status_code",
       width: 80,
       align: "center",
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "status_asc", "status_desc"),
       render: (c: number | null) => {
         if (c == null) return <Text style={{ fontSize: 12 }}>—</Text>;
         const color = c >= 200 && c < 300 ? "#16a34a" : c >= 300 && c < 400 ? "#2563eb" : "#dc2626";
@@ -1113,6 +1192,8 @@ function ContentBetaPagesInner() {
       key: "run_at",
       width: 120,
       align: "center",
+      sorter: true,
+      sortOrder: columnSortOrder(filters.sort, "recent", "run_at_asc"),
       render: (_: any, r) => (
         <Text style={{ fontSize: 11 }}>
           {r.run_at ? new Date(r.run_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "2-digit" }) : "—"}
@@ -1438,11 +1519,8 @@ function ContentBetaPagesInner() {
               loading={loading}
               onChange={(_p, _f, sorter) => {
                 const s = Array.isArray(sorter) ? sorter[0] : sorter;
-                if (s?.columnKey === "sessions") {
-                  if (s.order === "descend") setFilter({ sort: "sessions_desc" });
-                  else if (s.order === "ascend") setFilter({ sort: "sessions_asc" });
-                  else setFilter({ sort: "recent" });
-                }
+                const next = sortKeyFromColumn(s?.columnKey, s?.order);
+                setFilter({ sort: next || "recent" });
               }}
             />
           </ConfigProvider>

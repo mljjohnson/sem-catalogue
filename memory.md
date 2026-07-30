@@ -18,6 +18,21 @@ Entry format:
 
 ---
 
+## 2026-07-30 — Nofollow compliance reads beta cards
+- What: `GET /content-api/utils/nofollow-issues` (+ export.csv) scans latest deterministic `content_beta_runs` cards. Content tools UI calls content-api (not legacy content-v1-api listings). Column = Last catalogued (`run_at`).
+- Why: Daily C1 only writes beta; legacy report showed stale listings while `content_pages.last_seen` looked fresh.
+- Gotcha: First scan loads cards in batches — can take a bit on large inventories. Same issue rules as NofollowBadge.
+
+## 2026-07-30 — Content catalogue column sorts + Content tools restyle
+- What: `/content` table sorts URL/Type/Vertical/Category/Components(sum)/Networks/Cards/Sessions/Status/Last catalogued. Content tools moved to `/content/utils` (cx blue theme, no v1 copy); HeaderNav + redirects from `/content-v1/utils`.
+- Why: User asked for more column sorts; utils still looked like old orange hub under v1.
+- Gotcha: Nofollow report is beta-backed (see entry above).
+
+## 2026-07-29 — Restore Content tools in settings for everyone
+- What: Gear menu `commonItems` again includes **Content tools** → `/content/utils` (hub for nofollow compliance). Visible to all users, not admin-gated.
+- Why: Pruned when HeaderNav was slimmed to Catalogued content; users still need follow/nofollow utilities.
+- Gotcha: Hub lives under `/content/utils`; old `/content-v1/utils` redirects.
+
 ## 2026-07-29 — Admin users UI in settings
 - What: `/admin/users` page (RequireAdmin) lists/add/exclude/restore admins via existing `/admin/users` APIs. Gear menu link **Admins**.
 - Why: Manage `admin_users` without Swagger/SQL.
