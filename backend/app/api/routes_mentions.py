@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import tempfile
 import threading
 import uuid
@@ -25,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from loguru import logger
 from pydantic import BaseModel
-from sqlalchemy import case, func, select
+from sqlalchemy import case, collate, func, select
 from sqlalchemy.orm import aliased
 
 from app.api.routes_content_beta import _apply_region_filter_pages, _persist_page_http_status
@@ -1278,6 +1279,193 @@ def list_runs(limit: int = Query(default=25, ge=1, le=200)) -> Dict[str, Any]:
                 for r in runs
             ]
         }
+
+
+# ── catalogue review ─────────────────────────────────────────────────────────
+# Reviewing 2,107 brand names and 5,192 product names as one flat list is
+# hopeless. Measured against the corpus, the review job is really three jobs
+# with different answers, so the endpoint exposes them as separate scopes:
+#
+#   duplicates — the SAME thing spelled two ways ("Bank of America" /
+#                "Bank Of America", "Air France-KLM" / "Air France / KLM").
+#                58 brand clusters, 353 product clusters. Mechanical: pick a
+#                canonical. No judgement needed.
+#   singletons — names appearing on exactly ONE page. 62% of brands, 68% of
+#                products. This is where the junk lives ("Mobile banking",
+#                "Congress", "Allegiantair.com") mixed with genuine one-offs.
+#                Needs human judgement, and it is the only scope that does.
+#   all        — everything, frequency-ordered. Sanity-checking the head.
+
+_MARKS_STRIP_RE = re.compile(r"[®™℠*^†‡]")
+_APOSTROPHE_RE = re.compile(r"[’'`]")
+_SEPARATOR_RE = re.compile(r"[/\-&+]")
+_NON_KEY_RE = re.compile(r"[^a-z0-9 ]+")
+_WS_RE = re.compile(r"\s+")
+
+
+def _cluster_key(name: str) -> str:
+    """Key that collapses spelling variants of one name but NOT distinct names.
+
+    Deliberately preserves a TRAILING '+': Disney/Disney+, ESPN/ESPN+,
+    CLEAR/CLEAR+ and LifeMiles/LifeMiles+ are different products, and an
+    earlier version of this normaliser merged them — a false "duplicate" is
+    worse than a missed one because it invites a bad merge.
+
+    Everything else that only ever varies decoratively is flattened: case,
+    trademark marks, apostrophes ("Dunkin'" / "Dunkin’" / "Dunkin"), and
+    inter-word separators ("Air France-KLM" / "Air France / KLM" /
+    "Air France KLM"; "Fine Hotels + Resorts" / "Fine Hotels & Resorts").
+    """
+    s = _MARKS_STRIP_RE.sub("", name or "").strip()
+    trailing_plus = s.endswith("+")
+    s = _APOSTROPHE_RE.sub("", s)
+    s = _SEPARATOR_RE.sub(" ", s)
+    s = _NON_KEY_RE.sub(" ", s.lower())
+    s = _WS_RE.sub(" ", s).strip()
+    return f"{s}+" if trailing_plus else s
+
+
+@router.get("/catalogue")
+def review_catalogue(
+    kind: str = Query("brand", pattern="^(brand|product)$"),
+    scope: str = Query("all", pattern="^(all|singletons|duplicates)$"),
+    q: Optional[str] = Query(None),
+    sort: str = Query("mentions", pattern="^(mentions|pages|name)$"),
+    limit: int = Query(default=200, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
+) -> Dict[str, Any]:
+    """Distinct brand/product names in the mentions corpus, with the evidence
+    needed to judge each one: how often it was seen, on how many pages, and a
+    real snippet + page to click through to.
+
+    Counts are over mention ROWS (catalogued editorial contexts), not
+    occurrences — this view is for auditing the name list itself, so what
+    matters is how many times the extractor asserted the name.
+    """
+    ensure_mention_tables()
+    col = Mention.brand_name if kind == "brand" else Mention.product_name
+
+    with get_session() as session:
+        # MySQL's default collation is case-INSENSITIVE, so a plain GROUP BY
+        # silently folds 'Bilt'/'BILT' and 'Bank of America'/'Bank Of America'
+        # into one arbitrarily-spelled row — hiding 41 brand names and 3 of
+        # every 4 duplicate clusters from the very person trying to review
+        # them. Group on the binary collation so casing variants stay visible.
+        name_col = col
+        if session.bind is not None and session.bind.dialect.name == "mysql":
+            name_col = collate(col, "utf8mb4_bin")
+
+        agg = (
+            session.query(
+                name_col.label("name"),
+                func.count(Mention.id).label("mentions"),
+                func.count(func.distinct(Mention.run_id)).label("pages"),
+                func.min(Mention.id).label("sample_id"),
+            )
+            .filter(col.isnot(None), col != "")
+            .group_by(name_col)
+            .all()
+        )
+        if not agg:
+            return {"kind": kind, "scope": scope, "total": 0, "totals": {}, "items": []}
+
+        # Cluster in Python: the key needs the trailing-'+' rule above, which
+        # is not expressible in portable SQL.
+        clusters: Dict[str, List[Any]] = {}
+        for row in agg:
+            clusters.setdefault(_cluster_key(row.name), []).append(row)
+
+        totals = {
+            "distinct": len(agg),
+            "singletons": sum(1 for r in agg if r.pages == 1),
+            "duplicate_clusters": sum(1 for v in clusters.values() if len(v) > 1),
+            "duplicate_names": sum(len(v) for v in clusters.values() if len(v) > 1),
+        }
+
+        rows = list(agg)
+        if scope == "singletons":
+            rows = [r for r in rows if r.pages == 1]
+        elif scope == "duplicates":
+            rows = [r for r in rows if len(clusters[_cluster_key(r.name)]) > 1]
+        if q:
+            needle = q.strip().lower()
+            rows = [r for r in rows if needle in (r.name or "").lower()]
+
+        if sort == "name":
+            rows.sort(key=lambda r: (r.name or "").lower())
+        elif sort == "pages":
+            rows.sort(key=lambda r: (-r.pages, -r.mentions, (r.name or "").lower()))
+        else:
+            rows.sort(key=lambda r: (-r.mentions, (r.name or "").lower()))
+        # Duplicates are only reviewable side by side, so keep a cluster intact
+        # and order clusters by their combined weight.
+        if scope == "duplicates":
+            rows.sort(key=lambda r: (
+                _cluster_key(r.name),
+            ))
+            rows.sort(key=lambda r: -sum(
+                x.mentions for x in clusters[_cluster_key(r.name)]
+            ))
+
+        total = len(rows)
+        page_rows = rows[offset : offset + limit]
+
+        # One round trip for the evidence of just the page we return.
+        sample_ids = [r.sample_id for r in page_rows]
+        samples: Dict[int, Any] = {}
+        if sample_ids:
+            for m, run_url in (
+                session.query(Mention, MentionRun.url)
+                .join(MentionRun, MentionRun.id == Mention.run_id)
+                .filter(Mention.id.in_(sample_ids))
+                .all()
+            ):
+                samples[m.id] = {
+                    "snippet": m.snippet,
+                    "surface_text": m.surface_text,
+                    "run_id": m.run_id,
+                    "url": run_url,
+                    "brand_name": m.brand_name,
+                }
+
+        items = []
+        for r in page_rows:
+            key = _cluster_key(r.name)
+            siblings = clusters[key]
+            s = samples.get(r.sample_id) or {}
+            items.append({
+                "name": r.name,
+                "mentions": int(r.mentions),
+                "pages": int(r.pages),
+                "cluster_key": key,
+                "cluster_size": len(siblings),
+                "cluster_variants": (
+                    sorted(
+                        ({"name": x.name, "mentions": int(x.mentions),
+                          "pages": int(x.pages)} for x in siblings),
+                        key=lambda d: -d["mentions"],
+                    )
+                    if len(siblings) > 1 else []
+                ),
+                "sample_surface": s.get("surface_text"),
+                "sample_snippet": s.get("snippet"),
+                "sample_run_id": s.get("run_id"),
+                "sample_url": s.get("url"),
+                # For products, which brand the extractor filed it under.
+                "brand_name": s.get("brand_name") if kind == "product" else None,
+            })
+
+    return {
+        "kind": kind,
+        "scope": scope,
+        "sort": sort,
+        "q": q,
+        "total": total,
+        "totals": totals,
+        "limit": limit,
+        "offset": offset,
+        "items": items,
+    }
 
 
 @router.get("/by-url")

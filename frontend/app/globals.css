@@ -309,9 +309,15 @@ body {
   box-shadow: var(--cx-shadow);
 }
 
-/* Gradient primary button */
+/* Gradient primary button.
+   The fallback matters: --cx-gradient is declared on .cx-scope, and antd
+   renders Drawers/Modals in a portal on document.body — OUTSIDE that wrapper.
+   Without a fallback the custom property resolves to nothing, so a gradient
+   button in a portal renders with no background, no border and white text:
+   invisible. Prefer also putting rootClassName="cx-scope …" on the portal,
+   but never rely on it alone. */
 .cx-btn-gradient.ant-btn {
-  background-image: var(--cx-gradient) !important;
+  background-image: var(--cx-gradient, linear-gradient(135deg, #60a5fa 0%, #2563eb 48%, #1e3a8a 100%)) !important;
   color: #ffffff !important; border: none !important;
 }
 .cx-btn-gradient.ant-btn:hover,
