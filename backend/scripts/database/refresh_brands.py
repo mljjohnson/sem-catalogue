@@ -134,7 +134,7 @@ def _load_map(session) -> dict[str, dict]:
     return out
 
 
-def _fetch_latest_runs(session, since_hours: int | None, id_chunk: int = 300) -> list[tuple[int, str, list]]:
+def _fetch_latest_runs(session, since_hours: int | None, id_chunk: int = 300) -> list[tuple[int, str, list, list | None]]:
     """Two-phase fetch resilient to VPN drops (MySQL 2013).
 
     Phase 1 pulls just id+url for the latest run per URL. It MUST NOT touch the
@@ -163,39 +163,67 @@ def _fetch_latest_runs(session, since_hours: int | None, id_chunk: int = 300) ->
     ids = list(url_by_id.keys())
     print(f"  phase 1: {len(ids)} latest-run ids to fetch cards for")
 
-    out: list[tuple[int, str, list]] = []
+    out: list[tuple[int, str, list, list | None]] = []
     n_chunks = (len(ids) + id_chunk - 1) // id_chunk
     for i in range(0, len(ids), id_chunk):
         chunk_ids = ids[i:i + id_chunk]
         placeholders = ",".join(f":id{j}" for j in range(len(chunk_ids)))
         p = {f"id{j}": v for j, v in enumerate(chunk_ids)}
-        for rid, cards in session.execute(sa.text(
-            f"SELECT id, cards FROM content_beta_runs WHERE id IN ({placeholders})"
+        # debug.brands rides along (tiny array) so the caller can detect runs
+        # whose denormalised brand summary is out of sync with the cards —
+        # e.g. a past brand overwrite that predates the summary resync below.
+        for rid, cards, dbg_brands in session.execute(sa.text(
+            f"SELECT id, cards, JSON_EXTRACT(debug, '$.brands') "
+            f"FROM content_beta_runs WHERE id IN ({placeholders})"
         ), p).fetchall():
             arr = cards if isinstance(cards, list) else json.loads(cards or "[]")
             if not arr:
                 continue  # empty-card run; cheap to skip here (see Phase 1 note)
-            out.append((rid, url_by_id.get(rid), arr))
+            if dbg_brands is not None and not isinstance(dbg_brands, list):
+                try:
+                    dbg_brands = json.loads(dbg_brands)
+                except (TypeError, ValueError):
+                    dbg_brands = None
+            out.append((rid, url_by_id.get(rid), arr, dbg_brands if isinstance(dbg_brands, list) else None))
         ci = i // id_chunk + 1
         if ci % 10 == 0 or ci == n_chunks:
             print(f"  phase 2: fetched cards for {min(i + id_chunk, len(ids))}/{len(ids)} runs")
     return out
 
 
-def _apply_card_updates(session, updates: list[tuple[int, str]], batch: int, max_retries: int = 4) -> int:
+def _apply_card_updates(session, updates: list[tuple[int, str | None, str]], batch: int, max_retries: int = 4) -> int:
+    """Write updates back. Each item is (run_id, cards_json | None, brands_json).
+
+    cards_json is None when only the denormalised debug.brands summary needs
+    resyncing (cards unchanged). debug.brands is ALWAYS rewritten alongside a
+    cards write — the consumer /pages brand facet reads debug.brands, so a
+    brand_name overwrite that skips the summary leaves the facet offering
+    values (old product-name-as-brand strings) that match zero pages."""
     import sqlalchemy as sa
     from sqlalchemy.exc import OperationalError
 
     applied, total = 0, len(updates)
     n_chunks = (total + batch - 1) // batch
-    stmt = sa.text("UPDATE content_beta_runs SET cards = :cards WHERE id = :id")
+    stmt_cards = sa.text(
+        "UPDATE content_beta_runs SET cards = :cards, "
+        "debug = JSON_SET(COALESCE(debug, JSON_OBJECT()), '$.brands', CAST(:brands AS JSON)) "
+        "WHERE id = :id"
+    )
+    stmt_debug_only = sa.text(
+        "UPDATE content_beta_runs SET "
+        "debug = JSON_SET(COALESCE(debug, JSON_OBJECT()), '$.brands', CAST(:brands AS JSON)) "
+        "WHERE id = :id"
+    )
     for ci in range(n_chunks):
         chunk = updates[ci * batch:(ci + 1) * batch]
         backoff = 2.0
         for attempt in range(max_retries):
             try:
-                for run_id, cards_json in chunk:
-                    session.execute(stmt, {"cards": cards_json, "id": run_id})
+                for run_id, cards_json, brands_json in chunk:
+                    if cards_json is not None:
+                        session.execute(stmt_cards, {"cards": cards_json, "brands": brands_json, "id": run_id})
+                    else:
+                        session.execute(stmt_debug_only, {"brands": brands_json, "id": run_id})
                 session.commit()
                 applied += len(chunk)
                 break
@@ -274,7 +302,7 @@ def run_brand_refresh(
 
         # raw string per norm_key (for the LLM input / upsert raw_input)
         seen_raw: dict[str, str] = {}
-        for _rid, _url, arr in rows:
+        for _rid, _url, arr, _dbg_brands in rows:
             for c in arr:
                 bn, pn = c.get("brand_name"), c.get("product_name")
                 if _norm_eq(bn) and _norm_eq(bn) == _norm_eq(pn):
@@ -311,10 +339,16 @@ def run_brand_refresh(
                 upserted = _upsert_overrides(session, new_rows)
                 print(f"upserted {upserted} new brand_overrides rows")
 
-        # 4) apply the map to cards
+        # 4) apply the map to cards + keep the denormalised debug.brands summary
+        # in sync. The /pages brand facet reads debug.brands (never the cards
+        # blob), so every brand_name overwrite must resync it — and runs whose
+        # summary is ALREADY stale (overwritten by an earlier pass that skipped
+        # the resync) self-heal here even when no new overwrite applies.
+        from app.utils.facet_names import card_brands as _card_brands
+
         overwrite_rows, flag_rows, updates = [], [], []
-        n_overwrite = n_flag = n_cta_ignored = n_unresolved = 0
-        for run_id, url, arr in rows:
+        n_overwrite = n_flag = n_cta_ignored = n_unresolved = n_brands_synced = 0
+        for run_id, url, arr, dbg_brands in rows:
             changed = False
             for c in arr:
                 bn, pn = c.get("brand_name"), c.get("product_name")
@@ -338,8 +372,16 @@ def run_brand_refresh(
                     c["brand_name"] = clean
                     changed = True
                     n_overwrite += 1
-            if changed:
-                updates.append((run_id, json.dumps(arr, ensure_ascii=False)))
+            expected_brands = _card_brands(arr)  # post-overwrite, extraction-time logic
+            brands_stale = dbg_brands != expected_brands
+            if changed or brands_stale:
+                if brands_stale and not changed:
+                    n_brands_synced += 1
+                updates.append((
+                    run_id,
+                    json.dumps(arr, ensure_ascii=False) if changed else None,
+                    json.dumps(expected_brands, ensure_ascii=False),
+                ))
 
     # report CSVs (always written)
     with open(backup, "w", newline="", encoding="utf-8-sig") as f:
@@ -355,6 +397,7 @@ def run_brand_refresh(
     print(f"flagged (not a brand)    : {n_flag}       -> flags:  {flags}")
     print(f"CTA not-a-brand ignored  : {n_cta_ignored}")
     print(f"unresolved (no map entry): {n_unresolved}")
+    print(f"stale debug.brands resync: {n_brands_synced} (facet summary out of sync with cards)")
     print(f"runs needing a DB update : {len(updates)}")
 
     stats = {
@@ -363,6 +406,7 @@ def run_brand_refresh(
         "unseen_strings": len(unseen_keys), "upserted": upserted,
         "overwrites": n_overwrite, "flagged": n_flag,
         "cta_ignored": n_cta_ignored, "unresolved": n_unresolved,
+        "brands_synced": n_brands_synced,
         "runs_to_update": len(updates), "applied": 0,
         "backup": backup, "flags": flags,
     }

@@ -75,23 +75,33 @@ def load_mapping(path: Path) -> dict[str, str]:
     return m
 
 
-def _apply_updates(session, updates: list[tuple[int, str]], chunk_size: int, max_retries: int = 4) -> int:
-    """Write [(run_id, cards_json)] back to content_beta_runs.cards, committing in
-    batches. Retries a batch on MySQL 1205 (lock wait timeout) with backoff."""
+def _apply_updates(session, updates: list[tuple[int, str, str]], chunk_size: int, max_retries: int = 4) -> int:
+    """Write [(run_id, cards_json, brands_json)] back to content_beta_runs,
+    committing in batches. Retries a batch on MySQL 1205 (lock wait timeout)
+    with backoff.
+
+    debug.brands is rewritten in the SAME statement as cards: the /pages brand
+    facet reads the denormalised debug.brands summary (never the cards blob),
+    so overwriting card brand_names without resyncing it leaves the facet
+    offering stale product-name-as-brand values that match zero pages."""
     import sqlalchemy as sa
     from sqlalchemy.exc import OperationalError
 
     applied = 0
     total = len(updates)
     n_chunks = (total + chunk_size - 1) // chunk_size
-    stmt = sa.text("UPDATE content_beta_runs SET cards = :cards WHERE id = :id")
+    stmt = sa.text(
+        "UPDATE content_beta_runs SET cards = :cards, "
+        "debug = JSON_SET(COALESCE(debug, JSON_OBJECT()), '$.brands', CAST(:brands AS JSON)) "
+        "WHERE id = :id"
+    )
     for ci in range(n_chunks):
         chunk = updates[ci * chunk_size:(ci + 1) * chunk_size]
         backoff = 2.0
         for attempt in range(max_retries):
             try:
-                for run_id, cards_json in chunk:
-                    session.execute(stmt, {"cards": cards_json, "id": run_id})
+                for run_id, cards_json, brands_json in chunk:
+                    session.execute(stmt, {"cards": cards_json, "brands": brands_json, "id": run_id})
                 session.commit()
                 applied += len(chunk)
                 break
@@ -134,7 +144,7 @@ def main() -> None:
 
     overwrite_rows: list[list] = []   # backup CSV: what we changed (or would)
     flag_rows: list[list] = []        # flag CSV: non-CTA not-a-brand cards
-    updates: list[tuple[int, str]] = []  # (run_id, new cards json) for runs that changed
+    updates: list[tuple[int, str, str]] = []  # (run_id, new cards json, resynced debug.brands json)
 
     n_runs = n_cards_bp = n_overwrite = n_flag = n_cta_ignored = n_blank = n_unmapped = 0
     unmapped_strings: set[str] = set()
@@ -186,7 +196,12 @@ def main() -> None:
                     changed = True
                     n_overwrite += 1
             if changed:
-                updates.append((run_id, json.dumps(arr, ensure_ascii=False)))
+                from app.utils.facet_names import card_brands as _card_brands
+                updates.append((
+                    run_id,
+                    json.dumps(arr, ensure_ascii=False),
+                    json.dumps(_card_brands(arr), ensure_ascii=False),
+                ))
 
     # Always write the report CSVs (pure output; useful in dry run and apply).
     with open(args.backup, "w", newline="", encoding="utf-8-sig") as f:

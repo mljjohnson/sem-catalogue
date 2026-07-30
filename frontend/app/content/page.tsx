@@ -8,9 +8,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Card, Typography, Input, Select, Button, Space, Tag, Tooltip, Table,
   Pagination, ConfigProvider, Popover, Divider, Checkbox, Modal, Spin, Empty,
-  message,
+  Switch, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import type { DefaultOptionType } from "antd/es/select";
 import axios from "axios";
 import { getApiBase } from "@/src/lib/api";
 import {
@@ -53,6 +54,20 @@ type Page = {
   // (capped) list of matching cards on this page, plus the uncapped total.
   matched_products?: MatchedProduct[];
   matched_products_total?: number;
+  // Editorial mentions: latest completed mention run for this URL (null = none).
+  mention_run_id?: number | null;
+  mention_count?: number | null;
+  // Present only when the "components + mentions" search scope is on AND the
+  // brand/product filter matched editorial mentions on this page.
+  matched_mentions?: MatchedMention[];
+  matched_mentions_total?: number;
+};
+
+type MatchedMention = {
+  kind: string | null;
+  brand_name: string | null;
+  product_name: string | null;
+  count: number;
 };
 
 type Facets = {
@@ -62,6 +77,10 @@ type Facets = {
   page_types: string[];
   networks: string[];
   brands?: string[];
+  // Distinct brand names from the latest editorial-mention runs — offered in
+  // the Brand dropdown (as a second option group) when the "also search
+  // article mentions" toggle inside the dropdown is on.
+  mention_brands?: string[];
 };
 
 type Region = "us" | "uk" | "ca" | "au" | "all";
@@ -78,12 +97,22 @@ type Filters = {
   product_id?: string;
   network?: string;
   affiliate_search?: string;
+  // "1" — brand/product search also matches editorial mentions ("components +
+  // mentions" scope). Off/undefined = components only (the default).
+  include_mentions?: string;
   sort?: string;
   limit: number;
   offset: number;
 };
 
 const REGIONS: Region[] = ["us", "uk", "ca", "au", "all"];
+
+// localStorage key for the facets seed cache. VERSIONED: bump the suffix
+// whenever server-side facet data is repaired in bulk (stale copies would
+// otherwise keep offering filter values that no longer match any page).
+// v2: 2026-07 debug.brands resync — removed product names (e.g. "Citi
+// Double Cash Card") that a brand-cleaning job had left in the brand facet.
+const FACETS_CACHE_KEY = "cx_pages_facets_v2";
 
 const DEFAULT_FILTERS: Filters = {
   vertical: [],
@@ -546,6 +575,7 @@ function filterParams(filters: Filters): URLSearchParams {
   if (filters.product_id) usp.set("product_id", filters.product_id);
   if (filters.network) usp.set("network", filters.network);
   if (filters.affiliate_search) usp.set("affiliate_search", filters.affiliate_search);
+  if (filters.include_mentions) usp.set("include_mentions", filters.include_mentions);
   if (filters.component_filters.length) usp.set("component_filters", filters.component_filters.join(","));
   return usp;
 }
@@ -574,7 +604,7 @@ function buildUrlsUrl(filters: Filters): string {
 const FILTER_URL_KEYS = [
   "search", "vertical", "primary_category", "page_type_exclude", "region",
   "brand_name", "product_search", "product_id", "network", "affiliate_search",
-  "component_filters", "sort", "limit", "offset",
+  "include_mentions", "component_filters", "sort", "limit", "offset",
 ];
 
 function buildBrowserQS(filters: Filters): string {
@@ -622,6 +652,7 @@ function parseFilters(sp: URLSearchParams): Filters {
     product_id: sp.get("product_id") || undefined,
     network: sp.get("network") || undefined,
     affiliate_search: sp.get("affiliate_search") || undefined,
+    include_mentions: sp.get("include_mentions") || undefined,
     sort: sp.get("sort") || "recent",
     limit: Number.isFinite(limit) && limit > 0 ? limit : 50,
     offset: Number.isFinite(offset) && offset >= 0 ? offset : 0,
@@ -651,6 +682,7 @@ function normalizeSavedFilters(raw: unknown): Filters {
     product_id: str(r.product_id),
     network: str(r.network),
     affiliate_search: str(r.affiliate_search),
+    include_mentions: str(r.include_mentions),
     sort: str(r.sort) || "recent",
     limit: typeof r.limit === "number" && r.limit > 0 ? r.limit : 50,
     offset: 0,
@@ -707,10 +739,14 @@ function ContentBetaPagesInner() {
   // /pages/facets. They barely change, so seed the dropdowns instantly from the
   // last-cached copy (localStorage) to avoid the empty-flash on every load, then
   // refresh from the API in the background. Frontend-only — no backend change.
+  // Key is versioned: bump it when the server-side facet data has been repaired
+  // (e.g. the 2026-07 debug.brands resync that removed product names from the
+  // brand facet) so every existing browser discards its pre-repair copy instead
+  // of showing stale values until the slow background refresh lands.
   const [facets, setFacets] = React.useState<Facets>(() => {
     if (typeof window !== "undefined") {
       try {
-        const cached = window.localStorage.getItem("cx_pages_facets");
+        const cached = window.localStorage.getItem(FACETS_CACHE_KEY);
         if (cached) return JSON.parse(cached) as Facets;
       } catch { /* ignore malformed cache */ }
     }
@@ -826,6 +862,7 @@ function ContentBetaPagesInner() {
   if (filters.product_id) activeChips.push({ key: "product_id", label: `Product ID: ${filters.product_id}`, onClose: () => { setFilter({ product_id: undefined }); setResetKey((k) => k + 1); } });
   if (filters.network) activeChips.push({ key: "network", label: `Network: ${filters.network}`, onClose: () => setFilter({ network: undefined }) });
   if (filters.affiliate_search) activeChips.push({ key: "affiliate_search", label: `Affiliate link: ${filters.affiliate_search}`, onClose: () => { setFilter({ affiliate_search: undefined }); setResetKey((k) => k + 1); } });
+  if (filters.include_mentions && (filters.brand_name.length || filters.product_search.length)) activeChips.push({ key: "include_mentions", label: "Searching components + article mentions", onClose: () => setFilter({ include_mentions: undefined }) });
   if (filters.component_filters.length) {
     const names = filters.component_filters.map((t) => COMPONENT_LABELS[t] || t).join(", ");
     activeChips.push({ key: "component_filters", label: `Components: ${names}`, onClose: () => setFilter({ component_filters: [] }) });
@@ -850,9 +887,11 @@ function ContentBetaPagesInner() {
   }, [filters]);
 
   React.useEffect(() => {
+    // Evict superseded cache versions (see FACETS_CACHE_KEY).
+    try { window.localStorage.removeItem("cx_pages_facets"); } catch { /* disabled storage */ }
     axios.get(`${getApiBase()}/content-api/pages/facets`).then((r) => {
       setFacets(r.data);
-      try { window.localStorage.setItem("cx_pages_facets", JSON.stringify(r.data)); } catch { /* quota / disabled storage */ }
+      try { window.localStorage.setItem(FACETS_CACHE_KEY, JSON.stringify(r.data)); } catch { /* quota / disabled storage */ }
     }).catch(() => {});
   }, []);
 
@@ -899,6 +938,7 @@ function ContentBetaPagesInner() {
   // (10k+ distinct names — too many to ship in the facets payload). Debounced,
   // min 2 chars, stale responses discarded by sequence number.
   const [productOptions, setProductOptions] = React.useState<string[]>([]);
+  const [productMentionOptions, setProductMentionOptions] = React.useState<string[]>([]);
   const [productSearching, setProductSearching] = React.useState(false);
   const productSearchTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const productSearchSeq = React.useRef(0);
@@ -907,6 +947,7 @@ function ContentBetaPagesInner() {
     const query = q.trim();
     if (query.length < 2) {
       setProductOptions([]);
+      setProductMentionOptions([]);
       setProductSearching(false);
       return;
     }
@@ -914,22 +955,94 @@ function ContentBetaPagesInner() {
     productSearchTimer.current = setTimeout(async () => {
       const seq = ++productSearchSeq.current;
       try {
-        const res = await axios.get(`${getApiBase()}/content-api/pages/facets/products`, { params: { q: query } });
-        if (seq === productSearchSeq.current) setProductOptions(res.data?.products || []);
+        const params: Record<string, string> = { q: query };
+        if (filters.include_mentions) params.include_mentions = "1";
+        const res = await axios.get(`${getApiBase()}/content-api/pages/facets/products`, { params });
+        if (seq === productSearchSeq.current) {
+          setProductOptions(res.data?.products || []);
+          setProductMentionOptions(res.data?.mention_products || []);
+        }
       } catch {
-        if (seq === productSearchSeq.current) setProductOptions([]);
+        if (seq === productSearchSeq.current) {
+          setProductOptions([]);
+          setProductMentionOptions([]);
+        }
       } finally {
         if (seq === productSearchSeq.current) setProductSearching(false);
       }
     }, 250);
-  }, []);
-  const productSelectOptions = React.useMemo(() => {
+  }, [filters.include_mentions]);
+  const productSelectOptions = React.useMemo<DefaultOptionType[]>(() => {
     // Keep currently-selected values in the option list so their tags render
     // even after the search text (and therefore productOptions) has moved on.
     const s = new Set(productOptions);
     filters.product_search.forEach((v) => s.add(v));
-    return Array.from(s).map((v) => ({ label: v, value: v }));
-  }, [productOptions, filters.product_search]);
+    const components = Array.from(s).map((v) => ({ label: v, value: v }));
+    // Mentions mode: mention product names come back as a separate list —
+    // render them as a second option group so it's obvious which names are
+    // catalogued components vs editorial article mentions.
+    if (filters.include_mentions && productMentionOptions.length) {
+      const compFolds = new Set(Array.from(s).map(foldName));
+      const mentions = productMentionOptions
+        .filter((v) => !compFolds.has(foldName(v)))
+        .map((v) => ({ label: v, value: v }));
+      if (mentions.length) {
+        return [
+          { label: "Components", options: components },
+          { label: "Article mentions", options: mentions },
+        ];
+      }
+    }
+    return components;
+  }, [productOptions, productMentionOptions, filters.product_search, filters.include_mentions]);
+  // Brand dropdown options: flat component-brand list normally; grouped
+  // Components / Article mentions when the in-dropdown mentions toggle is on.
+  const brandSelectOptions = React.useMemo<DefaultOptionType[]>(() => {
+    const components = (facets.brands || []).map((b) => ({ label: b, value: b }));
+    if (!filters.include_mentions) return components;
+    const compFolds = new Set((facets.brands || []).map(foldName));
+    const mentions = (facets.mention_brands || [])
+      .filter((b) => !compFolds.has(foldName(b)))
+      .map((b) => ({ label: b, value: b }));
+    if (!mentions.length) return components;
+    return [
+      { label: "Components", options: components },
+      { label: "Article mentions", options: mentions },
+    ];
+  }, [facets.brands, facets.mention_brands, filters.include_mentions]);
+  // Shared dropdown header for the Brand + Product selects: component search
+  // is always on (the default); switching the toggle on additionally searches
+  // editorial article mentions and unlocks the mention-name option groups.
+  const mentionsDropdownHeader = React.useCallback(
+    (menu: React.ReactNode) => (
+      <>
+        <div
+          style={{
+            padding: "4px 12px 6px", borderBottom: "1px solid #f0f0f0",
+            display: "flex", alignItems: "center", gap: 8, cursor: "pointer",
+          }}
+          // Keep the select focused so interacting with the toggle doesn't
+          // close the dropdown (standard AntD popupRender guard).
+          onMouseDown={(e) => e.preventDefault()}
+          // Whole row toggles, not just the small switch hit-target.
+          onClick={() => setFilter({ include_mentions: filters.include_mentions ? undefined : "1" })}
+        >
+          <Switch
+            size="small"
+            checked={!!filters.include_mentions}
+            onChange={(checked) => setFilter({ include_mentions: checked ? "1" : undefined })}
+            // The switch toggles itself; don't let the click bubble to the
+            // row handler (which would toggle straight back).
+            onClick={(_, e) => e.stopPropagation()}
+          />
+          <span style={{ fontSize: 12 }}>Also search article mentions</span>
+        </div>
+        {menu}
+      </>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filters.include_mentions],
+  );
 
   // Filters serialized for round-trip: passed as a `return` param on report
   // links so the report page's back-link restores the exact filter state.
@@ -941,6 +1054,12 @@ function ContentBetaPagesInner() {
   // wants to see WHICH products matched without opening the page report.
   const showMatchedProducts =
     filters.brand_name.length > 0 || filters.product_search.length > 0 || !!filters.product_id;
+  // "Components + mentions" search scope is only meaningful while a brand or
+  // product filter is active — that's when the backend OR-matches editorial
+  // mentions and returns matched_mentions. The Mentions column follows the
+  // same rule as the matched-products column: hidden until relevant.
+  const mentionsInScope =
+    !!filters.include_mentions && (filters.brand_name.length > 0 || filters.product_search.length > 0);
   const matchedLabel = (m: MatchedProduct) => m.product_name || m.brand_name || m.item_id || "?";
   const matchedTooltip = (m: MatchedProduct) => {
     const parts: string[] = [];
@@ -950,14 +1069,18 @@ function ContentBetaPagesInner() {
     if (m.item_id) s += ` (PID ${m.item_id})`;
     return s;
   };
+  const mentionLabel = (m: MatchedMention) => m.product_name || m.brand_name || "?";
   const matchedProductsColumn: ColumnsType<Page>[number] = {
-    title: "Matching products",
+    // With mentions in scope a row can match via components, article mentions,
+    // or both — green tags = components, amber tags = mentions in the article.
+    title: mentionsInScope ? "Matches" : "Matching products",
     key: "matched_products",
     width: 220,
     render: (_: unknown, r: Page) => {
       const mp = r.matched_products || [];
       const total = r.matched_products_total ?? mp.length;
-      if (!mp.length) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
+      const mm = mentionsInScope ? (r.matched_mentions || []) : [];
+      if (!mp.length && !mm.length) return <Text type="secondary" style={{ fontSize: 11 }}>—</Text>;
       const overflow = mp.slice(3).map(matchedLabel);
       const beyondCap = total - mp.length;
       if (beyondCap > 0) overflow.push(`… +${beyondCap} more`);
@@ -973,6 +1096,18 @@ function ContentBetaPagesInner() {
           {total > 3 && (
             <Tooltip title={overflow.join(", ")}>
               <Tag style={{ fontSize: 10, margin: 0, color: "#166534", background: "transparent", borderColor: "#bbf7d0" }}>+{total - 3}</Tag>
+            </Tooltip>
+          )}
+          {mm.slice(0, 2).map((m: MatchedMention, i: number) => (
+            <Tooltip key={`mm-${i}`} title={`${mentionLabel(m)} — mentioned ${m.count}× in the article text`}>
+              <Tag style={{ fontSize: 10, margin: 0, color: "#9a3412", background: "#fff7ed", borderColor: "#fed7aa", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {mentionLabel(m)} ·{m.count}
+              </Tag>
+            </Tooltip>
+          ))}
+          {mm.length > 2 && (
+            <Tooltip title={mm.slice(2).map((m) => `${mentionLabel(m)} ×${m.count}`).join(", ")}>
+              <Tag style={{ fontSize: 10, margin: 0, color: "#9a3412", background: "transparent", borderColor: "#fed7aa" }}>+{mm.length - 2}</Tag>
             </Tooltip>
           )}
         </Space>
@@ -1078,6 +1213,29 @@ function ContentBetaPagesInner() {
       align: "center",
       render: (n: number) => <Text style={{ fontSize: 12 }}>{n}</Text>,
     },
+    // Hidden until mentions are actually in the search scope (same pattern as
+    // the matched-products column): total mention count linking to the
+    // highlight view for the page's latest completed mentions run.
+    ...(mentionsInScope ? ([{
+      title: "Mentions",
+      key: "mentions",
+      width: 84,
+      align: "center",
+      render: (_: any, r: Page) =>
+        r.mention_run_id != null ? (
+          <Tooltip title="Open mentions highlight view">
+            <Link
+              href={`/content/mentions/highlight/${r.mention_run_id}`}
+              style={{ fontSize: 12, color: "#1d4ed8", fontWeight: 600 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {r.mention_count ?? "view"}
+            </Link>
+          </Tooltip>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 11 }}>—</Text>
+        ),
+    }] as ColumnsType<Page>) : []),
     {
       title: "Sessions",
       dataIndex: "sessions",
@@ -1312,10 +1470,13 @@ function ContentBetaPagesInner() {
                 value={filters.brand_name}
                 onChange={(vals: string[]) => setFilter({ brand_name: vals })}
                 // Punctuation-insensitive search so "us bank" finds "U.S. Bank".
+                // Group headers have no value — never match them.
                 filterOption={(input, option) =>
-                  foldName(String(option?.value ?? "")).includes(foldName(input))
+                  option?.value != null &&
+                  foldName(String(option.value)).includes(foldName(input))
                 }
-                options={(facets.brands || []).map((b) => ({ label: b, value: b }))}
+                popupRender={mentionsDropdownHeader}
+                options={brandSelectOptions}
               />
             </div>
             <div style={{ gridColumn: "span 3" }}>
@@ -1328,7 +1489,21 @@ function ContentBetaPagesInner() {
                 onChange={(vals: string[]) => setFilter({ product_search: vals })}
                 onSearch={onProductSearch}
                 filterOption={false}
-                notFoundContent={productSearching ? <Spin size="small" /> : null}
+                // Never null: with zero options AND null notFoundContent,
+                // rc-select doesn't mount the dropdown popup at all, which
+                // would make the "Also search article mentions" checkbox
+                // header unreachable until the user types. A hint keeps the
+                // popup openable on plain click.
+                notFoundContent={
+                  productSearching ? (
+                    <Spin size="small" />
+                  ) : (
+                    <div style={{ padding: "4px 8px", color: "#8c8c8c", fontSize: 12 }}>
+                      Type to search product names
+                    </div>
+                  )
+                }
+                popupRender={mentionsDropdownHeader}
                 options={productSelectOptions}
               />
             </div>

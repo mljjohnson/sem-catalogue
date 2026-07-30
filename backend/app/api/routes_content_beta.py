@@ -285,86 +285,19 @@ def _scrub_junk_item_ids(cards: list[dict[str, Any]]) -> int:
     return scrubbed
 
 
-# Ranked-list prefix ("1 Chase", "2. Amex", "#3) Discover") occasionally
-# captured at the front of brand/product names. The lookahead keeps genuinely
-# numeric names: "1 800 Flowers" (next token is a digit), "7-Eleven" / "23andMe"
-# (no whitespace after the number). Mirrored in scripts/backfill_run_networks.py.
-_RANK_PREFIX_RE = re.compile(r"^#?\d{1,2}(?:[.):]\s*|\s+)(?=\D)")
-_CORP_SUFFIXES = ("inc.", "co.", "corp.", "ltd.", "llc.", "l.l.c.", "p.c.", "jr.", "sr.")
-# Trademark-ish symbols make "SoFi®" and "SoFi" (and "SoFi ®") read as separate
-# brands in the dropdown. Strip them for facet purposes; raw card values keep
-# the symbol.
-_TM_CHARS_RE = re.compile(r"[®™℠©]")
-_MULTI_SPACE_RE = re.compile(r"\s{2,}")
-
-
-def _clean_facet_name(s: str) -> str:
-    """Normalise a brand/product name for facet purposes: drop trademark
-    symbols (so "SoFi®" == "SoFi") and strip list-rank prefixes extraction
-    sometimes captures ("1. Chase" -> "Chase"). Applied BOTH when computing
-    debug.brands/products summaries and when matching the brand/product filters
-    against cards, so dropdown values keep matching the underlying (uncleaned)
-    card values."""
-    s = _TM_CHARS_RE.sub("", s or "")
-    s = _MULTI_SPACE_RE.sub(" ", s).strip()
-    return _RANK_PREFIX_RE.sub("", s).strip() or s
-
-
-def _is_junk_facet_name(s: str) -> bool:
-    """True for values that are clearly NOT brand/product names — footnote /
-    disclaimer / source lines that carry data-ecom-product markup for click
-    tracking ("* Applies an age-based deductible", "*Source Finviz; ...",
-    "Starting prices based on current promotion."). Conservative: only drop
-    what no user would ever pick from the brand dropdown."""
-    if s.startswith(("*", "†", "‡")):
-        return True
-    if not any(ch.isalpha() for ch in s):
-        return True
-    if len(s) > 80:
-        return True
-    # Sentence-like: ends in punctuation with several words — but keep company
-    # suffixes ("All Good Plumbing, Inc.", "Warren C. Dean, Jr.").
-    if s.endswith((".", "!", "?")) and len(s.split()) >= 4 and not s.casefold().endswith(_CORP_SUFFIXES):
-        return True
-    return False
-
-
-def _card_brands(cards: list[dict[str, Any]]) -> list[str]:
-    """Distinct brand names present across a run's cards.
-
-    Denormalised onto the run's debug at catalogue time (alongside networks /
-    card_type_counts) so the consumer /pages brand facet can offer a dropdown of
-    real brand values WITHOUT loading the cards blob over the VPN.
-
-    Hygiene (mirrored in scripts/backfill_run_networks.py): cta_builder cards
-    are skipped (their brand/product slots hold the CTA label, e.g. "Business
-    Insurance Made Simple"), rank prefixes are stripped, and footnote-ish junk
-    is dropped — see _clean_facet_name / _is_junk_facet_name."""
-    seen: dict[str, str] = {}
-    for c in cards or []:
-        if _card_type_norm(c) == "cta_builder":
-            continue
-        b = _clean_facet_name(c.get("brand_name") or "")
-        if b and not _is_junk_facet_name(b):
-            seen.setdefault(b.casefold(), b)
-    return sorted(seen.values(), key=str.casefold)
-
-
-def _card_product_names(cards: list[dict[str, Any]]) -> list[str]:
-    """Distinct product names present across a run's cards.
-
-    Denormalised onto the run's debug at catalogue time so the product-name
-    typeahead (/pages/facets/products) can search real product values without
-    the cards blob. Same hygiene as _card_brands (cta_builder skipped, rank
-    prefixes stripped, footnote junk dropped)."""
-    seen: dict[str, str] = {}
-    for c in cards or []:
-        if _card_type_norm(c) == "cta_builder":
-            continue
-        p = _clean_facet_name(c.get("product_name") or "")
-        if p and not _is_junk_facet_name(p):
-            seen.setdefault(p.casefold(), p)
-    return sorted(seen.values(), key=str.casefold)
+# Facet-name hygiene + debug.brands/products summary computation lives in
+# app.utils.facet_names (dependency-light) so maintenance scripts that resync
+# the summaries after mutating cards (refresh_brands.py,
+# apply_cleaned_brands_to_db.py) can import the EXACT same logic without
+# dragging in FastAPI. Aliased to the historical underscore names used
+# throughout this module.
+from app.utils.facet_names import (  # noqa: E402
+    card_brands as _card_brands,
+    card_product_names as _card_product_names,
+    card_type_norm as _card_type_norm,
+    clean_facet_name as _clean_facet_name,
+    is_junk_facet_name as _is_junk_facet_name,
+)
 
 
 def _grouped_pid_rows(
@@ -3397,14 +3330,6 @@ def _selected_component_types(component_filters: Optional[str]) -> set[str]:
     return {ct for tok, ct in _KNOWN_COMPONENTS.items() if tok in tokens}
 
 
-def _card_type_norm(card: dict) -> str:
-    """Normalise a card's card_type (collapse table_widget mob/desk variants)."""
-    ct = (card.get("card_type") or "").strip()
-    if ct.startswith("table_widget"):
-        ct = "table_widget"
-    return ct
-
-
 def _cards_in_scope(cards: list[dict], selected_types: set[str]) -> list[dict]:
     """When a positive component filter is set, brand/product/affiliate matching
     is scoped to cards of the selected component type(s); otherwise all cards."""
@@ -3595,6 +3520,195 @@ def _apply_page_scope_filters(
     return base
 
 
+def _mention_info_by_url(urls: list[str]) -> dict[str, dict]:
+    """Latest COMPLETE mention run per URL, keyed by trailing-slash-normalised
+    URL. Two bounded queries regardless of page count (the mention_runs table is
+    small); count uses the run's occurrence total (the number the mentions UI
+    treats as canonical) with a mentions-row fallback, matching /mentions-api.
+    """
+    if not urls:
+        return {}
+    from app.api.routes_mentions import ensure_mention_tables  # noqa: PLC0415
+    from app.models.mentions import Mention, MentionRun  # noqa: PLC0415
+
+    ensure_mention_tables()
+    norm = {(u or "").rstrip("/") for u in urls}
+    with get_session() as session:
+        latest = (
+            select(MentionRun.url, func.max(MentionRun.id).label("max_id"))
+            .where(MentionRun.status == "complete")
+            .group_by(MentionRun.url)
+            .subquery()
+        )
+        runs = [
+            r for r in session.execute(
+                select(MentionRun.id, MentionRun.url, MentionRun.debug)
+                .join(latest, latest.c.max_id == MentionRun.id)
+            ).all()
+            if (r.url or "").rstrip("/") in norm
+        ]
+        counts: dict[int, int] = {}
+        ids = [r.id for r in runs]
+        if ids:
+            for run_id, n in session.execute(
+                select(Mention.run_id, func.count())
+                .where(Mention.run_id.in_(ids))
+                .group_by(Mention.run_id)
+            ).all():
+                counts[run_id] = n
+    out: dict[str, dict] = {}
+    for r in runs:
+        occ = ((r.debug or {}).get("occurrences") or {}).get("total")
+        n = occ if isinstance(occ, int) and occ > 0 else counts.get(r.id, 0)
+        out[(r.url or "").rstrip("/")] = {"run_id": r.id, "count": n}
+    return out
+
+
+def _parse_has_mentions(raw: Optional[str]) -> Optional[bool]:
+    v = (raw or "").strip().lower()
+    if v in ("yes", "true", "1", "with"):
+        return True
+    if v in ("no", "false", "0", "without"):
+        return False
+    return None
+
+
+def _parse_include_mentions(raw: Optional[str]) -> bool:
+    """Truthy check for the include_mentions search-scope param."""
+    return (raw or "").strip().lower() in ("1", "true", "yes", "on", "mentions")
+
+
+def _mention_match_map(
+    urls: list[str],
+    *,
+    brand_set: set[str],
+    product_set: set[str],
+    cap: int = 15,
+) -> dict[str, dict]:
+    """For the given pages: which of the active brand/product filter values
+    appear as EDITORIAL MENTIONS (latest complete mention run per URL).
+
+    Backs the "components + mentions" search scope on /pages: components
+    (catalogued cards) and editorial mentions are two separate datasets, and
+    this is the bridge for the brand/product filters only. Names are matched
+    punctuation/spacing-insensitively via _fold_searchable on BOTH sides,
+    because mention brand names come from the self-growing mention_brands
+    dictionary and often differ from catalogue facet names in punctuation
+    ("U.S. Bank" vs "US Bank"). Semantics mirror the card guards: a brand
+    filter matches any mention whose brand_name folds equal, a product filter
+    any mention whose product_name folds equal.
+
+    Returns {url_norm: {"run_id", "brand_hit", "product_hit",
+    "matched": [{kind, brand_name, product_name, count}], "total"}} —
+    only URLs with at least one hit. Bounded: one latest-runs query plus
+    chunked grouped-count queries over the small mentions table.
+    """
+    if not urls or not (brand_set or product_set):
+        return {}
+    from app.api.routes_mentions import ensure_mention_tables  # noqa: PLC0415
+    from app.models.mentions import Mention, MentionRun  # noqa: PLC0415
+
+    ensure_mention_tables()
+    brand_folds = {_fold_searchable(v) for v in brand_set} - {""}
+    product_folds = {_fold_searchable(v) for v in product_set} - {""}
+    norm = {(u or "").rstrip("/") for u in urls}
+    out: dict[str, dict] = {}
+    with get_session() as session:
+        latest = (
+            select(MentionRun.url, func.max(MentionRun.id).label("max_id"))
+            .where(MentionRun.status == "complete")
+            .group_by(MentionRun.url)
+            .subquery()
+        )
+        run_url = {
+            r.id: (r.url or "").rstrip("/")
+            for r in session.execute(
+                select(MentionRun.id, MentionRun.url)
+                .join(latest, latest.c.max_id == MentionRun.id)
+            ).all()
+            if (r.url or "").rstrip("/") in norm
+        }
+        ids = list(run_url)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for run_id, kind, bname, pname, n in session.execute(
+                select(
+                    Mention.run_id, Mention.kind,
+                    Mention.brand_name, Mention.product_name,
+                    func.count(),
+                )
+                .where(Mention.run_id.in_(chunk))
+                .group_by(
+                    Mention.run_id, Mention.kind,
+                    Mention.brand_name, Mention.product_name,
+                )
+            ).all():
+                brand_hit = bool(brand_folds) and _fold_searchable(bname or "") in brand_folds
+                product_hit = bool(product_folds) and _fold_searchable(pname or "") in product_folds
+                if not (brand_hit or product_hit):
+                    continue
+                url_norm = run_url[run_id]
+                slot = out.setdefault(url_norm, {
+                    "run_id": run_id, "brand_hit": False, "product_hit": False,
+                    "matched": {}, "total": 0,
+                })
+                slot["brand_hit"] = slot["brand_hit"] or brand_hit
+                slot["product_hit"] = slot["product_hit"] or product_hit
+                key = (kind or "", (bname or "").casefold(), (pname or "").casefold())
+                cur = slot["matched"].get(key)
+                if cur is None:
+                    slot["matched"][key] = {
+                        "kind": kind, "brand_name": bname or None,
+                        "product_name": pname or None, "count": n,
+                    }
+                else:
+                    cur["count"] += n
+                slot["total"] += n
+    for slot in out.values():
+        entries = sorted(slot["matched"].values(), key=lambda e: -e["count"])
+        slot["matched"] = entries[:cap]
+    return out
+
+
+def _mention_facet_names() -> tuple[list[str], list[str]]:
+    """Distinct (brand, product) names from the LATEST complete mention run per
+    URL — the selectable values for the "+ article mentions" search mode in the
+    Brand/Product dropdowns. Scoped to latest-complete runs exactly like
+    _mention_match_map, so every offered name can actually produce a hit.
+    Small tables; two bounded DISTINCT queries."""
+    from app.api.routes_mentions import ensure_mention_tables  # noqa: PLC0415
+    from app.models.mentions import Mention, MentionRun  # noqa: PLC0415
+
+    ensure_mention_tables()
+    with get_session() as session:
+        latest = (
+            select(func.max(MentionRun.id).label("max_id"))
+            .where(MentionRun.status == "complete")
+            .group_by(MentionRun.url)
+            .subquery()
+        )
+        brand_rows = session.execute(
+            select(Mention.brand_name).distinct()
+            .join(latest, latest.c.max_id == Mention.run_id)
+            .where(Mention.brand_name.isnot(None))
+        ).scalars().all()
+        product_rows = session.execute(
+            select(Mention.product_name).distinct()
+            .join(latest, latest.c.max_id == Mention.run_id)
+            .where(Mention.product_name.isnot(None))
+        ).scalars().all()
+
+    def _dedup(vals: list[str]) -> list[str]:
+        seen: dict[str, str] = {}
+        for v in vals:
+            v = _clean_facet_name(v or "")
+            if v and not _is_junk_facet_name(v):
+                seen.setdefault(v.casefold(), v)
+        return sorted(seen.values(), key=str.casefold)
+
+    return _dedup(brand_rows), _dedup(product_rows)
+
+
 @router.get("/pages")
 def list_beta_pages(
     search: Optional[str] = Query(None),
@@ -3608,6 +3722,8 @@ def list_beta_pages(
     product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
+    has_mentions: Optional[str] = Query(None, description="yes|no — filter by presence of a completed editorial-mentions run"),
+    include_mentions: Optional[str] = Query(None, description="truthy — brand/product filters also match editorial mentions (components + mentions search scope)"),
     sort: str = Query("recent"),
     limit: int = Query(50, le=200),
     offset: int = Query(0),
@@ -3716,6 +3832,16 @@ def list_beta_pages(
             ]
             slim_map = _slim_cards_by_run(session, candidate_ids)
 
+    # "Components + mentions" search scope: brand/product filters may ALSO be
+    # satisfied by editorial mentions. Must be computed BEFORE the guard loop
+    # (a page can match via mentions alone). AND between filters still holds:
+    # each filter passes via its own component OR mention hit.
+    mention_matches: dict[str, dict] = {}
+    if _parse_include_mentions(include_mentions) and (brand_set or product_set):
+        mention_matches = _mention_match_map(
+            [r.url for r in rows], brand_set=brand_set, product_set=product_set,
+        )
+
     def _matches_components(card_types: set[str]) -> bool:
         # Positive selection: page must contain at least one selected component.
         if not selected_types:
@@ -3748,9 +3874,16 @@ def list_beta_pages(
         # type(s) when a positive component filter is active, so "FPO + brand X"
         # only matches pages where brand X actually appears inside an FPO.
         scoped = _cards_in_scope(cards, selected_types)
-        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+        m_hit = mention_matches.get((r.url or "").rstrip("/")) if mention_matches else None
+        if brand_set and not (
+            any(_card_brand_matches(c, brand_set) for c in scoped)
+            or (m_hit is not None and m_hit["brand_hit"])
+        ):
             continue
-        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
+        if product_set and not (
+            any(_card_product_matches(c, product_set) for c in scoped)
+            or (m_hit is not None and m_hit["product_hit"])
+        ):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
@@ -3786,7 +3919,23 @@ def list_beta_pages(
             )
             item["matched_products"] = mp
             item["matched_products_total"] = mp_total
+        # "Components + mentions" scope: surface WHICH mentions matched, so the
+        # table can distinguish component hits from editorial-mention hits.
+        if m_hit is not None:
+            item["matched_mentions"] = m_hit["matched"]
+            item["matched_mentions_total"] = m_hit["total"]
         items.append(item)
+
+    # Editorial mentions: annotate every row (the table shows a Mentions column)
+    # and optionally filter. One bounded lookup over the small mention_runs table.
+    mention_map = _mention_info_by_url([it["url"] for it in items])
+    for it in items:
+        mi = mention_map.get((it["url"] or "").rstrip("/"))
+        it["mention_run_id"] = mi["run_id"] if mi else None
+        it["mention_count"] = mi["count"] if mi else None
+    want_mentions = _parse_has_mentions(has_mentions)
+    if want_mentions is not None:
+        items = [it for it in items if (it["mention_run_id"] is not None) == want_mentions]
 
     # Server-side sort so ordering is consistent across the whole result set, not
     # just the rows on the current page (filtering + pagination both happen in
@@ -3824,6 +3973,8 @@ def list_beta_page_urls(
     product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
+    has_mentions: Optional[str] = Query(None),
+    include_mentions: Optional[str] = Query(None),
     sort: str = Query("recent"),
 ):
     """Return the FULL list of page URLs for the current filter set (no paging).
@@ -3898,6 +4049,13 @@ def list_beta_page_urls(
             ]
             slim_map = _slim_cards_by_run(session, candidate_ids)
 
+    # Same "components + mentions" search scope as /pages (see there).
+    mention_matches: dict[str, dict] = {}
+    if _parse_include_mentions(include_mentions) and (brand_set or product_set):
+        mention_matches = _mention_match_map(
+            [r.url for r in rows], brand_set=brand_set, product_set=product_set,
+        )
+
     def _matches_components(card_types: set[str]) -> bool:
         if not selected_types:
             return True
@@ -3921,9 +4079,16 @@ def list_beta_page_urls(
         if network_q and network_q not in networks:
             continue
         scoped = _cards_in_scope(cards, selected_types)
-        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+        m_hit = mention_matches.get((r.url or "").rstrip("/")) if mention_matches else None
+        if brand_set and not (
+            any(_card_brand_matches(c, brand_set) for c in scoped)
+            or (m_hit is not None and m_hit["brand_hit"])
+        ):
             continue
-        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
+        if product_set and not (
+            any(_card_product_matches(c, product_set) for c in scoped)
+            or (m_hit is not None and m_hit["product_hit"])
+        ):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
@@ -3934,6 +4099,14 @@ def list_beta_page_urls(
             continue
 
         matched.append((r.url, r.run_at.isoformat() if r.run_at else "", r.cards_returned or 0, r.sessions))
+
+    want_mentions = _parse_has_mentions(has_mentions)
+    if want_mentions is not None:
+        mention_map = _mention_info_by_url([t[0] for t in matched])
+        matched = [
+            t for t in matched
+            if (((t[0] or "").rstrip("/") in mention_map)) == want_mentions
+        ]
 
     sort_key = (sort or "recent").strip().lower()
     if sort_key == "cards_desc":
@@ -4026,14 +4199,20 @@ def list_beta_pages_facets():
                     if b and not _is_junk_facet_name(b):
                         brands.setdefault(b.casefold(), b)
 
-        return {
-            "verticals": sorted({v for v in verts if v}),
-            "primary_categories": sorted({c for c in cats if c}),
-            "vertical_categories": {v: sorted(cs) for v, cs in sorted(vertical_categories.items())},
-            "page_types": sorted({p for p in ptypes if p}),
-            "networks": sorted(networks),
-            "brands": sorted(brands.values(), key=str.casefold),
-        }
+    # Brand names present in editorial mentions (latest complete run per URL):
+    # offered in the Brand dropdown when the "+ article mentions" search mode is
+    # on, so mention-only brands (hotels, lounges…) are actually selectable.
+    mention_brands, _ = _mention_facet_names()
+
+    return {
+        "verticals": sorted({v for v in verts if v}),
+        "primary_categories": sorted({c for c in cats if c}),
+        "vertical_categories": {v: sorted(cs) for v, cs in sorted(vertical_categories.items())},
+        "page_types": sorted({p for p in ptypes if p}),
+        "networks": sorted(networks),
+        "brands": sorted(brands.values(), key=str.casefold),
+        "mention_brands": mention_brands,
+    }
 
 
 # Product-name typeahead: the full distinct product-name set is too large to
@@ -4079,6 +4258,7 @@ def _all_product_names() -> list[str]:
 def list_beta_pages_product_facet(
     q: str = Query(..., min_length=2),
     limit: int = Query(50, le=200),
+    include_mentions: Optional[str] = Query(None),
 ):
     """Search real product names for the product-filter typeahead.
 
@@ -4087,20 +4267,42 @@ def list_beta_pages_product_facet(
     ranked first. Returned values are the exact stored product_name strings so
     the /pages product_search filter can match them exactly. NOTE: registered
     before /pages/{page_id} (route order matters — see other /pages/* subroutes).
+
+    With include_mentions truthy, also searches product names from editorial
+    mentions and returns the extra (fold-deduped) names as ``mention_products``
+    so the dropdown can group them under "Article mentions".
     """
     needle = _fold_searchable(q)
     if not needle:
         return {"products": [], "total": 0}
     prefix: list[str] = []
     contains: list[str] = []
+    component_folds: set[str] = set()
     for name in _all_product_names():
         folded = _fold_searchable(name)
+        component_folds.add(folded)
         if folded.startswith(needle):
             prefix.append(name)
         elif needle in folded:
             contains.append(name)
     matches = prefix + contains
-    return {"products": matches[:limit], "total": len(matches)}
+    out = {"products": matches[:limit], "total": len(matches)}
+    if _parse_include_mentions(include_mentions):
+        _, mention_products = _mention_facet_names()
+        m_prefix: list[str] = []
+        m_contains: list[str] = []
+        for name in mention_products:
+            folded = _fold_searchable(name)
+            # A fold-identical component name already matches mentions at
+            # filter time (see _mention_match_map) — don't offer a duplicate.
+            if folded in component_folds:
+                continue
+            if folded.startswith(needle):
+                m_prefix.append(name)
+            elif needle in folded:
+                m_contains.append(name)
+        out["mention_products"] = (m_prefix + m_contains)[:limit]
+    return out
 
 
 @router.get("/pages/export.csv")
@@ -4116,6 +4318,8 @@ def export_beta_pages(
     product_search: Optional[str] = Query(None),
     network: Optional[str] = Query(None),
     affiliate_search: Optional[str] = Query(None),
+    has_mentions: Optional[str] = Query(None),
+    include_mentions: Optional[str] = Query(None),
 ):
     """Export filtered pages + all cards as CSV (one row per card).
 
@@ -4174,6 +4378,15 @@ def export_beta_pages(
 
         all_rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
 
+        # "Components + mentions" search scope (see /pages). Computed over ALL
+        # in-scope rows BEFORE the summary prefilter: a page can match a brand
+        # purely via editorial mentions, which the component summaries can't see.
+        mention_matches: dict[str, dict] = {}
+        if _parse_include_mentions(include_mentions) and (brand_set or product_set):
+            mention_matches = _mention_match_map(
+                [r.url for r in all_rows], brand_set=brand_set, product_set=product_set,
+            )
+
         # Summary-based prefilter (superset of the exact card-level filters
         # applied in the output loop; rows lacking a summary key pass through).
         rows = []
@@ -4187,11 +4400,24 @@ def export_beta_pages(
                 networks = dbg.get("networks")
                 if networks is not None and network_q not in networks:
                     continue
-            if (brand_set or product_set or product_q) and not _facet_summary_candidate(
-                dbg, brand_set=brand_set, product_set=product_set, product_pid=product_q,
+            if (
+                (brand_set or product_set or product_q)
+                and not _facet_summary_candidate(
+                    dbg, brand_set=brand_set, product_set=product_set, product_pid=product_q,
+                )
+                # A mention hit keeps the page in play even when no component can match.
+                and (r.url or "").rstrip("/") not in mention_matches
             ):
                 continue
             rows.append(r)
+
+        want_mentions = _parse_has_mentions(has_mentions)
+        if want_mentions is not None:
+            mention_map = _mention_info_by_url([r.url for r in rows])
+            rows = [
+                r for r in rows
+                if (((r.url or "").rstrip("/") in mention_map)) == want_mentions
+            ]
 
         # Pull full cards for the survivors only, in bounded chunks.
         cards_map: dict[int, list] = {}
@@ -4284,9 +4510,16 @@ def export_beta_pages(
         if not _matches_components(card_types):
             continue
         scoped = _cards_in_scope(cards, selected_types)
-        if brand_set and not any(_card_brand_matches(c, brand_set) for c in scoped):
+        m_hit = mention_matches.get((r.url or "").rstrip("/")) if mention_matches else None
+        if brand_set and not (
+            any(_card_brand_matches(c, brand_set) for c in scoped)
+            or (m_hit is not None and m_hit["brand_hit"])
+        ):
             continue
-        if product_set and not any(_card_product_matches(c, product_set) for c in scoped):
+        if product_set and not (
+            any(_card_product_matches(c, product_set) for c in scoped)
+            or (m_hit is not None and m_hit["product_hit"])
+        ):
             continue
         if product_q and not any(product_q == ((c.get("item_id") or "").strip()) for c in scoped):
             continue
