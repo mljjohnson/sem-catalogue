@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+#
+# mentions-local-db — a throwaway local MySQL 8 for the mentions batch.
+#
+# Why this exists: the mentions batch's ONLY VPN-dependent step is the final
+# DB persist to staging RDS. The VPN drops every ~3h and must be reconnected by
+# hand, which caps an unattended run and (pre circuit-breaker) burned OpenAI
+# spend on runs that couldn't be saved. Point the batch at a LOCAL MySQL instead
+# and the whole corpus runs in one pass at any concurrency, no VPN — then
+# migrate the results up to staging in one bulk pass with
+# scripts/migrate_mentions_to_staging.py.
+#
+# MySQL (not SQLite) on purpose: the batch writes concurrently and SQLite is a
+# single writer ("database is locked"). MySQL 8 also matches staging's dialect
+# exactly, so the schema and the migration are trivial.
+#
+# Usage:
+#   bin/mentions-local-db up        # start the container (idempotent), wait healthy
+#   bin/mentions-local-db status    # is it up? show port + row counts
+#   bin/mentions-local-db shell     # open a mysql shell inside it
+#   bin/mentions-local-db env       # print the export block the batch needs
+#   bin/mentions-local-db down      # stop + remove the container (DATA KEPT in volume)
+#   bin/mentions-local-db destroy   # stop + remove container AND the data volume
+#
+# The data lives in a named docker volume, so `down` then `up` keeps everything;
+# only `destroy` wipes it.
+
+set -euo pipefail
+
+# ── local-only creds (NOT secrets — a disposable container on your laptop) ──
+CONTAINER="sem-catalogue-mentions-mysql"
+VOLUME="sem-catalogue-mentions-data"
+IMAGE="mysql:8.0"
+HOST_PORT="3308"          # 3306 + 3307 are taken (local mysql / campaign-builder)
+DB_NAME="sem_catalogue"
+DB_USER="mentions"
+DB_PASS="mentions"
+ROOT_PASS="localroot"
+
+mysql_in() {  # run a SQL statement inside the container as the app user
+  docker exec -i "$CONTAINER" mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" -N -B -e "$1"
+}
+
+cmd_env() {
+  # The batch reads MYSQL_* (which override the staging values in backend/.env,
+  # since dotenv loads with override=False and real env vars win). Everything
+  # else — OPENAI_API_KEY, AWS/S3, ScrapingBee — still comes from .env.
+  cat <<EOF
+export MYSQL_HOST=127.0.0.1
+export MYSQL_PORT=${HOST_PORT}
+export MYSQL_USER=${DB_USER}
+export MYSQL_PASSWORD=${DB_PASS}
+export MYSQL_DATABASE=${DB_NAME}
+EOF
+}
+
+cmd_up() {
+  if ! docker info >/dev/null 2>&1; then
+    echo "Docker isn't reachable. Is Docker Desktop running?" >&2
+    exit 1
+  fi
+  if docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "already running: $CONTAINER"
+  elif docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "starting existing container: $CONTAINER"
+    docker start "$CONTAINER" >/dev/null
+  else
+    echo "creating container: $CONTAINER (mysql 8, host port ${HOST_PORT})"
+    docker run -d \
+      --name "$CONTAINER" \
+      -e MYSQL_ROOT_PASSWORD="$ROOT_PASS" \
+      -e MYSQL_DATABASE="$DB_NAME" \
+      -e MYSQL_USER="$DB_USER" \
+      -e MYSQL_PASSWORD="$DB_PASS" \
+      -p "127.0.0.1:${HOST_PORT}:3306" \
+      -v "${VOLUME}:/var/lib/mysql" \
+      --health-cmd="mysqladmin ping -h localhost -u${DB_USER} -p${DB_PASS} --silent" \
+      --health-interval=3s --health-timeout=3s --health-retries=20 \
+      "$IMAGE" >/dev/null
+  fi
+
+  printf "waiting for mysql to be ready"
+  for _ in $(seq 1 40); do
+    if docker exec "$CONTAINER" mysqladmin ping -h localhost -u"$DB_USER" -p"$DB_PASS" --silent >/dev/null 2>&1; then
+      echo " — ready."
+      echo
+      echo "Point the batch at it with:"
+      echo
+      cmd_env | sed 's/^/  /'
+      echo
+      echo "Or just use the wrapper (does this for you):  bin/mentions-batch --concurrency 12 --limit 20"
+      return 0
+    fi
+    printf "."
+    sleep 2
+  done
+  echo
+  echo "Timed out waiting for mysql. Check: docker logs $CONTAINER" >&2
+  exit 1
+}
+
+cmd_status() {
+  if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
+    echo "$CONTAINER: NOT running"
+    docker ps -a --format '{{.Names}}' | grep -qx "$CONTAINER" \
+      && echo "(container exists but is stopped — 'bin/mentions-local-db up' to start)"
+    return 0
+  fi
+  echo "$CONTAINER: running on 127.0.0.1:${HOST_PORT} (db=${DB_NAME})"
+  if mysql_in "SELECT 1" >/dev/null 2>&1; then
+    local runs mentions
+    runs=$(mysql_in "SELECT COUNT(*) FROM mention_runs" 2>/dev/null || echo "n/a (tables not created yet)")
+    mentions=$(mysql_in "SELECT COUNT(*) FROM mentions" 2>/dev/null || echo "-")
+    echo "  mention_runs=${runs}  mentions=${mentions}"
+  else
+    echo "  (not accepting connections yet)"
+  fi
+}
+
+cmd_shell() { exec docker exec -it "$CONTAINER" mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME"; }
+
+cmd_down() {
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 && echo "removed container $CONTAINER (data kept in volume $VOLUME)" \
+    || echo "no such container: $CONTAINER"
+}
+
+cmd_destroy() {
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker volume rm "$VOLUME" >/dev/null 2>&1 && echo "removed container + volume (data WIPED)" \
+    || echo "container removed; volume $VOLUME not found"
+}
+
+case "${1:-}" in
+  up)      cmd_up ;;
+  status)  cmd_status ;;
+  shell)   cmd_shell ;;
+  env)     cmd_env ;;
+  down)    cmd_down ;;
+  destroy) cmd_destroy ;;
+  *)
+    echo "usage: bin/mentions-local-db {up|status|shell|env|down|destroy}" >&2
+    exit 2
+    ;;
+esac

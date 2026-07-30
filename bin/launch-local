@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#
+# launch-local — boot the normal dev UI (bin/launch) but pointed at the LOCAL
+# mentions DB instead of staging, so you can REVIEW the mentions the batch just
+# catalogued locally before migrating them up to staging.
+#
+# It exports the local MYSQL_* (which override the staging values in
+# backend/.env — dotenv loads with override=False, so real env vars win), then
+# hands off to the standard bin/launch. No VPN needed.
+#
+# What works in this mode: the mentions pages — /mentions (coverage) and the
+# per-page highlight view — because they read content_pages (seeded locally) +
+# the mention tables (written by the batch). The component-catalogue pages
+# (/content beta runs, /sem) will look EMPTY: those tables aren't mirrored
+# locally, only the mentions corpus is. That's expected.
+#
+# Usage:
+#   bin/mentions-local-db up        # if not already running
+#   bin/launch-local
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "sem-catalogue-mentions-mysql"; then
+  echo "Local mentions DB isn't running. Start it first:" >&2
+  echo "  bin/mentions-local-db up" >&2
+  exit 1
+fi
+
+# Point the backend at local (single source of truth: the db manager).
+eval "$("$ROOT/bin/mentions-local-db" env)"
+
+# Keep this local review instance quiet: the catalogue dispatcher would query
+# component-catalogue tables that aren't mirrored here. This only affects THIS
+# local process — it does not touch the real daily tasks.
+export CATALOGUE_DISPATCHER_ENABLED=false
+
+echo "launch-local: backend -> local mentions DB (127.0.0.1:${MYSQL_PORT}), dispatcher off"
+exec "$ROOT/bin/launch"

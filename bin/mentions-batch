@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#
+# mentions-batch — run the mentions batch against the LOCAL MySQL container.
+#
+# Thin wrapper: exports the local MYSQL_* (from `bin/mentions-local-db env`),
+# which override the staging values in backend/.env (dotenv loads with
+# override=False, so real env vars win), then runs the resumable batch with the
+# repo-root venv. Every other secret (OPENAI_API_KEY, AWS/S3, ScrapingBee) still
+# loads from backend/.env as normal.
+#
+# All args pass straight through to scripts/run_mentions_batch.py, e.g.:
+#   bin/mentions-batch --limit 20 --concurrency 12
+#   bin/mentions-batch --recatalogue
+#   bin/mentions-batch --filter forbes.com/advisor/pet-insurance/
+#
+# There is NO VPN needed for this — it writes to the local container. Migrate up
+# to staging afterwards with scripts/migrate_mentions_to_staging.py.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Fail fast if the local DB isn't up (otherwise the batch would fall back to the
+# staging values in .env and quietly write there over the VPN).
+if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "sem-catalogue-mentions-mysql"; then
+  echo "Local mentions DB isn't running. Start it first:" >&2
+  echo "  bin/mentions-local-db up" >&2
+  exit 1
+fi
+
+# Pull the local MYSQL_* export block from the db manager (single source of truth).
+eval "$("$ROOT/bin/mentions-local-db" env)"
+
+cd "$ROOT/backend"
+exec env ENV=development PYTHONPATH=. \
+  "$ROOT/.venv/bin/python" scripts/run_mentions_batch.py "$@"
