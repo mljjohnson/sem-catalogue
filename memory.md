@@ -4176,3 +4176,476 @@ Fixes:
   data-integrity question from the archive we already own, zero requests to
   forbes.com. Do not propose live status sweeps; freshness comes from the
   daily tasks.
+
+## 2026-07-30 — /mentions rebuilt as a per-cut workspace; portal CSS-token bug
+
+- `frontend/app/mentions/page.tsx` (-508/+97 lines): deleted the bottom
+  "recent runs + run detail + brand drill-down" panel entirely (the user's
+  words: "a while ago you then decided to shove this mention stuff at the
+  bottom of it - bad decision"). The section drawer IS the workspace now:
+  four clickable count tiles (URLs / Complete / Failed / Not run) driving the
+  status filter, a URL search box, an Error column for failures with a Retry
+  button, and one `Highlights` action per row. Pre-refactor backup at
+  `/tmp/mentions-page.bak.tsx`.
+- The Highlights action is an antd `<Button href target="_blank">`, which
+  renders a real `<a class="ant-btn">` → middle-clickable. Do NOT wrap a
+  Button in `<Link>`: that nests `<button>` inside `<a>` and browsers refuse
+  to middle-click it. raw `href` is NOT basePath-prefixed by Next, so it must
+  be written `/catalogue/content/mentions/highlight/${rid}` in full.
+- Count tiles are the ONLY status filter — the antd column `filters`/`onFilter`
+  on Status was removed. Two competing filter mechanisms on one field is how
+  you get an empty table and no idea why.
+- **The bug that cost three rounds of "no fucking change":** antd
+  `Drawer`/`Modal` render in a portal on `document.body`, OUTSIDE the
+  `.cx-scope` wrapper. `--cx-gradient` is a custom property declared on
+  `.cx-scope`, so inside a portal it resolves to nothing, and
+  `.cx-btn-gradient.ant-btn` (which also sets `border:none` +
+  `color:#fff !important`) renders as an INVISIBLE white-on-white button. The
+  markup had been correct the whole time. Two fixes applied:
+  1. `rootClassName="cx-scope cx-ember"` on all three Drawers in
+     `app/mentions/page.tsx` (a pre-existing instance of the same bug in the
+     ad-hoc paste drawer got fixed for free).
+  2. A fallback on the token in `app/globals.css` —
+     `var(--cx-gradient, linear-gradient(135deg,#60a5fa,#2563eb,#1e3a8a))` —
+     so this can never silently recur anywhere in the app.
+  **Rule: any `cx-*` class used inside a Drawer/Modal needs `rootClassName`
+  re-scoping the portal, or its tokens are undefined.**
+- Verified in a REAL headless browser, not by reading markup. WSL has no
+  system chromium libs and no sudo, so: `npm i playwright-core` in `/tmp`,
+  `apt-get download libnss3 libnspr4 libasound2t64` + `dpkg-deb -x` into
+  `/tmp/pwverify/libs/root`, then
+  `LD_LIBRARY_PATH=/tmp/pwverify/libs/root/usr/lib/x86_64-linux-gnu` and
+  `executablePath: ~/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome`.
+  Confirmed: gradient computes to the ember orange, 15 visible `<a>` buttons,
+  middle-click opened a 2nd tab at the highlight URL with the drawer still
+  open, and the Failed tile filtered 1298 rows down to the 2 real failures
+  with their error text. **This recipe is the way to verify UI claims in this
+  environment — use it instead of asserting a fix works.**
+
+## 2026-07-30 — Frozen-open modals in highlight snapshots (the real, generic fix)
+- Symptom: `/advisor/credit-cards/` highlight view showed Forbes' "What's your
+  credit score?" gate over the whole article, permanently.
+- Cause: a `render_js` snapshot is a mid-JS DOM. The modal was OPEN at capture,
+  so its JS-applied state class is serialized into the archive:
+  `<div class="cc-modal show" id="creditScoreModal">` plus the scroll lock
+  `<html class="overflow-hidden">`. We then strip the scripts, so nothing can
+  ever close it.
+- Fix: `_close_frozen_overlays(soup)` in `backend/app/mentions/highlight.py`,
+  called right after the script strip and BEFORE mark injection.
+- **It reads the snapshot's OWN stylesheets — it does not guess.** The page CSS
+  must prove the element is a hidden-by-default overlay:
+  `#creditScoreModal{display:none;position:fixed;z-index:100000}` +
+  `#creditScoreModal.show{display:block}`. Only then is the state class removed,
+  which restores the site's own closed state. No `!important`, no injected
+  display rules, nothing to undo. Covers the three ways JS opens a modal:
+  state class, inline `display:block` (jQuery `.show()`), and `<dialog open>`.
+  Scroll-lock tokens on `<html>`/`<body>` are cleared ONLY if something was
+  actually closed.
+- **This is deliberately NOT the reverted 2026-07-19 approach.** Those were
+  geometry heuristics ("covers 85% of viewport", "z-index >= 1e6") and they hid
+  real content. `position:fixed` + `display:none`-by-default is the discriminator
+  that makes it safe: tab panes, accordions, tooltips and author cards are never
+  `position:fixed`, so they cannot match.
+- Verified, not asserted. Blast-radius survey over 15 archives
+  (`/tmp/survey_overlays.py`): 33 elements carrying state classes across the
+  sample (`tab-pane active`, `faq-v2-item-wrap active`, `mkpl-table-container
+  open`, `author-card ... active`, `methodology-accordion active`) — **exactly
+  one was closed**, the real modal on run 1845. Doc shrank by 20 chars.
+  Headless chromium on runs 1845 / 27 / 4422: modal `display:none`,
+  `stillCovering: []`, h1 visible, marks 117/151 and 74/80 visible, and
+  **0 marks live inside the closed modal** so no count can shift.
+- Harness: `/tmp/pwverify/hl.mjs <run_id>` screenshots + audits a highlight view.
+  Needs `PATH=$HOME/.nvm/versions/node/v22.22.3/bin:$PATH` and
+  `LD_LIBRARY_PATH=/tmp/pwverify/libs/root/usr/lib/x86_64-linux-gnu`
+  (libnss3/libnspr4/libasound2t64 via `apt-get download` + `dpkg-deb -x`, no sudo).
+
+## 2026-07-30 — Frozen-open modals in highlight snapshots (CSS-evidence rule, NOT geometry)
+- Symptom: `/advisor/credit-cards/` (run 1845) highlight view showed Forbes'
+  "What's your credit score?" gate over the article, permanently, with no close
+  button. Cause: a render_js snapshot is a mid-JS DOM — the modal was open at
+  capture, so `<div class="cc-modal show" id="creditScoreModal">` and
+  `<html class="overflow-hidden">` (the scroll lock) are serialized INTO the
+  archive. We strip scripts, so nothing can ever close it.
+- Fix: `_close_frozen_overlays(soup)` in `backend/app/mentions/highlight.py`,
+  called from `highlight_html` right after the script strip and before marks are
+  injected. **It reads the snapshot's OWN stylesheets and only acts where the
+  page's CSS proves the element is a hidden-by-default fixed overlay:**
+  ```
+  #creditScoreModal      { display:none; position:fixed; z-index:100000 }
+  #creditScoreModal.show { display:block }
+  ```
+  base rule = fixed + display:none, state class flips it visible → remove the
+  state class and the site's own CSS renders it closed. No `!important`, no
+  injected display rules, nothing to undo. Three open mechanisms covered:
+  state class (`show/open/active/...`), `<dialog open>`, and inline
+  `style="display:block"` (jQuery `.show()`). Scroll-lock tokens on
+  `<html>`/`<body>` (`overflow-hidden`, `no-scroll`, `modal-open`, …) are only
+  cleared IF something was actually closed.
+- **This is deliberately NOT the reverted 2026-07-19 approach.** Those were
+  geometry heuristics ("covers 85% of viewport", "z-index >= 1e6") and they hid
+  real content. Tab panes, accordions and tooltips are never `position:fixed`,
+  so they cannot match the CSS-evidence rule — proven, not assumed: a 15-run
+  survey found 33 elements carrying `show`/`open`/`active` (tab panes, FAQ
+  wraps, `mkpl-table-container open`, `author-card active`) and closed exactly
+  ONE — the real modal. Whole-doc diff on run 1845 = 20 bytes (`show` +
+  `overflow-hidden`).
+- Verified in real chromium: modal `display:none`, `<html>` overflow visible,
+  zero viewport-covering fixed elements, h1 at y=97, article rendering. Controls
+  (runs 27 + 4422) unchanged — 117/151 and 74/80 marks visible, tabs/accordions
+  intact. Zero marks live inside the modal, so no count can shift.
+- New: `backend/scripts/scan_frozen_overlays.py` — corpus scan (S3-only, no DB
+  writes) reporting per run what the closer fixed and what high-z full-height
+  fixed layer is LEFT. Suspects exclude header/nav/footer (sticky site chrome is
+  fixed + z 10000 by design — without that filter it flagged 18/20 pages) and
+  require `height:100%/100vh/inset:0`. Clean on 40 runs; flags 1845 correctly.
+  Run it with `--limit`/`--run-ids`/`--concurrency`.
+- Known follow-up: `count_occurrences` / extraction do NOT close frozen modals,
+  so a modal containing brand text would still contribute mentions. Didn't
+  matter here (0 marks in the modal) — revisit if a scan finds text-bearing
+  frozen modals.
+
+## 2026-07-30 — Recirculation nav excluded from mentions (right rail / "Next Up")
+
+- **Pain point:** mentions were being harvested from right-rail "Trending Credit
+  Card Reviews" / "Bottom Line" stacks, end-of-page "Next Up In Credit Cards",
+  "You May Also Like", "Other Cards To Consider". Navigation, not editorial.
+  Measured blast radius: **18.8% of every mention row in the corpus** (2,523 of
+  13,432 across the latest 250 complete runs).
+- **The premise to correct:** it is NOT true that Scrapy omits the right rail.
+  On `/credit-cards/0-fraud-liability/` (run 4111) the "Trending Credit Card
+  Reviews" list arrives as `list` block 33 — eight one-link segments, seg 42-49,
+  including seg 45 = `"Bilt Palladium"`. It doesn't LOOK like right rail in the
+  DB because `heading_context` is the nearest preceding *body* heading, so the
+  module inherits "How Can Someone Protect Themselves Against Fraud?" and reads
+  like article content. That is why it survived every eyeball check.
+- **New `backend/app/mentions/navfilter.py`** — ONE definition of the rule, used
+  by extraction, occurrence counting and the highlight render so they cannot
+  drift. A module is recirculation when it has >=3 links, >=80% of its
+  characters sit inside anchors, and >=80% of those links leave the page.
+- **The discriminator is where links GO, not the ratio alone.** Ratio alone also
+  deletes the Table of Contents and the "Summary of the Best United Cards" jump
+  list. Off-page links = recirculation (drop); same-page `#anchor` links = index
+  block (keep). Verified: across 250 runs the only thing the same-page exemption
+  rescues is "Table of Contents", and run 27's `div.cat-wrapper` (8 `#`-anchors)
+  survives.
+- **Do NOT match class names.** Run 27's MAIN ARTICLE wrapper carries
+  `with-right-rial` (typo'd layout modifier, 151 marks / 35k chars) — a
+  "class contains right-rail" rule would delete whole articles. Same trap as the
+  2026-07-19 geometry heuristics.
+- Wired in at three points: `blocks.py` `_SegmentBuilder.is_nav_list()` judges a
+  list block **across all its items at once** (Forbes emits one `<li>` per link,
+  so any per-segment test sees 1 anchor and never reaches the 3-link floor);
+  `highlight._in_chrome(node, nav_ids)` now takes `navfilter.nav_element_ids()`
+  so marks and `count_occurrences` agree with what was catalogued.
+  `flatten_resolved_page` / `flatten_blocks` / `count_occurrences` gained a
+  `page_url` arg; `debug.skipped_nav_lists` records how many blocks were cut.
+- Only `list` blocks are ever affected — never paragraphs, tables, cards or FAQ
+  answers. Measured, not assumed.
+- Bonus catch: the DOM rule also excludes Forbes' global header
+  (`div#custom-header-wrapper`, 8.7k chars of "Trump Tracker / Billionaires"
+  menu). It is a `<div>`, so `_CHROME_TAGS` never saw it.
+- Verified in real chromium: run 4111 now marks 6 brands (Visa, Discover, Amex,
+  Mastercard) all in fraud-liability prose, `Bilt` gone, 0 marks in the right
+  rail. Runs 207/4422/27 render intact (108/57/110 visible marks) with 0 marks
+  in any recirculation module.
+- **Accepted cost:** a bare link list that IS editorial (e.g. "Delta Credit Card
+  Partners" — four card names, each linking to its review, no prose) is
+  structurally identical to recirculation and gets dropped too.
+- **Stored rows are still contaminated.** The render/counts are clean
+  immediately, but the ~1,600 completed runs keep their nav mention rows until
+  re-run. `scripts/purge_nav_mentions.py` is the targeted purge (dry run by
+  default, `--commit` to write). It replays the SAME predicate over each run's
+  stored `segments` blob — which already carries every anchor's url — so it
+  needs no LLM call and no page re-fetch; it then recomputes
+  `debug.occurrences` from S3, because that JSON is what the UI reads and
+  leaving it stale reproduces the content_beta_runs debug-drift bug in CLAUDE.md.
+  It deliberately does NOT rewrite `segments`: surviving mentions index into it
+  by `seg_idx`, so deleting entries would corrupt every offset. Covers legacy
+  `html_section` blocks as well as `list` — that's where run 27's "Other Credit
+  Cards To Consider" rows live. Dry run on 27/207/969/4422 = 48 rows, and the
+  recomputed totals (145/122/22/63) match the independent DOM measurement
+  exactly.
+
+## 2026-07-30 — "credit cards" marked as *Discover*: the LLM synthesises product names for category phrases
+
+- **Symptom**: run 100's highlight view marked the bare words `credit cards`
+  and labelled them product *Discover credit cards*.
+- **Cause**: not a matching bug. The segment reads
+  `Discover: All credit cards are protected.` and `llm_find_mentions` returned
+  `surface_text="credit cards"`, `kind=product`, `name="Discover credit cards"`
+  — it prefixed the list label onto the category noun and invented a product
+  that appears nowhere on the page. Same shape elsewhere in the corpus:
+  `Card Details` -> *American Express Platinum Card*, `Earn 15,000 points` ->
+  *Membership Rewards*, `this card` -> *U.S. Bank Shield Visa*,
+  `Consumer credit cards` -> *Mastercard consumer credit cards*.
+- **Why nothing caught it**: prompt rule 5 bans generic category terms and the
+  model broke it anyway. The deterministic generic-term filter that used to
+  catch this (`_ALIAS_STOPLIST` in `lexicon.py`, which literally contains
+  "credit card"/"card") became **dead code on this path** when the pipeline
+  went LLM-only on 2026-07-28. Nothing replaced it.
+- **Fix**: `_is_generic_surface()` in `extract_mentions.py`, applied next to
+  the existing capital-letter guard. A surface built only from category nouns
+  + function words names nothing, whatever the model called it.
+- **Why the word lists are narrow**: tuned by dry-running against all 75,161
+  rows, not by intuition. A first attempt that also listed
+  "rewards"/"checking"/"cash" killed genuine products (*Rewards Checking
+  account*, *Cash + Points*, *Cash Rewards card*). An ALL-CAPS token exempts
+  the surface outright — `ALL points` is Accor's loyalty currency, and
+  AA / NFCU / FHR are real abbreviations the pipeline resolves correctly.
+- **Verified** by importing the shipped function and replaying the corpus:
+  24 rejects / 75,161 (0.03%) across 20 runs, every one junk, zero legitimate
+  mentions lost. 15 rows the wider list would have killed are spared, 13 of
+  them real products.
+- **Scale check worth remembering**: my first two audit passes reported 17.1%
+  and 2.86% defect rates. Both were the TEST being wrong, not the system —
+  `Chase Travel℠` -> *Chase Travel* is correct canonicalisation (rule 1), and
+  `Amex` -> *American Express* / `NFCU` -> *Navy Federal Credit Union* is
+  correct abbreviation resolution. Real rate is 0.03%. Check what a "defect"
+  bucket actually contains before quoting a percentage.
+- **Existing rows are NOT fixed** — the guard only affects new extractions.
+  Do not surgically DELETE the 24 rows: `mention_runs.debug.occurrences` and
+  `debug.mentions_found` are denormalised summaries and would go stale (same
+  trap as `content_beta_runs.cards` vs `debug.*`). Re-run the 20 affected URLs
+  instead so rows and debug regenerate together.
+
+## 2026-07-30 — Catalogue Review view (/mentions/catalogue)
+
+- **Why**: there was no way to review the brand/product names the extractor has
+  asserted. Measured shape of the job: 2,107 distinct brands, 5,192 distinct
+  products over 75,161 mention rows.
+- **It is three jobs, not one**, so the endpoint exposes them as scopes:
+  - `duplicates` — same name spelled two ways (54 brand clusters / 344 product
+    clusters). Mechanical: pick a canonical.
+  - `singletons` — names on exactly ONE page: 1,299 brands (62%) and 3,522
+    products (68%). Where the junk concentrates, and the only scope needing
+    human judgement.
+  - `all` — frequency-ordered, for sanity-checking the head.
+- **New**: `GET /mentions-api/catalogue` in `routes_mentions.py`;
+  `frontend/app/mentions/catalogue/page.tsx`; link from the /mentions hero.
+- **MySQL collation trap**: a plain `GROUP BY brand_name` silently folds
+  `Bilt`/`BILT` and `Bank of America`/`Bank Of America` because the default
+  collation is case-INSENSITIVE — hiding 41 brand names and 3 of every 4
+  duplicate clusters from the person trying to review them. The endpoint groups
+  on `collate(col, "utf8mb4_bin")` (MySQL only). Symptom to recognise: SQL
+  distinct count lower than a Python `Counter` over the same column.
+- **Cluster key preserves a TRAILING '+'**: `Disney`/`Disney+`, `ESPN`/`ESPN+`,
+  `CLEAR`/`CLEAR+`, `LifeMiles`/`LifeMiles+` are different things. My first
+  normaliser merged them — a false "duplicate" is worse than a missed one
+  because it invites a bad merge. Case, marks, apostrophes and inter-word
+  separators (`Air France-KLM` / `Air France / KLM`) are still flattened.
+- **basePath trap**: the frontend is served under `/catalogue`. A raw
+  `<a href="/mentions/catalogue">` does NOT get basePath applied and 404s —
+  use next/link, which does.
+- **API base**: use `${API_BASE}/mentions-api/...`, matching the dashboard.
+  `main.py` mounts the mentions router TWICE (bare + under `/sem-api`, line
+  ~275) so one API_BASE works behind the prod proxy. Deriving a separate base
+  by regex-rewriting API_BASE breaks silently if the env var changes shape.
+- **Read-only by design** — no merge/ignore actions yet. Look first, then
+  decide what acting on a name should mean (canonical-map table applied at read
+  time is safer than rewriting rows, given debug.occurrences is denormalised).
+
+### Correction, same day — the plural rule alone was wrong
+
+The entry above claimed the dry-run showed "0 real products lost". That was
+wrong, and the user caught it by reading the TAIL of the dry-run output that I
+had only skimmed. A plural suffix is necessary but NOT sufficient. Three
+failure modes, all destructive:
+
+1. **Coordinated lists.** `Delta SkyMiles Platinum, Platinum Business, Reserve
+   and Reserve Business cards` names FOUR real products; `Sapphire, Freedom,
+   Ink and JP Morgan Reserve cards` names four more. Demoting kept one brand
+   and deleted all of them.
+2. **Pluralised single products.** `Fidelity Cash Management Accounts` is one
+   real product referred to in the plural.
+3. **Wrong-brand co-brands.** `Delta SkyMiles Cards` -> brand *American
+   Express*, `Amex Delta-branded cards` -> brand *Delta Air Lines*. Model-first
+   brand preference picks the issuer over the entity the phrase actually names.
+
+**Fix**: `_stem_is_brand_only(stem, brand_name)` — after stripping the plural
+suffix, EVERY remaining token must be part of brand_name, a generic category
+word, a function word, or a `_CLASS_MODIFIER_WORDS` entry (business, corporate,
+student, branded, co-branded, premium...). Anything else is treated as product
+identity and protects the row. All three failure modes disappear because
+`SkyMiles`, `Platinum`, `Reserve`, `MileagePlus`, `Cash Management`, `NPSL`,
+`ThankYou` and `Amex`-inside-a-Delta-row are all unrecognised tokens.
+
+**Effect**: 384 -> 252 rows, 218 -> 108 distinct names. Assertion suite grew to
+32 cases and now includes every name the user flagged as a must-NOT-fire.
+
+**Known residue, deliberately not special-cased**: four demotions propagate a
+junk brand string that already existed in the brand column independently —
+`Best Credit Cards` -> *Best*, `Best 0% APR Credit Cards` -> *Best 0% APR*,
+`Happy gift cards` -> *Happy*, `Visa and Mastercard credit cards` -> *Visa and
+Mastercard*. Brand-column hygiene is a separate job; the demotion neither
+creates nor worsens them.
+
+**Process lesson**: when a dry-run prints a long list as its safety evidence,
+reading the high-count head is not verification. The errors were all in the
+1-mention tail, which is exactly where a rule that over-reaches shows up.
+
+### Fourth failure mode, caught on the final review pass
+
+Scanning the tightened 108-name list turned up one more: the backfill demoted
+rows whose SURFACE is itself a bare category phrase. `surface='credit cards'`
+/ product *Discover credit cards* would have become a **brand** mark on the
+words "credit cards" labelled *Discover* — literally the bug this whole change
+set started from (run 100), just relocated from the product column to the brand
+column.
+
+Cause: ordering. The live pipeline runs `_is_generic_surface(surface)` at
+extract_mentions.py BEFORE the demote logic, so such a row is dropped and never
+reaches demotion. The backfill checked only the product name. Fixed by applying
+the same test in the same order, so the script reproduces pipeline behaviour
+rather than approximating it.
+
+Effect: 252 -> 249 demotions, 2 -> 5 deletions. The three moved rows are
+run 100 ('credit cards' -> Discover, 'Consumer credit cards' -> Mastercard) and
+run 899 ('business cards' -> Southwest).
+
+**Lesson**: a backfill that re-implements a pipeline decision must reproduce the
+pipeline's ORDER of guards, not just its predicates. Importing the real
+functions was necessary but not sufficient — the sequencing was still mine.
+
+## 2026-07-30 — Staging migration: full-replace mode, latest-run-only, failures included
+
+`backend/scripts/migrate_mentions_to_staging.py` gained three flags so staging
+can be made an exact mirror of the local corpus rather than an accumulation:
+
+- `--purge-target` — DELETEs staging `mentions` then `mention_runs` before the
+  copy. Deliberately does NOT touch `mention_brands` /
+  `mention_blocked_phrases`: those are self-growing dictionaries learned across
+  every batch ever run, not a corpus snapshot, so wiping them throws away
+  learning no re-extraction restores. `--purge-dictionaries` opts in.
+- `--latest-only` (default; `--all-runs` opts out) — newest run per URL only.
+  Verified lossless: all 75,156 mentions live on latest runs, 0 on the 749
+  superseded retries.
+- `--include-failed` — also migrates the 301/404/unreachable runs so staging
+  records the pages that were attempted but not catalogued.
+
+Refuses `--purge-target` with `--on-existing skip` (contradictory: the purge
+empties staging, so there is nothing to skip against).
+
+**The script had never worked.** `_copyable_columns(Mention)` returns `run_id`
+(it isn't the PK), and the copy loop also passes `run_id=new_run.id` — so
+`Mention(run_id=..., **kwargs)` raised *"got multiple values for keyword
+argument 'run_id'"* on the very first mention, every time. Any previous
+"migration" died before committing a single row. Fixed by excluding `run_id`
+from the copied columns.
+
+**`mentions.run_id` is a plain indexed Integer, not a FOREIGN KEY**
+(`app/models/mentions.py:42`). The DB will happily let you leave orphaned
+mentions, so purge ORDER (children first) is a correctness requirement the
+schema does not enforce. Purge deletes in 20k chunks, not one unbounded
+statement, because staging is reached over the VPN with a 120s write_timeout.
+
+**Verified by rehearsal, not by assertion.** Seeded a throwaway local
+`migrate_rehearsal` DB with all 2,988 runs, then ran the real purge+migrate
+against it. Result 2,239 runs / 75,156 mentions / 2,239 distinct URLs / 0
+orphans / 1,629 complete + 610 failed. MD5 fingerprints over 11 mention fields
+and over `mention_runs` incl. the `debug` JSON are byte-identical to the local
+latest-per-URL set. This is the check that caught the `run_id` bug — a dry run
+alone would not have.
+
+Note: both local dictionary tables are empty (0 brands, 0 blocked phrases), so
+`--purge-dictionaries` would wipe staging's learned dictionary and replace it
+with nothing. Don't pass it.
+
+### Same day — staging replace: what it cost, and the .env trap
+
+`backend/.env` had been repointed at the local container (127.0.0.1:3308) so the
+batch could run without the VPN; the original staging values were saved to
+`backend/.env.staging-backup-20260730-1620`. That is the previously-unexplained
+.env mtime. Consequence: `migrate_mentions_to_staging.py` built its TARGET from
+.env and so aimed at the local DB — caught by the identical-URL guard, but only
+by luck. Fixed by adding `--to-env-file` (default `.env`), so the staging
+pointer can live in its own file while .env stays wherever bin/launch needs it.
+Preferred over `--to-url`: credentials never enter shell history or `ps`.
+
+Before purging, compared URL coverage (staging was 4,849 runs / 172,232 mentions
+/ 1,411 URLs; local 2,239 URLs):
+
+  on both              1,355
+  ONLY on staging         56   (27 with a complete run, 2,774 mentions)
+  ONLY on local          884
+
+So the replace is a big net gain (+884 URLs, and staging averaged ~122
+mentions/URL vs local's ~34 because staging predates the nav-filter and
+generic-surface guards — most of that 172k was noise), but it DOES destroy 56
+pages. User chose to purge now and re-catalogue later.
+
+The 56 are saved so the purge can't erase the knowledge of them:
+  scripts/database/staging_only_urls_20260730.txt             (all 56)
+  scripts/database/staging_only_urls_recatalogue_20260730.txt (26 worth re-running)
+
+Restore path (no VPN; writes locally, then migrate again):
+  bin/mentions-batch --url-file backend/scripts/database/staging_only_urls_recatalogue_20260730.txt
+
+**Lesson**: a "replace staging with local" request needs the URL-set diff run
+BEFORE the commit. Row counts alone looked like a straight improvement
+(172k -> 75k of cleaner data) and completely hid that 56 pages existed only on
+the side being deleted.
+
+### Same day — the copy was RTT-bound; bulk INSERT made it 65x faster
+
+First real staging commit ran 27 minutes and moved ~8,000 mentions (~5 rows/s,
+8 KB/s) before being cancelled — ETA over 4 hours. It was NOT hung: sampling
+`ss -tni` three times showed `bytes_sent` climbing steadily, while
+`SHOW PROCESSLIST` showed every connection `Sleep`. Those two facts together
+are the signature of a latency-bound client, not a stuck server.
+
+Cause: the loop did `session.add()` per mention, so SQLAlchemy issued one
+INSERT per row in order to read back each autoincrement id. Over a local socket
+(~0.05ms) that's invisible; over the VPN to staging RDS the RTT is 194ms, so
+each row costs a full round-trip. 75,156 rows x 194ms = 4h. Observed throughput
+matched the arithmetic exactly.
+
+Fix: the client assigns run ids itself (`max(id)+1`, incrementing locally), so a
+batch of runs AND all of their mentions can be written with no read-back in
+between. Do NOT "optimise" this by reading ids back from a multi-row INSERT —
+staging has `innodb_autoinc_lock_mode=2` (interleaved), which is explicitly
+allowed to leave gaps, so the ids would silently mis-link mentions to runs.
+
+Chunking is by BYTES (`--packet-bytes`, default 4MB), not row count, because the
+two tables are wildly uneven: `mention_runs` rows average ~42 KB (the `debug`
+JSON; 118.5 MB across 2,806 rows) while `mentions` rows are ~370 bytes. A flat
+"200 rows" chunk builds an 8 MB statement for runs and wastes the window for
+mentions. Rows bigger than the budget are still sent alone, never dropped.
+
+Within a batch: runs are inserted BEFORE mentions, so an interruption leaves
+runs with no mentions (visibly empty, re-runnable) rather than mentions pointing
+at run ids that were never inserted.
+
+Result: local rehearsal 18.5s (was ~4 min, ~5,100 mentions/s); real staging run
+229s at ~328 mentions/s. Fingerprints identical to local latest-per-URL:
+mentions c85dace2be130b556c72a20abdb816f7 (75,156), runs
+a2c5cb4a266f13fe3a49109527e7de9e (2,239), 0 orphans.
+
+Note the local-vs-staging rate gap (5,100 vs 328/s) is the VPN, not the code —
+the rehearsal proves logic and statement shape, never throughput. If a future
+run reports a rate anywhere near single digits, it has fallen back to the
+per-row path; kill it rather than waiting.
+
+Also: `print(..., flush=True)` throughout the purge and progress loop. stdout
+block-buffers the moment it's redirected to a file or pipe, and an operator
+watching a multi-minute staging purge with no output cannot tell a slow DELETE
+from a dead VPN.
+
+### Same day — verify script had a false-FAIL; fixed
+
+First verification run reported `[FAIL] run count matches  local=2988 staging=2239`
+while BOTH content fingerprints passed. That combination is impossible for real
+data loss — the fingerprints cover the same rows the counts claim to. Cause:
+`_SHAPE` was the one query that didn't take the `{keep}` join, so it counted all
+local runs including superseded retries instead of latest-per-URL.
+
+The `complete` (1629) and `urls` (2239) columns agreed anyway — no superseded run
+was complete, and urls are deduped regardless — so exactly one number was wrong,
+which is what made it read like genuine data loss rather than a query bug.
+
+Added two self-checks that now run first: the shape query's run count must equal
+the run-fingerprint's row count, on each side independently. If the script's own
+filtering ever drifts again it fails pointing at itself instead of accusing the
+migration.
+
+Reading order lesson: when a strong check (content hash over every field) passes
+and a weak check (a COUNT) fails, suspect the weak check.

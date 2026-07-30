@@ -147,3 +147,68 @@ query ActiveProductsSearch {
 ```
 
 **Note:** Product type (WeightLoss, etc.) varies. The API uses `active[ProductTypeName]Product`. For generic lookup by productIdentifier, check if `activeProductsSearch` with `productIdentifier` returns full product data, or if we need to determine product type first.
+
+---
+
+## State / geo exclusions
+
+**Where the data actually lives:** a `ProductGeoExclusion` table
+(`id, productId, regionId, subRegionId, product, region, subRegion`), exposed only
+on the **management** endpoint (`/management/graphql`) via
+`productGeoExclusionsConnection` / `productGeoExclusion`, with
+`createProductGeoExclusion` / `updateProductGeoExclusion` /
+`deleteProductGeoExclusion` mutations. `Region` = country (`US`),
+`SubRegion` = state (`CA`, `NY`, ...).
+
+**We cannot read it directly.** `PROD_CAT_API_KEY` can introspect the management
+schema but every read returns:
+
+```
+productGeoExclusionsConnection -> "User not authorized to perform operation"
+```
+
+(`regionsConnection`, `subRegionsConnection`, `productsConnection` are all
+NotAuthorized too — the key is effectively introspection-only there. This is also
+why `SUBVERTICALS_CANONICAL` in `export_prodcat_full.py` is a hardcoded list
+rather than a live `verticalsConnection` call.)
+
+The **public** endpoint exposes no geo or exclusion field whatsoever.
+
+**How to get it anyway — the region/subRegion diff.** Every public product query
+(`activeXProduct` and `activeXProducts`) accepts `region` / `subRegion` filter
+arguments, and the resolver applies the exclusion table. So:
+
+1. Call `active<SubVertical>Products` with no geo args -> baseline product set.
+2. Call it once per state with `region: "US", subRegion: "<STATE>"`.
+3. Anything in the baseline but missing for a state is **excluded in that state**.
+
+That is 1 + 51 calls to map an entire subvertical, so always diff at the
+subvertical level rather than probing one product at a time.
+
+**Validation:** `RTIKOUSTD` (Geico, RentersInsurance) returns `MS, RI` via both the
+per-product probe and the subvertical diff. A bogus `subRegion: "ZZ"` still returns
+the product, confirming a null result means a real exclusion rather than an
+unrecognised region code.
+
+**Tooling:** `backend/scripts/prodcat_geo_exclusions.py`
+
+```
+../.venv/bin/python -m scripts.prodcat_geo_exclusions --product RTIKOUSTD
+../.venv/bin/python -m scripts.prodcat_geo_exclusions --vertical RentersInsurance
+../.venv/bin/python -m scripts.prodcat_geo_exclusions --all --csv data/exports/prodcat_state_exclusions.csv
+../.venv/bin/python -m scripts.prodcat_geo_exclusions --list-verticals
+```
+
+It discovers subverticals from introspection (`active(.+)Products`), which finds
+**143** vs the 127 in `SUBVERTICALS_CANONICAL` — the hardcoded list is missing ~16
+newer ones (`AiCompanion`, `Electrolyte`, `StdTesting`, `CreditCardCanada`,
+`Colostrum`, `RvRental`, ...). Worth refreshing that list from the same source.
+
+**Caveats**
+- Only states + DC are probed. Since an unrecognised code behaves identically to
+  "not excluded", valid `subRegion` codes can't be enumerated by probing;
+  territories (PR, GU, VI) are opt-in via `--subregions`.
+- A product excluded at **region** level (whole country) is absent from the
+  baseline too, so it won't show up as a state exclusion.
+- If we ever get read access to `productGeoExclusionsConnection`, replace the diff
+  with a direct query — it's one call for the whole catalogue.

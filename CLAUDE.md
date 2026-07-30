@@ -81,6 +81,19 @@ say so explicitly — they will not stay in sync automatically.
 
 ## Things you'll trip over if you don't know them
 
+- **If you mutate `content_beta_runs.cards`, resync the `debug.*` summaries.**
+  The consumer `/pages` list, facets, and PID reports run entirely off the
+  denormalised `debug` keys (`brands`, `products`, `networks`,
+  `card_type_counts`, `product_pids`, `product_pids_by_component`) — never the
+  cards blob. A writer that rewrites card fields without recomputing the
+  matching summary leaves the UI offering filter values that match zero pages
+  (this is exactly how "Citi Double Cash" ended up in the Brand dropdown: the
+  brand cleaner rewrote `brand_name` but left `debug.brands` stale). See
+  `scripts/database/refresh_brands.py` for the pattern: recompute via the real
+  helpers in `routes_content_beta.py` and write cards + summary in ONE
+  statement. The daily brand refresh also self-heals stale `debug.brands` on
+  latest-per-URL runs.
+
 - **`cards_returned` is deduped, not raw.** Mobile + desktop renders of the
   same Forbes table each emit a card, but the user-facing "X cards" badge
   collapses them via `_deduped_card_count()` in `routes_content_beta.py`.
