@@ -18,6 +18,10 @@ Entry format:
 
 ---
 
+## 2026-07-31 — Indexability import is admin-only (not Content tools)
+- What: Removed Import Google indexability from `/content/utils`. Page lives at `/admin/import-indexability` (gear → admin menu). Old utils path redirects.
+- Why: One-time Excel fill is admin maintenance, not a shared Content tools report.
+
 ## 2026-07-30 — Google indexability on content catalogue
 - What: `content_pages.is_indexable` (+ checked_at/source). Filter dropdown Yes/No/Unknown on `/content`; value shown in page preview (not a table column). Admin Excel/CSV import. During content catalogue/re-catalogue, same fetched HTML (S3→ScrapingBee) updates the flag — no separate daily S3 crawl.
 - Why: Need inventory-level Google indexability without an extra HTML pull for every URL.

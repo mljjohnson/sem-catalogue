@@ -64,15 +64,6 @@ export default function ContentUtilsPage() {
                 List pages from the latest deterministic catalogue run where an internal link has nofollow,
                 or an external link is missing nofollow (reads beta cards — same store daily tasks write).
               </Text>
-              <Link href="/content/utils/import-indexability" style={{ display: "block", marginTop: 8 }}>
-                <Button size="large" block icon={<ArrowRightOutlined />} iconPosition="end">
-                  Import Google indexability
-                </Button>
-              </Link>
-              <Text type="secondary" style={{ fontSize: 13, lineHeight: 1.55, display: "block" }}>
-                Admin: one-time Excel/CSV fill of Is Indexable to Google (URL + 0/1). Ongoing updates
-                happen during content catalogue / re-catalogue from the same HTML (S3 or ScrapingBee).
-              </Text>
             </div>
           </Card>
         </Card>

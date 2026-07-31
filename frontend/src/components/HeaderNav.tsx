@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
-import { SettingOutlined, ExperimentOutlined, AppstoreOutlined, TeamOutlined, ToolOutlined } from "@ant-design/icons";
+import { SettingOutlined, ExperimentOutlined, AppstoreOutlined, TeamOutlined, ToolOutlined, CloudUploadOutlined } from "@ant-design/icons";
 import { getApiBase } from "@/src/lib/api";
 
 
@@ -68,6 +68,11 @@ export default function HeaderNav() {
           key: "admins",
           label: <Link href="/admin/users">Admins</Link>,
           icon: <TeamOutlined />,
+        },
+        {
+          key: "import-indexability",
+          label: <Link href="/admin/import-indexability">Import Google indexability</Link>,
+          icon: <CloudUploadOutlined />,
         },
         {
           key: "workspace",
