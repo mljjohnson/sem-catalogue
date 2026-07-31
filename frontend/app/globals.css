@@ -184,8 +184,8 @@ body {
 .filters-row-toggles {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
   align-items: center;
 }
 
@@ -206,6 +206,22 @@ body {
 .filter-toggle .ant-segmented {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Keep Segmented options on one track (4-option filters wrap otherwise) */
+.filter-toggle .ant-segmented .ant-segmented-group {
+  flex-wrap: nowrap;
+}
+
+.filter-toggle .ant-segmented .ant-segmented-item {
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.filter-toggle .ant-segmented .ant-segmented-item-label {
+  min-height: 0;
+  line-height: 1.2;
+  padding: 2px 0;
 }
 
 /* Title accent line */

@@ -4695,3 +4695,16 @@ migration.
 
 Reading order lesson: when a strong check (content hash over every field) passes
 and a weak check (a COUNT) fails, suspect the weak check.
+
+## 2026-07-31 — SEM non-active (hidden) listings filter + page detail split
+
+- What: SEM dashboard filter `Non-active listings` (All/Yes/No) via
+  `has_hidden_listings` on `GET /pages` (+ CSV exports). Backed by latest
+  extract JSON `listings[].hidden` (`hideProduct:true`).
+- What: Page report (`/page/[page_id]`) splits Active vs Non-active listings
+  into separate sections; non-active section always shown. Hero stats show both
+  counts. Same split for other promotions when any are hidden.
+- Why: Slack/Health meal pages catalogue all configured products; users need to
+  find pages with hidden listings and see them without mixing into active table.
+- Note: Only extracts after ~2026-06-16 carry the flag; `Yes` filter will miss
+  older snapshots until re-catalogue.

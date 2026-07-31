@@ -173,10 +173,14 @@ function PageDetailInner() {
     ...listing,
     _uniqueKey: `listing-${idx}-${listing.brand_name || ''}-${listing.product_name || ''}`,
   }));
+  const activeListings = listings.filter((l: any) => !l.hidden);
+  const nonActiveListings = listings.filter((l: any) => !!l.hidden);
   const otherPromos = ((data?.data?.other_promotions as any[]) || []).map((promo, idx) => ({
     ...promo,
     _uniqueKey: `promo-${idx}-${promo.description || ''}-${promo.code || ''}`,
   }));
+  const activeOtherPromos = otherPromos.filter((p: any) => !p.hidden);
+  const nonActiveOtherPromos = otherPromos.filter((p: any) => !!p.hidden);
 
   const tableTheme = {
     components: {
@@ -190,6 +194,46 @@ function PageDetailInner() {
       },
     },
   };
+
+  const listingColumns = [
+    { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140 },
+    { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string, r: any) => v || r.product_offer_name || "—" },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      key: "item_id",
+      width: 130,
+      render: (v: string) =>
+        v ? (
+          <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+        ) : (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+        ),
+    },
+    { title: "Description", dataIndex: "description", key: "description" },
+    { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="orange">{v}</Tag> : <span />) },
+    { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
+    { title: "Position", dataIndex: "position", key: "position", width: 90, align: "center" as const },
+    { title: "Has promo", dataIndex: "has_promotion", key: "has_promotion", width: 110, align: "center" as const, render: (v: boolean) => (v ? <Tag style={{ borderColor: "#22c55e", color: "#22c55e", background: "transparent" }}>Yes</Tag> : <Tag style={{ borderColor: "#9ca3af", color: "#6b7280", background: "transparent" }}>No</Tag>) },
+  ];
+
+  const otherPromoColumns = [
+    { title: "Description", dataIndex: "description", key: "description", render: (v: string) => (v ? <span>{v}</span> : <Typography.Text type="secondary">—</Typography.Text>) },
+    {
+      title: "Product ID",
+      dataIndex: "item_id",
+      key: "item_id",
+      width: 130,
+      render: (v: string) =>
+        v ? (
+          <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
+        ) : (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
+        ),
+    },
+    { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="orange">{v}</Tag> : <span />) },
+    { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
+  ];
 
   return (
     <ConfigProvider theme={{ token: { colorPrimary: "#ea580c", borderRadius: 10 } }}>
@@ -237,15 +281,19 @@ function PageDetailInner() {
           {!loading && !error && (
             <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
               <div className="cx-stat">
-                <span className="cx-stat__value">{listings.length}</span>
-                <span className="cx-stat__label">Listings</span>
+                <span className="cx-stat__value">{activeListings.length}</span>
+                <span className="cx-stat__label">Active listings</span>
               </div>
               <div className="cx-stat">
-                <span className="cx-stat__value">{listings.filter((l: any) => l.has_promotion).length}</span>
+                <span className="cx-stat__value">{nonActiveListings.length}</span>
+                <span className="cx-stat__label">Non-active</span>
+              </div>
+              <div className="cx-stat">
+                <span className="cx-stat__value">{activeListings.filter((l: any) => l.has_promotion).length}</span>
                 <span className="cx-stat__label">With promo</span>
               </div>
               <div className="cx-stat">
-                <span className="cx-stat__value">{otherPromos.length}</span>
+                <span className="cx-stat__value">{activeOtherPromos.length}</span>
                 <span className="cx-stat__label">Other promos</span>
               </div>
               {mentionData && (
@@ -289,71 +337,90 @@ function PageDetailInner() {
           </Card>
         ) : (
           <>
-            {listings.length > 0 && (
-              <Card className="cx-card" title={`Listings (${listings.length})`} style={{ marginBottom: 16 }}>
+            {activeListings.length > 0 && (
+              <Card className="cx-card" title={`Active listings (${activeListings.length})`} style={{ marginBottom: 16 }}>
                 <ConfigProvider theme={tableTheme}>
                   <Table
                     rowKey={(r: any) => r._uniqueKey}
-                    dataSource={listings}
+                    dataSource={activeListings}
                     pagination={false}
                     size="small"
                     tableLayout="fixed"
                     scroll={{ x: true }}
-                    columns={[
-                      { title: "Brand", dataIndex: "brand_name", key: "brand_name", width: 140 },
-                      { title: "Product", dataIndex: "product_name", key: "product_name", width: 180, render: (v: string, r: any) => v || r.product_offer_name || "—" },
-                      {
-                        title: "Product ID",
-                        dataIndex: "item_id",
-                        key: "item_id",
-                        width: 130,
-                        render: (v: string) =>
-                          v ? (
-                            <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
-                          ) : (
-                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
-                          ),
-                      },
-                      { title: "Description", dataIndex: "description", key: "description" },
-                      { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="orange">{v}</Tag> : <span />) },
-                      { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
-                      { title: "Position", dataIndex: "position", key: "position", width: 90, align: "center" },
-                      { title: "Has promo", dataIndex: "has_promotion", key: "has_promotion", width: 110, align: "center", render: (v: boolean) => (v ? <Tag style={{ borderColor: "#22c55e", color: "#22c55e", background: "transparent" }}>Yes</Tag> : <Tag style={{ borderColor: "#9ca3af", color: "#6b7280", background: "transparent" }}>No</Tag>) },
-                    ]}
+                    columns={listingColumns}
                   />
                 </ConfigProvider>
               </Card>
             )}
 
-            <Card className="cx-card" title={`Other promotions (${otherPromos.length})`} style={{ marginBottom: 16 }}>
+            <Card
+              className="cx-card"
+              title={
+                <Space size={8} wrap>
+                  <span>{`Non-active listings (${nonActiveListings.length})`}</span>
+                  <Tag>hideProduct</Tag>
+                  <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
+                    Configured on the page but not shown live
+                  </Typography.Text>
+                </Space>
+              }
+              style={{ marginBottom: 16 }}
+            >
+              {nonActiveListings.length > 0 ? (
+                <ConfigProvider theme={tableTheme}>
+                  <Table
+                    rowKey={(r: any) => r._uniqueKey}
+                    dataSource={nonActiveListings}
+                    pagination={false}
+                    size="small"
+                    tableLayout="fixed"
+                    scroll={{ x: true }}
+                    columns={listingColumns}
+                  />
+                </ConfigProvider>
+              ) : (
+                <Typography.Text type="secondary">
+                  No non-active listings in this extract
+                  {listings.length > 0 && listings.every((l: any) => l.hidden === undefined)
+                    ? " (this snapshot predates the hidden flag — re-catalogue to refresh)."
+                    : "."}
+                </Typography.Text>
+              )}
+            </Card>
+
+            <Card className="cx-card" title={`Other promotions (${activeOtherPromos.length})`} style={{ marginBottom: 16 }}>
               <ConfigProvider theme={tableTheme}>
                 <Table
                   rowKey={(r: any) => r._uniqueKey}
-                  dataSource={otherPromos}
+                  dataSource={activeOtherPromos}
                   pagination={false}
                   size="small"
                   tableLayout="fixed"
                   scroll={{ x: true }}
-                  columns={[
-                    { title: "Description", dataIndex: "description", key: "description", render: (v: string) => (v ? <span>{v}</span> : <Typography.Text type="secondary">—</Typography.Text>) },
-                    {
-                      title: "Product ID",
-                      dataIndex: "item_id",
-                      key: "item_id",
-                      width: 130,
-                      render: (v: string) =>
-                        v ? (
-                          <Typography.Text copyable style={{ fontSize: 12, fontFamily: "monospace" }}>{v}</Typography.Text>
-                        ) : (
-                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>—</Typography.Text>
-                        ),
-                    },
-                    { title: "Code", dataIndex: "code", key: "code", width: 120, render: (v: string) => (v ? <Tag color="orange">{v}</Tag> : <span />) },
-                    { title: "Affiliate link", dataIndex: "affiliate_link", key: "affiliate_link", width: 260, render: (v: string) => (v ? <a href={v} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all", whiteSpace: "normal" }}>{v}</a> : <span />) },
-                  ]}
+                  columns={otherPromoColumns}
                 />
               </ConfigProvider>
             </Card>
+
+            {nonActiveOtherPromos.length > 0 && (
+              <Card
+                className="cx-card"
+                title={`Non-active other promotions (${nonActiveOtherPromos.length})`}
+                style={{ marginBottom: 16 }}
+              >
+                <ConfigProvider theme={tableTheme}>
+                  <Table
+                    rowKey={(r: any) => r._uniqueKey}
+                    dataSource={nonActiveOtherPromos}
+                    pagination={false}
+                    size="small"
+                    tableLayout="fixed"
+                    scroll={{ x: true }}
+                    columns={otherPromoColumns}
+                  />
+                </ConfigProvider>
+              </Card>
+            )}
 
             {/* ── Editorial mentions (mentions pipeline) ──
                 Internal-only feature for now: the card renders ONLY when a
