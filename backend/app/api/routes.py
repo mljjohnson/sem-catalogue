@@ -1517,6 +1517,10 @@ def list_pages(
         "all",
         description="all | airtable (Airtable-linked only) | manual (direct-add SEM pages, no airtable_id)",
     ),
+    hidden_listings: Optional[str] = Query(
+        None,
+        description="yes = has hidden:true listing; no = flag present, all active; unknown = listings but no hidden flag yet",
+    ),
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -1540,6 +1544,7 @@ def list_pages(
             page_groups=page_groups,
             department=department,
             inventory_scope=inventory_scope,
+            hidden_listings=hidden_listings,
             limit=limit,
             offset=offset,
             sort=sort,
@@ -1577,6 +1582,7 @@ def export_pages_csv(
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
     inventory_scope: Optional[str] = Query("all"),
+    hidden_listings: Optional[str] = None,
     sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
@@ -1598,6 +1604,7 @@ def export_pages_csv(
             department=department,
             page_groups=page_groups,
             inventory_scope=inventory_scope,
+            hidden_listings=hidden_listings,
             limit=100000,
             offset=0,
             sort=sort,
@@ -1678,6 +1685,7 @@ def export_pages_full_csv(
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
     inventory_scope: Optional[str] = Query("all"),
+    hidden_listings: Optional[str] = None,
     sort: Optional[str] = "page_id:asc",
 ):
     """Export filtered pages + their per-listing detail as CSV.
@@ -1705,6 +1713,7 @@ def export_pages_full_csv(
             department=department,
             page_groups=page_groups,
             inventory_scope=inventory_scope,
+            hidden_listings=hidden_listings,
             limit=100000,
             offset=0,
             sort=sort,
