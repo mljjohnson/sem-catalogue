@@ -18,6 +18,16 @@ Entry format:
 
 ---
 
+## 2026-07-31 - Mentions highlight view: serve run-time snapshot, not request-time S3
+- What: New table `mention_run_snapshots` (run_id PK, `html_gz` MEDIUMBLOB, byte_len, resolved_url, created_at) in `backend/app/models/mentions.py`. `extract_mentions()` now returns the fetched `html` + `resolved_url`; `extract_and_persist()` gzips and stores it best-effort AFTER the run commits (via `_persist_run_snapshot`, outside the run's session so a snapshot hiccup can't roll back a good run). `get_run_highlight()` now reads the stored snapshot FIRST (`_load_run_snapshot`) and only falls back to the S3 archive (+ local disk mirror) for older runs with no snapshot.
+- Why: On staging the highlight view 502'd (Cloudflare `origin_bad_gateway`) while the catalogue run succeeded. Root cause: the staging BE ECS task role (`MarketplaceInnovate-Staging-SEM-CAT-BE-ECS-TASK-EXEC-ROLE`, acct 345594589105) can't read the cross-account `prod-fa-crawler` bucket. The run masks this via its ScrapingBee fallback in `fetch_html`; the highlight view had no fallback and re-read S3 on every view. Both used the IDENTICAL `fetch_html_from_s3_ex` -> `_create_s3_client`, so there was no "wrong" access path to fix - the task role genuinely lacks S3 perms. Serving the persisted snapshot removes the request-time S3 dependency entirely and shows the EXACT catalogued bytes.
+- Gotcha: This SUPERSEDES the old "highlight is S3-archive ONLY" rule in CLAUDE.md for new runs - the audit view now renders the run's stored snapshot (still not a live ScrapingBee refetch; older pre-snapshot runs still hit S3). The proper root-cause fix is still IAM: grant that task role `s3:GetObject`/`s3:ListBucket` on `prod-fa-crawler` (+ cross-account bucket policy in acct 570772633570 and `kms:Decrypt` if KMS-encrypted). `LargeBinary(length=16_777_215)` maps to MySQL MEDIUMBLOB (16MB); gzipped HTML is ~40-300KB. New table is auto-created by `ensure_mention_tables()` create_all (checkfirst) - no manual migration.
+
+## 2026-07-31 - Hidden listings DB vs S3 vs ScrapingBee sample (50)
+- What: `backend/scripts/compare_hidden_listings_sample.py` samples Active/200 pages with latest extract `hidden:true`, compares listing inactive counts vs S3/live `productLookup` `hideProduct` counts. Outputs `tmp/hidden_listings_compare_50.{csv,json}` (seed `20260731`).
+- Why: Validate whether non-active filter data matches archive vs live.
+- Gotcha: DB inactive ? S3 hide (39/42 hits); live often has *more* hideProduct (20/50) and larger payloads ? catalogue tracks archive-ish state, not today's live. S3 `last_modified` ? page updated; ScrapingBee HTML had no modified-time meta on this sample.
+
 ## 2026-07-31 - SEM non-active (hidden) listings filter + page detail split
 - What: SEM dashboard filter Non-active Segmented (All/Yes/Active/Missing -> API hidden_listings all/yes/no/unknown) via has_hidden_listings on GET /pages (+ CSV exports). Backed by latest extract JSON listings[].hidden (hideProduct:true).
 - What: Page report (/page/[page_id]) splits Active vs Non-active listings into separate sections; non-active section always shown. Hero stats show both counts. Same split for other promotions when any are hidden.

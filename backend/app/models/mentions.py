@@ -9,7 +9,7 @@ NOT wired into main.py's startup create-tables path.
 """
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, Integer, JSON, String, Text
+from sqlalchemy import Column, DateTime, Integer, JSON, LargeBinary, String, Text
 
 from app.models.tables import Base
 
@@ -31,6 +31,35 @@ class MentionRun(Base):
     # HTML archive).
     segments = Column(JSON, nullable=True)
     debug = Column(JSON, nullable=True)
+
+
+class MentionRunSnapshot(Base):
+    """The exact page HTML a run fetched, kept so the highlight/audit view can
+    render it WITHOUT a second, request-time S3 read.
+
+    Why this exists: the highlight endpoint used to re-read the S3 archive on
+    every view. That needs the SERVING task's IAM role to have S3 access, and
+    when it didn't (the staging backend task role lacked cross-account read on
+    prod-fa-crawler) every highlight 502'd — even though the run itself had
+    succeeded, because the run falls back to ScrapingBee on the same S3 denial
+    and the highlight view had no fallback. Persisting the fetched bytes here
+    makes the audit view show EXACTLY what was catalogued and removes the
+    request-time S3 dependency entirely (also stops re-burning ScrapingBee
+    credits on re-fetch).
+
+    Storage: gzipped (~10x) UTF-8 HTML in a MEDIUMBLOB (LargeBinary length maps
+    to MEDIUMBLOB on MySQL, up to ~16MB). One row per run (run_id is the PK).
+    Best-effort: a missing row just means the highlight view falls back to the
+    S3 archive, exactly as before.
+    """
+
+    __tablename__ = "mention_run_snapshots"
+
+    run_id = Column(Integer, primary_key=True, autoincrement=False)
+    html_gz = Column(LargeBinary(length=16_777_215), nullable=True)  # MEDIUMBLOB
+    byte_len = Column(Integer, nullable=True)  # uncompressed length, for sanity
+    resolved_url = Column(Text, nullable=True)  # post-redirect URL the bytes are for
+    created_at = Column(DateTime, nullable=True)
 
 
 class Mention(Base):

@@ -12,6 +12,7 @@ existing codebase is the two include_router lines in main.py.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import os
 import re
@@ -34,7 +35,7 @@ from app.core.config import settings
 from app.crawler.scrape import forbes_status_check
 from app.mentions.extract_mentions import extract_mentions
 from app.models.db import engine, get_session
-from app.models.mentions import Mention, MentionRun
+from app.models.mentions import Mention, MentionRun, MentionRunSnapshot
 from app.models.tables import ContentPage
 from app.services.exclusions import apply_not_excluded
 from app.utils.canonical import normalize_url, page_id_from_canonical
@@ -62,6 +63,7 @@ def ensure_mention_tables() -> None:
             engine,
             tables=[
                 MentionRun.__table__,
+                MentionRunSnapshot.__table__,
                 Mention.__table__,
                 MentionBrand.__table__,
                 MentionBlockedPhrase.__table__,
@@ -70,6 +72,55 @@ def ensure_mention_tables() -> None:
         )
         _tables_ready = True
         logger.info("[mentions] mention_runs / mentions tables ensured")
+
+
+def _persist_run_snapshot(run_id: int, html: str, resolved_url: Optional[str]) -> None:
+    """Store the run's fetched HTML (gzipped) so the highlight/audit view can
+    render it without a second, request-time S3 read. Best-effort: never let a
+    snapshot failure affect the run that already committed.
+    """
+    if not html:
+        return
+    try:
+        blob = gzip.compress(html.encode("utf-8", errors="ignore"), compresslevel=6)
+        with get_session() as session:
+            # run_id is the PK; merge keeps a re-catalogue of the same run
+            # idempotent instead of raising on a duplicate key.
+            session.merge(
+                MentionRunSnapshot(
+                    run_id=run_id,
+                    html_gz=blob,
+                    byte_len=len(html),
+                    resolved_url=resolved_url,
+                    created_at=datetime.utcnow(),
+                )
+            )
+            session.commit()
+        logger.info(
+            f"[mentions] snapshot stored run={run_id} "
+            f"html_bytes={len(html)} gz_bytes={len(blob)}"
+        )
+    except Exception as e:  # noqa: BLE001 — snapshot is best-effort
+        logger.warning(f"[mentions] snapshot store failed run={run_id}: {e}")
+
+
+def _load_run_snapshot(run_id: int) -> Optional[str]:
+    """Return the HTML snapshot persisted for a run, or None if there isn't one
+    (older runs) or it can't be read. Callers fall back to the S3 archive.
+    """
+    try:
+        with get_session() as session:
+            row = (
+                session.query(MentionRunSnapshot)
+                .filter(MentionRunSnapshot.run_id == run_id)
+                .first()
+            )
+            if row is None or not row.html_gz:
+                return None
+            return gzip.decompress(row.html_gz).decode("utf-8", errors="ignore")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[mentions] snapshot load failed run={run_id}: {e}")
+        return None
 
 
 # ── serialisation helpers ─────────────────────────────────────────────────────
@@ -482,13 +533,24 @@ async def extract_and_persist(
         session.commit()
 
         mentions = result.get("mentions") or []
-        return {
-            **_run_summary(run, _occurrence_total(debug, len(mentions))),
-            "error": result.get("error"),
-            "debug": debug,
-            "mentions": mentions,
-            "brands": _brand_rollup(mentions, debug.get("occurrences")),
-        }
+        run_id = run.id
+        summary = _run_summary(run, _occurrence_total(debug, len(mentions)))
+
+    # Persist the fetched HTML so the highlight/audit view renders the EXACT
+    # bytes this run catalogued, without a second request-time S3 read (which
+    # 502'd on staging when the serving task role couldn't read prod-fa-crawler).
+    # After the run has committed and outside its session — a snapshot hiccup
+    # must never roll back a good run.
+    if result["status"] == "complete":
+        _persist_run_snapshot(run_id, result.get("html") or "", result.get("resolved_url"))
+
+    return {
+        **summary,
+        "error": result.get("error"),
+        "debug": debug,
+        "mentions": mentions,
+        "brands": _brand_rollup(mentions, debug.get("occurrences")),
+    }
 
 
 @router.post("/extract")
@@ -1560,50 +1622,56 @@ async def get_run_highlight(run_id: int) -> HTMLResponse:
         # collisions the pipeline skipped ("United" in "United States").
         blocked_phrases = load_blocked_phrases(session)
 
-    # S3 archive ONLY — never fall back to a live ScrapingBee render here.
-    # The audit view must show the stable archived snapshot; a live refetch
-    # returns a DIFFERENT page each time (mid-JS consent banners, the capture
-    # tool's own viewport styles frozen in) and silently swaps what the user
-    # is auditing. A missing/broken archive is an error to surface, not paper
-    # over.
+    # HTML source, in preference order:
     #
-    # One resilience exception: a local disk copy of the SAME snapshot. The
-    # .env AWS session token (ASIA*) expires after a few hours, which used to
-    # 502 every highlight view mid-audit. On each S3 hit we mirror the bytes
-    # to backend/.cache/s3_snapshots/; on ARCHIVE_ERROR (expired creds,
-    # network) we serve that mirror. A genuine MISS still errors — the cache
-    # never papers over an absent archive.
-    import asyncio  # noqa: PLC0415
-    import hashlib  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
-
-    cache_dir = Path(__file__).resolve().parents[2] / ".cache" / "s3_snapshots"
-    cache_file = cache_dir / (hashlib.sha1(url.encode("utf-8")).hexdigest() + ".html")
-
-    s3_html, _last_modified, archive_status, archive_detail = await asyncio.to_thread(
-        fetch_html_from_s3_ex, url
-    )
-    if archive_status == ARCHIVE_HIT and s3_html:
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            cache_file.write_text(s3_html, encoding="utf-8")
-        except OSError as e:  # cache is best-effort only
-            logger.warning(f"[mentions] snapshot cache write failed: {e}")
-    elif archive_status == ARCHIVE_ERROR and cache_file.exists():
-        s3_html = cache_file.read_text(encoding="utf-8")
-        logger.warning(
-            f"[mentions] S3 archive unreachable ({archive_detail}); serving local "
-            f"snapshot mirror for run={run_id}"
-        )
+    #   1. The snapshot persisted AT RUN TIME (mention_run_snapshots) — the exact
+    #      bytes this run catalogued. This is the audit-faithful source and it
+    #      needs no request-time S3 access, so it renders regardless of whether
+    #      the SERVING task's IAM role can read prod-fa-crawler. (That gap is why
+    #      the highlight view 502'd on staging while the run itself succeeded via
+    #      its ScrapingBee fallback.)
+    #
+    #   2. Fallback for OLDER runs with no stored snapshot: the S3 archive, read
+    #      the same way as before. Never a live ScrapingBee refetch — the audit
+    #      view must show the captured page, not a fresh one that drifts each
+    #      view. A local disk mirror covers expired local creds (ASIA* tokens);
+    #      a genuine MISS still errors rather than papering over an absent page.
+    snapshot_html = _load_run_snapshot(run_id)
+    if snapshot_html is not None:
+        s3_html = snapshot_html
     else:
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"no S3 snapshot for this URL (archive_status={archive_status}"
-                + (f", {archive_detail}" if archive_detail else "")
-                + ") — highlight renders the archived page only, re-archive the URL first"
-            ),
+        import asyncio  # noqa: PLC0415
+        import hashlib  # noqa: PLC0415
+        from pathlib import Path  # noqa: PLC0415
+
+        cache_dir = Path(__file__).resolve().parents[2] / ".cache" / "s3_snapshots"
+        cache_file = cache_dir / (hashlib.sha1(url.encode("utf-8")).hexdigest() + ".html")
+
+        s3_html, _last_modified, archive_status, archive_detail = await asyncio.to_thread(
+            fetch_html_from_s3_ex, url
         )
+        if archive_status == ARCHIVE_HIT and s3_html:
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(s3_html, encoding="utf-8")
+            except OSError as e:  # cache is best-effort only
+                logger.warning(f"[mentions] snapshot cache write failed: {e}")
+        elif archive_status == ARCHIVE_ERROR and cache_file.exists():
+            s3_html = cache_file.read_text(encoding="utf-8")
+            logger.warning(
+                f"[mentions] S3 archive unreachable ({archive_detail}); serving local "
+                f"snapshot mirror for run={run_id}"
+            )
+        else:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"no snapshot for this run and no S3 archive "
+                    f"(archive_status={archive_status}"
+                    + (f", {archive_detail}" if archive_detail else "")
+                    + ") — re-catalogue the URL to store a fresh snapshot"
+                ),
+            )
 
     highlighted, n_marks = highlight_html(
         s3_html, url, mentions,
