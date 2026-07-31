@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import sqlalchemy as sa
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, func, and_, or_, text, update
@@ -35,6 +35,7 @@ from app.models.db import get_session, get_bg_session
 from app.models.tables import ContentBetaRun, ContentBetaReviewPool, ContentPage
 from app.services.exclusions import apply_not_excluded, load_rules
 from app.utils.canonical import normalize_url
+from app.utils.user_auth import extract_user_info
 
 router = APIRouter(prefix="/content-api")
 
@@ -1904,6 +1905,26 @@ def _persist_page_http_status(
         logger.warning(f"[extract] could not persist page status for {url}: {e}")
 
 
+def _persist_page_indexability(url: str, html: str) -> None:
+    """Derive Google indexability from catalogue-fetch HTML and write content_pages.
+
+    Same HTML already pulled via S3/ScrapingBee for extraction — no extra fetch.
+    Best-effort; never raises into the extraction path.
+    """
+    if not url or not html:
+        return
+    try:
+        from app.services.content_indexability import persist_indexability_from_html
+
+        flag = persist_indexability_from_html(url, html, source="catalogue")
+        if flag is not None:
+            logger.info(
+                f"[extract] persisted content_pages.is_indexable={flag} for {url}"
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[extract] could not persist indexability for {url}: {e}")
+
+
 # Markers that almost always appear on Forbes' soft-404 templates. These are
 # Forbes-specific because that's the only domain we catalogue — the og:title
 # and <title> markers are the strongest signals (Forbes' template puts "404"
@@ -2144,6 +2165,8 @@ async def _run_extraction_background(
             # excludes it — the page IS a not-found template regardless of
             # the status code Forbes wrapped it in.
             await asyncio.to_thread(_persist_page_http_status,url, 404)
+            # Still record indexability from the HTML we already have.
+            await asyncio.to_thread(_persist_page_indexability, url, html)
             await _finish({
                 "status": "unreachable",
                 "http_status": status_code if status_code else 200,
@@ -2158,6 +2181,8 @@ async def _run_extraction_background(
 
         if status_code and 400 <= status_code < 500:
             await asyncio.to_thread(_persist_page_http_status,url, status_code)
+            if html:
+                await asyncio.to_thread(_persist_page_indexability, url, html)
             await _finish({
                 "status": "unreachable",
                 "http_status": status_code,
@@ -2180,6 +2205,9 @@ async def _run_extraction_background(
                 **arch_dbg,
             })
             return
+
+        # Google indexability from the same HTML used for extraction (no extra fetch).
+        await asyncio.to_thread(_persist_page_indexability, url, html)
 
         logger.info(f"[extract] HTML ready, calling {engine} extractor | run_id={run_id} url={url}")
         _t0 = time.perf_counter()
@@ -3594,11 +3622,14 @@ def _apply_page_scope_filters(
     categories: list[str],
     page_type_exclude: list[str],
     region: str,
+    is_indexable: Optional[str] = None,
 ):
     """Apply the DB-level page filters shared by /pages, /pages/urls, export.
 
     Multi-select vertical/category (IN clause) and negative page_type
     (NOT IN, keeping NULLs) so the three surfaces stay in lockstep.
+
+    ``is_indexable``: ``yes`` | ``no`` | ``unknown`` (Google indexability).
     """
     base = _apply_region_filter_pages(base, region)
     if search:
@@ -3637,6 +3668,13 @@ def _apply_page_scope_filters(
                 ContentPage.page_type.notin_(page_type_exclude),
             )
         )
+    idx = (is_indexable or "").strip().lower()
+    if idx in ("yes", "true", "1"):
+        base = base.where(ContentPage.is_indexable.is_(True))
+    elif idx in ("no", "false", "0"):
+        base = base.where(ContentPage.is_indexable.is_(False))
+    elif idx in ("unknown", "null", "unset"):
+        base = base.where(ContentPage.is_indexable.is_(None))
     return base
 
 
@@ -3844,6 +3882,10 @@ def list_beta_pages(
     affiliate_search: Optional[str] = Query(None),
     has_mentions: Optional[str] = Query(None, description="yes|no — filter by presence of a completed editorial-mentions run"),
     include_mentions: Optional[str] = Query(None, description="truthy — brand/product filters also match editorial mentions (components + mentions search scope)"),
+    is_indexable: Optional[str] = Query(
+        None,
+        description="Filter Google indexability: yes | no | unknown",
+    ),
     sort: str = Query("recent"),
     limit: int = Query(50, le=200),
     offset: int = Query(0),
@@ -3919,6 +3961,9 @@ def list_beta_pages(
                 ContentPage.last_seen,
                 ContentPage.status_code,
                 ContentPage.sessions,
+                ContentPage.is_indexable,
+                ContentPage.indexable_checked_at,
+                ContentPage.indexable_source,
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
                 cards_col,
@@ -3937,6 +3982,7 @@ def list_beta_pages(
             categories=categories,
             page_type_exclude=page_type_excl,
             region=region,
+            is_indexable=is_indexable,
         )
 
         rows = session.execute(base).all()
@@ -4025,6 +4071,13 @@ def list_beta_pages(
             "last_seen": r.last_seen.isoformat() if r.last_seen else None,
             "status_code": r.status_code,
             "sessions": r.sessions,
+            "is_indexable": (
+                None if r.is_indexable is None else bool(r.is_indexable)
+            ),
+            "indexable_checked_at": (
+                r.indexable_checked_at.isoformat() if r.indexable_checked_at else None
+            ),
+            "indexable_source": r.indexable_source,
             "run_id": r.run_id,
             "run_at": r.run_at.isoformat() if r.run_at else None,
             "cards_returned": r.cards_returned or 0,
@@ -4093,6 +4146,22 @@ def list_beta_pages(
         items.sort(key=lambda it: (it["status_code"] is None, -(it["status_code"] or 0)))
     elif sort_key == "status_asc":
         items.sort(key=lambda it: (it["status_code"] is None, it["status_code"] or 0))
+    elif sort_key == "indexable_desc":
+        # True first, then False, then NULL
+        items.sort(
+            key=lambda it: (
+                it.get("is_indexable") is None,
+                not bool(it.get("is_indexable")),
+            )
+        )
+    elif sort_key == "indexable_asc":
+        # False first, then True, then NULL
+        items.sort(
+            key=lambda it: (
+                it.get("is_indexable") is None,
+                bool(it.get("is_indexable")),
+            )
+        )
     elif sort_key == "url":
         items.sort(key=lambda it: (it["url"] or "").lower())
     elif sort_key == "url_desc":
@@ -4140,6 +4209,7 @@ def list_beta_page_urls(
     affiliate_search: Optional[str] = Query(None),
     has_mentions: Optional[str] = Query(None),
     include_mentions: Optional[str] = Query(None),
+    is_indexable: Optional[str] = Query(None),
     sort: str = Query("recent"),
 ):
     """Return the FULL list of page URLs for the current filter set (no paging).
@@ -4200,6 +4270,7 @@ def list_beta_page_urls(
             categories=categories,
             page_type_exclude=page_type_excl,
             region=region,
+            is_indexable=is_indexable,
         )
         rows = session.execute(base).all()
 
@@ -4595,6 +4666,7 @@ def export_beta_pages(
     affiliate_search: Optional[str] = Query(None),
     has_mentions: Optional[str] = Query(None),
     include_mentions: Optional[str] = Query(None),
+    is_indexable: Optional[str] = Query(None),
     detail: str = Query("pages"),
 ):
     """Export the filtered Content Catalogue result set as CSV.
@@ -4647,6 +4719,7 @@ def export_beta_pages(
                 ContentPage.last_seen,
                 ContentPage.status_code,
                 ContentPage.sessions,
+                ContentPage.is_indexable,
                 ContentBetaRun.id.label("run_id"),
                 ContentBetaRun.run_at.label("run_at"),
                 ContentBetaRun.cards_returned.label("cards_returned"),
@@ -4669,6 +4742,7 @@ def export_beta_pages(
             categories=categories,
             page_type_exclude=page_type_excl,
             region=region,
+            is_indexable=is_indexable,
         )
 
         all_rows = session.execute(base.order_by(ContentPage.last_seen.desc())).all()
@@ -4718,6 +4792,9 @@ def export_beta_pages(
                 "run_id": r.run_id,
                 "status_code": r.status_code,
                 "sessions": r.sessions,
+                "is_indexable": (
+                    None if r.is_indexable is None else bool(r.is_indexable)
+                ),
                 "cards_returned": int(r.cards_returned or 0),
                 "card_type_counts": type_counts if isinstance(type_counts, dict) else {},
                 "networks": networks if isinstance(networks, list) else [],
@@ -4831,6 +4908,7 @@ def export_beta_pages(
         "Networks",
         "Cards",
         "Sessions",
+        "Is Indexable to Google",
         "Status",
         "Last Catalogued",
         "Last Seen",
@@ -4898,6 +4976,11 @@ def export_beta_pages(
                     ", ".join(str(n) for n in (p.get("networks") or []) if n),
                     _na(p.get("cards_returned")),
                     _na(p.get("sessions")),
+                    (
+                        ""
+                        if p.get("is_indexable") is None
+                        else (1 if p.get("is_indexable") else 0)
+                    ),
                     _na(p.get("status_code")),
                     p.get("run_at") or "",
                     p.get("last_seen") or "",
@@ -4942,6 +5025,11 @@ def export_beta_pages(
                     ", ".join(str(n) for n in (p.get("networks") or []) if n),
                     _na(p.get("cards_returned")),
                     _na(p.get("sessions")),
+                    (
+                        ""
+                        if p.get("is_indexable") is None
+                        else (1 if p.get("is_indexable") else 0)
+                    ),
                     _na(p.get("status_code")),
                     p.get("run_at") or "",
                     p.get("last_seen") or "",
@@ -5099,6 +5187,17 @@ def get_beta_page(page_id: str, url: Optional[str] = Query(None)):
             "team": page.team,
             "channel": page.channel,
             "airtable_id": page.airtable_id,
+            "sessions": page.sessions,
+            "status_code": page.status_code,
+            "is_indexable": (
+                None if page.is_indexable is None else bool(page.is_indexable)
+            ),
+            "indexable_checked_at": (
+                page.indexable_checked_at.isoformat()
+                if page.indexable_checked_at
+                else None
+            ),
+            "indexable_source": page.indexable_source,
             "run": (
                 {
                     "id": latest.id,
@@ -6312,6 +6411,60 @@ def _enqueue_crawler_pending_runs(urls: list[str]) -> dict[str, Any]:
         "skipped_excluded": skipped_excluded,
         "skipped_in_flight": skipped_in_flight,
     }
+
+
+@router.post("/admin/import-indexability")
+async def import_content_indexability(
+    file: UploadFile = File(
+        ...,
+        description="Excel (.xlsx) or CSV with URL + 0/1 indexability columns.",
+    ),
+    apply: bool = Query(
+        False,
+        description="If false (default), dry-run match counts only. If true, write content_pages.",
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """One-time (or ad-hoc) fill of ``content_pages.is_indexable`` from a spreadsheet.
+
+    Expected columns (flexible names): URL + is_indexable / indexable / 0|1.
+    Matching uses normalize_url against content_pages.url and canonical_url.
+    """
+    if not user_info.get("is_admin"):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="Excel/CSV file is required")
+
+    from app.services.content_indexability import apply_indexability_file
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    suffix = Path(file.filename).suffix.lower() or ".xlsx"
+    backend_root = Path(__file__).resolve().parents[2]
+    uploads_dir = backend_root / "data" / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    dest = uploads_dir / f"indexability_import_{ts}{suffix}"
+    dest.write_bytes(raw)
+
+    try:
+        result = await asyncio.to_thread(
+            apply_indexability_file,
+            dest,
+            dry_run=not apply,
+            source="import",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        logger.exception("import-indexability failed")
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+    result["file"] = dest.name
+    result["apply"] = apply
+    return result
 
 
 @router.post("/admin/queue-crawler-recatalogue")

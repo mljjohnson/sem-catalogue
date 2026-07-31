@@ -18,6 +18,11 @@ Entry format:
 
 ---
 
+## 2026-07-30 — Google indexability on content catalogue
+- What: `content_pages.is_indexable` (+ checked_at/source). Filter dropdown Yes/No/Unknown on `/content`; value shown in page preview (not a table column). Admin Excel/CSV import. During content catalogue/re-catalogue, same fetched HTML (S3→ScrapingBee) updates the flag — no separate daily S3 crawl.
+- Why: Need inventory-level Google indexability without an extra HTML pull for every URL.
+- Gotcha: Only pages that go through extraction get live refresh; import remains the bulk seed. Soft-404 / 4xx with HTML still update the flag.
+
 ## 2026-07-30 — Nofollow compliance reads beta cards
 - What: `GET /content-api/utils/nofollow-issues` (+ export.csv) scans latest deterministic `content_beta_runs` cards. Content tools UI calls content-api (not legacy content-v1-api listings). Column = Last catalogued (`run_at`).
 - Why: Daily C1 only writes beta; legacy report showed stale listings while `content_pages.last_seen` looked fresh.

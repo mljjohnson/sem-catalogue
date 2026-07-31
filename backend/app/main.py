@@ -153,6 +153,9 @@ def ensure_content_page_columns():
             "excluded": "BOOLEAN NOT NULL DEFAULT 0",
             "excluded_reason": "VARCHAR(255) NULL",
             "excluded_at": "DATETIME NULL",
+            "is_indexable": "BOOLEAN NULL",
+            "indexable_checked_at": "DATETIME NULL",
+            "indexable_source": "VARCHAR(32) NULL",
         }
         to_add = {c: ddl for c, ddl in wanted.items() if c not in existing}
         if not to_add:
