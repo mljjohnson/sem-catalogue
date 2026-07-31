@@ -175,6 +175,11 @@ class ContentPage(Base):
     excluded = Column(Boolean, nullable=False, default=False, index=True)
     excluded_reason = Column(String(255), nullable=True)
     excluded_at = Column(DateTime, nullable=True)
+    # Google indexability from robots/googlebot meta (S3 archive or Excel import).
+    # True = indexable, False = noindex present, NULL = not checked yet.
+    is_indexable = Column(Boolean, nullable=True, index=True)
+    indexable_checked_at = Column(DateTime, nullable=True)
+    indexable_source = Column(String(32), nullable=True)  # import | s3
 
 
 class ContentExclusionRule(Base):

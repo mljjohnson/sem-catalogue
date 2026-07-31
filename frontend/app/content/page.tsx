@@ -45,6 +45,10 @@ type Page = {
   last_seen: string | null;
   status_code: number | null;
   sessions: number | null;
+  /** True = indexable to Google; false = noindex; null = not checked */
+  is_indexable: boolean | null;
+  indexable_checked_at?: string | null;
+  indexable_source?: string | null;
   run_id: number | null;
   run_at: string | null;
   cards_returned: number;
@@ -100,6 +104,8 @@ type Filters = {
   // "1" — brand/product search also matches editorial mentions ("components +
   // mentions" scope). Off/undefined = components only (the default).
   include_mentions?: string;
+  /** Google indexability: yes | no | unknown | undefined (all) */
+  is_indexable?: "yes" | "no" | "unknown";
   sort?: string;
   limit: number;
   offset: number;
@@ -365,6 +371,9 @@ type DetailCard = {
 type PageDetail = {
   page_id: string;
   url: string;
+  is_indexable?: boolean | null;
+  indexable_checked_at?: string | null;
+  indexable_source?: string | null;
   run: { id: number; run_at: string | null; cards_returned: number; cards: DetailCard[] } | null;
 };
 
@@ -532,6 +541,42 @@ function PreviewModal({
               <span className="cx-mini__value">{networks.length}</span>
               <span className="cx-mini__label">Networks</span>
             </div>
+            <Tooltip
+              title={[
+                detail.is_indexable == null
+                  ? "Not checked yet"
+                  : detail.is_indexable
+                    ? "No Google noindex meta"
+                    : "Google robots/googlebot noindex present",
+                detail.indexable_source ? `source: ${detail.indexable_source}` : null,
+                detail.indexable_checked_at
+                  ? `checked: ${new Date(detail.indexable_checked_at).toLocaleDateString("en-GB", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "2-digit",
+                    })}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            >
+              <div className="cx-mini">
+                <span
+                  className="cx-mini__value"
+                  style={{
+                    color:
+                      detail.is_indexable == null
+                        ? "#94a3b8"
+                        : detail.is_indexable
+                          ? "#16a34a"
+                          : "#dc2626",
+                  }}
+                >
+                  {detail.is_indexable == null ? "—" : detail.is_indexable ? "Yes" : "No"}
+                </span>
+                <span className="cx-mini__label">Indexable</span>
+              </div>
+            </Tooltip>
             <div style={{ marginLeft: "auto", textAlign: "right" }}>
               {detail.run.run_at && (
                 <div style={{ fontSize: 11, color: "#94a3b8" }}>
@@ -643,6 +688,7 @@ function filterParams(filters: Filters): URLSearchParams {
   if (filters.affiliate_search) usp.set("affiliate_search", filters.affiliate_search);
   if (filters.include_mentions) usp.set("include_mentions", filters.include_mentions);
   if (filters.component_filters.length) usp.set("component_filters", filters.component_filters.join(","));
+  if (filters.is_indexable) usp.set("is_indexable", filters.is_indexable);
   return usp;
 }
 
@@ -673,7 +719,7 @@ function buildUrlsUrl(filters: Filters): string {
 const FILTER_URL_KEYS = [
   "search", "vertical", "primary_category", "page_type_exclude", "region",
   "brand_name", "product_search", "product_id", "network", "affiliate_search",
-  "include_mentions", "component_filters", "sort", "limit", "offset",
+  "include_mentions", "component_filters", "is_indexable", "sort", "limit", "offset",
 ];
 
 function buildBrowserQS(filters: Filters): string {
@@ -709,6 +755,11 @@ function parseFilters(sp: URLSearchParams): Filters {
   const region = (sp.get("region") || "all") as Region;
   const limit = parseInt(sp.get("limit") || "", 10);
   const offset = parseInt(sp.get("offset") || "", 10);
+  const idxRaw = (sp.get("is_indexable") || "").toLowerCase();
+  const is_indexable =
+    idxRaw === "yes" || idxRaw === "no" || idxRaw === "unknown"
+      ? (idxRaw as "yes" | "no" | "unknown")
+      : undefined;
   return {
     search: sp.get("search") || undefined,
     vertical: csvParam(sp, "vertical"),
@@ -722,6 +773,7 @@ function parseFilters(sp: URLSearchParams): Filters {
     network: sp.get("network") || undefined,
     affiliate_search: sp.get("affiliate_search") || undefined,
     include_mentions: sp.get("include_mentions") || undefined,
+    is_indexable,
     sort: sp.get("sort") || "recent",
     limit: Number.isFinite(limit) && limit > 0 ? limit : 50,
     offset: Number.isFinite(offset) && offset >= 0 ? offset : 0,
@@ -752,6 +804,10 @@ function normalizeSavedFilters(raw: unknown): Filters {
     network: str(r.network),
     affiliate_search: str(r.affiliate_search),
     include_mentions: str(r.include_mentions),
+    is_indexable: (() => {
+      const v = str(r.is_indexable);
+      return v === "yes" || v === "no" || v === "unknown" ? v : undefined;
+    })(),
     sort: str(r.sort) || "recent",
     limit: typeof r.limit === "number" && r.limit > 0 ? r.limit : 50,
     offset: 0,
@@ -914,7 +970,8 @@ function ContentBetaPagesInner() {
     (filters.product_id ? 1 : 0) +
     (filters.network ? 1 : 0) +
     (filters.affiliate_search ? 1 : 0) +
-    (filters.component_filters.length ? 1 : 0);
+    (filters.component_filters.length ? 1 : 0) +
+    (filters.is_indexable ? 1 : 0);
 
   // Removable chips summarising what's currently filtered.
   const REGION_LABELS: Record<Region, string> = {
@@ -935,6 +992,19 @@ function ContentBetaPagesInner() {
   if (filters.component_filters.length) {
     const names = filters.component_filters.map((t) => COMPONENT_LABELS[t] || t).join(", ");
     activeChips.push({ key: "component_filters", label: `Components: ${names}`, onClose: () => setFilter({ component_filters: [] }) });
+  }
+  if (filters.is_indexable) {
+    const label =
+      filters.is_indexable === "yes"
+        ? "Indexable: Yes"
+        : filters.is_indexable === "no"
+          ? "Indexable: No"
+          : "Indexable: Unknown";
+    activeChips.push({
+      key: "is_indexable",
+      label,
+      onClose: () => setFilter({ is_indexable: undefined }),
+    });
   }
 
   React.useEffect(() => {
@@ -1625,6 +1695,24 @@ function ContentBetaPagesInner() {
                 value={filters.network}
                 onChange={(v) => setFilter({ network: v || undefined })}
                 options={(facets.networks || []).map((n) => ({ label: n, value: n }))}
+              />
+            </div>
+            <div style={{ gridColumn: "span 3" }}>
+              <Select
+                allowClear
+                placeholder="Is Indexable to Google"
+                style={{ width: "100%" }}
+                value={filters.is_indexable}
+                onChange={(v) =>
+                  setFilter({
+                    is_indexable: (v as "yes" | "no" | "unknown" | undefined) || undefined,
+                  })
+                }
+                options={[
+                  { label: "Yes", value: "yes" },
+                  { label: "No", value: "no" },
+                  { label: "Unknown", value: "unknown" },
+                ]}
               />
             </div>
             <div style={{ gridColumn: "span 3" }}>
