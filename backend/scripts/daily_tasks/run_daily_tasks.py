@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Version 4.0.1
+Version 4.0.2 (redeploy staging daily-tasks ECS — 2026-07-31)
 
 Master orchestrator for daily tasks — phased SEM / Content / Brand Coverage.
 
@@ -239,7 +239,7 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
         args = parse_args()
 
     print("=" * 80)
-    print("STARTING DAILY TASKS v4.0.1 (phased SEM / Content / Brand Coverage)")
+    print("STARTING DAILY TASKS v4.0.2 (phased SEM / Content / Brand Coverage)")
     print("=" * 80)
 
     runtime_env = (
@@ -711,7 +711,7 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
 
                 # Final summary
                 print("\n" + "=" * 80)
-                print("DAILY TASKS COMPLETED (v4.0.1)")
+                print("DAILY TASKS COMPLETED (v4.0.2)")
                 print("=" * 80)
                 for key in (
                     "preflight",
