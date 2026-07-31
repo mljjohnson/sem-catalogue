@@ -18,6 +18,13 @@ Entry format:
 
 ---
 
+## 2026-07-31 - SEM non-active (hidden) listings filter + page detail split
+- What: SEM dashboard filter Non-active Segmented (All/Yes/Active/Missing -> API hidden_listings all/yes/no/unknown) via has_hidden_listings on GET /pages (+ CSV exports). Backed by latest extract JSON listings[].hidden (hideProduct:true).
+- What: Page report (/page/[page_id]) splits Active vs Non-active listings into separate sections; non-active section always shown. Hero stats show both counts. Same split for other promotions when any are hidden.
+- What: Toggle row CSS is repeat(6, ...) (was 5); short Segmented labels + nowrap so the 4th option stays inside the grey track.
+- Why: Slack/Health meal pages catalogue all configured products; users need to find pages with hidden listings and see them without mixing into the active table.
+- Gotcha: Only extracts after ~2026-06-16 carry the flag; Yes/Missing depend on re-catalogue for older snapshots. Long labels (Active only / No data) plus a 5-column grid made Missing render as a separate orange pill outside the track.
+
 ## 2026-07-30 — Google indexability on content catalogue
 - What: `content_pages.is_indexable` (+ checked_at/source). Filter dropdown Yes/No/Unknown on `/content`; value shown in page preview (not a table column). Admin Excel/CSV import. During content catalogue/re-catalogue, same fetched HTML (S3→ScrapingBee) updates the flag — no separate daily S3 crawl.
 - Why: Need inventory-level Google indexability without an extra HTML pull for every URL.
@@ -4695,16 +4702,3 @@ migration.
 
 Reading order lesson: when a strong check (content hash over every field) passes
 and a weak check (a COUNT) fails, suspect the weak check.
-
-## 2026-07-31 � SEM non-active (hidden) listings filter + page detail split
-
-- What: SEM dashboard filter `Non-active listings` (All/Yes/No) via
-  `has_hidden_listings` on `GET /pages` (+ CSV exports). Backed by latest
-  extract JSON `listings[].hidden` (`hideProduct:true`).
-- What: Page report (`/page/[page_id]`) splits Active vs Non-active listings
-  into separate sections; non-active section always shown. Hero stats show both
-  counts. Same split for other promotions when any are hidden.
-- Why: Slack/Health meal pages catalogue all configured products; users need to
-  find pages with hidden listings and see them without mixing into active table.
-- Note: Only extracts after ~2026-06-16 carry the flag; `Yes` filter will miss
-  older snapshots until re-catalogue.
