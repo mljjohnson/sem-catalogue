@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     scrapingbee_api_key: Optional[str] = Field(
         default=None, validation_alias="SCRAPINGBEE_API_KEY"
     )
+    # SEM cataloguing fetches the live page and never reads the S3 archive. The
+    # archive is refreshed by a separate crawl and ran months behind on some
+    # URLs, so it catalogued retired products and missed hideProduct changes.
+    # Set SEM_FETCH_LIVE_ONLY=false to re-enable the archive if ScrapingBee is
+    # rate-limiting us badly enough that stale HTML is the lesser evil.
+    sem_fetch_live_only: bool = Field(default=True, validation_alias="SEM_FETCH_LIVE_ONLY")
     cors_allow_origins: list[str] | str = Field(
         default=[
             "http://localhost:3009",

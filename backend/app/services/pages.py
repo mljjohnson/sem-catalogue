@@ -717,6 +717,7 @@ def save_ai_extract(
     html_bytes: int,
     screenshot_bytes: int,
     data: Dict[str, Any],
+    fetch_source: Optional[str] = None,
 ) -> None:
     record = PageAIExtract(
         page_id=page_id,
@@ -725,6 +726,7 @@ def save_ai_extract(
         html_bytes=html_bytes,
         screenshot_bytes=screenshot_bytes,
         data=data,
+        fetch_source=fetch_source,
     )
     session.add(record)
 
