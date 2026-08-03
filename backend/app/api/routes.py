@@ -1525,8 +1525,11 @@ async def catalogue_pending_start(
 
     Same work as daily phase B1: every `pages_sem_inventory` row with
     `catalogued=0 AND status_code IN (0, 200)`, which is what
-    `mark-sem-recatalogue-batch` inserts. Returns as soon as the run is
-    scheduled — poll `GET /admin/catalogue-pending` for progress.
+    `mark-sem-recatalogue-batch` inserts.
+
+    Responds in under a second — the batch runs detached and outlives this
+    request, so no proxy idle timeout applies. Poll
+    `GET /admin/catalogue-pending` for progress.
 
     Note this runs inside the API container, competing with user requests for
     CPU and DB connections, which is why concurrency defaults below the daily
@@ -1544,7 +1547,9 @@ async def catalogue_pending_start(
     )
 
     try:
-        return start(count=count, concurrency=concurrency, engine=engine, force=force)
+        return await start(
+            count=count, concurrency=concurrency, engine=engine, force=force
+        )
     except CatalogueRunConflict as e:
         return JSONResponse(
             status_code=409, content={"error": str(e), "conflict": e.detail}

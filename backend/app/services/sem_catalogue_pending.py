@@ -43,6 +43,8 @@ DEFAULT_CONCURRENCY = 5
 # Longer than any plausible B1 run; past this a "running" row is a crash relic.
 _STALE_AFTER = timedelta(hours=6)
 
+_tasks: set["asyncio.Task[None]"] = set()
+
 _run: dict[str, Any] = {
     "running": False,
     "started_at": None,
@@ -126,6 +128,16 @@ def _should_stop() -> bool:
     return bool(_run["stop_requested"])
 
 
+def _hold_task(task: "asyncio.Task[None]") -> None:
+    """Keep a strong reference for the life of the run.
+
+    The event loop only holds a weak one, so a task nobody references can be
+    garbage-collected mid-execution — a 40-minute batch could vanish silently.
+    """
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
 async def _run_catalogue(count: Optional[int], concurrency: int, engine: Optional[str]) -> None:
     from app.tools.process_uncatalogued import process_uncatalogued  # noqa: PLC0415
 
@@ -148,7 +160,7 @@ async def _run_catalogue(count: Optional[int], concurrency: int, engine: Optiona
         _run["stop_requested"] = False
 
 
-def start(
+async def start(
     *,
     count: Optional[int] = None,
     concurrency: int = DEFAULT_CONCURRENCY,
@@ -157,30 +169,38 @@ def start(
 ) -> dict[str, Any]:
     """Kick off a detached cataloguing run. Raises CatalogueRunConflict if busy.
 
-    Must be called from the event loop thread — it schedules the run with
-    `asyncio.create_task`, and sets `running` before awaiting anything so two
-    overlapping requests can't both pass the guard.
+    Returns as soon as the run is scheduled — the caller's request must not be
+    held open for the batch, which takes tens of minutes.
+
+    Claims the slot by setting `running` BEFORE the first await, so two
+    overlapping requests can't both pass the guard; it's released again if the
+    pre-flight checks then reject the run. Those checks hit the DB, so they go
+    through a thread rather than stalling the event loop for every other request.
     """
     if _run["running"]:
         raise CatalogueRunConflict(
             "A cataloguing run is already in progress in this process.",
-            {"where": "api", **status()},
+            {"where": "api", "running": True, "started_at": _run["started_at"]},
         )
 
-    if not force:
-        other = running_elsewhere()
-        if other:
-            raise CatalogueRunConflict(
-                "The daily cataloguer is already running — starting a second run "
-                "would catalogue the same rows twice. Pass force=true to override.",
-                {"where": "daily_tasks", **other},
-            )
+    _run["running"] = True
+    try:
+        if not force:
+            other = await asyncio.to_thread(running_elsewhere)
+            if other:
+                raise CatalogueRunConflict(
+                    "The daily cataloguer is already running — starting a second "
+                    "run would catalogue the same rows twice. Pass force=true to "
+                    "override.",
+                    {"where": "daily_tasks", **other},
+                )
+        queued = await asyncio.to_thread(pending_count)
+    except BaseException:
+        _run["running"] = False
+        raise
 
     concurrency = max(1, min(int(concurrency), MAX_CONCURRENCY))
-    queued = pending_count()
-
     _run.update(
-        running=True,
         started_at=datetime.utcnow().isoformat(),
         finished_at=None,
         params={"count": count, "concurrency": concurrency, "engine": engine},
@@ -190,7 +210,7 @@ def start(
         stop_requested=False,
     )
 
-    asyncio.create_task(_run_catalogue(count, concurrency, engine))
+    _hold_task(asyncio.create_task(_run_catalogue(count, concurrency, engine)))
     logger.info(
         "[catalogue-pending] started | pending=%s count=%s concurrency=%s engine=%s",
         queued, count, concurrency, engine or "default",
