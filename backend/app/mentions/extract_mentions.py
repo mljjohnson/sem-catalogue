@@ -472,4 +472,9 @@ async def extract_mentions(
         "mentions": mentions,
         "debug": debug,
         "duration_ms": int((time.perf_counter() - t0) * 1000),
+        # The exact fetched bytes + the URL they belong to, so the persist layer
+        # can store a snapshot the highlight/audit view renders without a second
+        # request-time S3 read. Kept out of the DB `debug` JSON (too large).
+        "html": html,
+        "resolved_url": resolved_url or url,
     }
