@@ -107,6 +107,11 @@ type Filters = {
   offset?: number;
   sort?: string;
   inventory_scope?: "all" | "airtable" | "manual";
+  /**
+   * Latest-extract hideProduct coverage:
+   * yes = has non-active listing(s); no = flag present, all active; unknown = no flag yet.
+   */
+  hidden_listings?: "yes" | "no" | "unknown";
 };
 
 
@@ -153,6 +158,7 @@ export default function HomePage() {
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         inventory_scope: filters.inventory_scope || "all",
+        hidden_listings: filters.hidden_listings || undefined,
         limit: filters.limit ?? 50,
         offset: filters.offset ?? 0,
         sort: filters.sort || "last_seen:desc",
@@ -546,6 +552,7 @@ export default function HomePage() {
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         inventory_scope: filters.inventory_scope || "all",
+        hidden_listings: filters.hidden_listings || undefined,
         sort: filters.sort || "last_seen:desc",
       }
     );
@@ -570,6 +577,7 @@ export default function HomePage() {
         page_status: filters.page_status === undefined ? "all" : filters.page_status,
         page_groups: filters.page_groups && filters.page_groups.length ? filters.page_groups : undefined,
         inventory_scope: filters.inventory_scope || "all",
+        hidden_listings: filters.hidden_listings || undefined,
         sort: filters.sort || "last_seen:desc",
       }
     );
@@ -771,6 +779,29 @@ export default function HomePage() {
                   onChange={(v) => {
                     const map: any = { all: undefined, yes: true, no: false };
                     setFilters((f) => ({ ...f, promotions: map[v as string] ?? undefined, offset: 0 }));
+                  }}
+                />
+              </div>
+              <div className="filter-toggle">
+                <Tooltip title="Filters which pages appear (not product dropdown options). Yes = has hideProduct/hidden listings. Active = flag present, none hidden. Missing = older extracts without the hidden flag yet.">
+                  <span className="filter-toggle-label">Non-active</span>
+                </Tooltip>
+                <Segmented
+                  className="segmented-gradient"
+                  options={[
+                    { label: "All", value: "all" },
+                    { label: "Yes", value: "yes" },
+                    { label: "Active", value: "no" },
+                    { label: "Missing", value: "unknown" },
+                  ]}
+                  value={filters.hidden_listings || "all"}
+                  onChange={(v) => {
+                    const val = v as string;
+                    setFilters((f) => ({
+                      ...f,
+                      hidden_listings: val === "all" ? undefined : (val as Filters["hidden_listings"]),
+                      offset: 0,
+                    }));
                   }}
                 />
               </div>

@@ -15,9 +15,7 @@ from datetime import datetime
 from pathlib import Path
 import sys
 
-from fastapi import APIRouter, Query, BackgroundTasks, File, UploadFile
-from fastapi.responses import StreamingResponse, JSONResponse
-from fastapi import APIRouter, Query, BackgroundTasks, File, UploadFile
+from fastapi import APIRouter, Body, Query, BackgroundTasks, File, UploadFile
 from fastapi.responses import StreamingResponse, JSONResponse
 import io
 import csv
@@ -1345,6 +1343,161 @@ async def backfill_item_ids_from_excel_endpoint(
     }
 
 
+@router.post("/admin/import-hidden-status")
+async def import_hidden_status(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(
+        ...,
+        description=(
+            "JSON produced by scripts/scan_product_lookup_live.py — per-URL "
+            "productLookup products with their hideProduct flags."
+        ),
+    ),
+    apply: bool = Query(
+        False,
+        description=(
+            "If false (default), dry-run: report verdicts and the re-catalogue "
+            "list without writing. If true, update listings[].hidden on the "
+            "latest extract for URLs whose products match exactly."
+        ),
+    ),
+    wait: bool = Query(
+        False,
+        description=(
+            "Only meaningful with apply=true. Run the write inline and return "
+            "the full report instead of backgrounding it. Use locally or for "
+            "small files — a big apply can outlast the proxy timeout."
+        ),
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Apply live productLookup state onto SEM extracts.
+
+    The uploaded file contains only what the page HTML says, so the same file
+    can be applied to staging and production. URLs whose product set differs
+    from the stored extract are never written — they come back in
+    ``needs_recatalogue_urls`` for a separate re-catalogue.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    if not file or not file.filename:
+        return JSONResponse(status_code=400, content={"error": "JSON file is required"})
+
+    try:
+        backend_root = Path(__file__).resolve().parents[2]
+        uploads_dir = backend_root / "data" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+        dest_path = uploads_dir / f"hidden_status_{ts}.json"
+        dest_path.write_bytes(await file.read())
+    except Exception as e:  # noqa: BLE001
+        logging.exception("Failed to save uploaded hidden-status JSON")
+        return JSONResponse(
+            status_code=500, content={"error": f"Failed to save uploaded file: {e}"}
+        )
+
+    import asyncio  # noqa: PLC0415
+
+    from app.services.hidden_status_import import apply_hidden_status_file  # noqa: PLC0415
+
+    # Dry runs are read-only and quick enough to answer inline. Applies rewrite
+    # extract blobs in batches, which can outlast the ALB timeout, so they go to
+    # a background task the same way the other bulk admin jobs do — unless the
+    # caller asks to wait (local runs, where seeing the result beats the logs).
+    if not apply or wait:
+        try:
+            return await asyncio.to_thread(
+                apply_hidden_status_file, dest_path, dry_run=not apply
+            )
+        except Exception as e:  # noqa: BLE001
+            logging.exception("hidden-status %s failed", "apply" if apply else "dry run")
+            return JSONResponse(status_code=400, content={"error": str(e)})
+
+    def _apply_bg() -> None:
+        try:
+            result = apply_hidden_status_file(dest_path, dry_run=False)
+            logging.info("[hidden-status] apply complete: %s", result)
+        except Exception:  # noqa: BLE001
+            logging.exception("[hidden-status] apply failed")
+
+    background_tasks.add_task(_apply_bg)
+    return {"accepted": True, "apply": True, "file": dest_path.name}
+
+
+@router.post("/admin/mark-sem-recatalogue-batch")
+async def mark_sem_recatalogue_batch(
+    limit: int = Query(1000, ge=0, le=5000, description="Batch size."),
+    apply: bool = Query(
+        False,
+        description=(
+            "If false (default), report which URLs would be queued without "
+            "writing. If true, insert the rows."
+        ),
+    ),
+    domain: Optional[str] = Query(
+        None, description="Only consider Airtable URLs containing this string."
+    ),
+    order: str = Query(
+        "stale",
+        pattern="^(stale|airtable)$",
+        description="stale = oldest extract first (default); airtable = Airtable order.",
+    ),
+    include_urls: bool = Query(
+        True, description="Include the full URL list in the response."
+    ),
+    exclude_urls: Optional[list[str]] = Body(
+        None,
+        embed=True,
+        description=(
+            "URLs to skip on top of the automatic skips — e.g. ones a live scan "
+            "already proved dead."
+        ),
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Queue the next batch of Airtable SEM URLs for re-cataloguing.
+
+    Inserts one `pages_sem_inventory` version row per URL with `catalogued=0,
+    status_code=0`, which is what the daily B1 job selects on. That job has no
+    URL cap, so it drains the whole pending queue in one run — batch size is set
+    here. Mark 1,000, let the daily run finish, then call again for the next.
+
+    Safe to re-run: URLs from the previous batch stay pending until B1 finishes
+    them, and once it does their extract is dated today, sorting them last under
+    the default staleness ordering.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    import asyncio  # noqa: PLC0415
+
+    from app.services.sem_recatalogue_batch import mark_recatalogue_batch  # noqa: PLC0415
+
+    try:
+        result = await asyncio.to_thread(
+            mark_recatalogue_batch,
+            limit=limit,
+            apply=apply,
+            domain=domain,
+            order=order,
+            exclude_urls=exclude_urls,
+        )
+    except Exception as e:  # noqa: BLE001
+        logging.exception("mark-sem-recatalogue-batch failed")
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+    if not include_urls:
+        result.pop("urls", None)
+    return result
+
+
 @router.get("/admin/missing-airtable-summary")
 async def missing_airtable_summary(
     user_info: dict = Depends(extract_user_info),
@@ -1517,6 +1670,10 @@ def list_pages(
         "all",
         description="all | airtable (Airtable-linked only) | manual (direct-add SEM pages, no airtable_id)",
     ),
+    hidden_listings: Optional[str] = Query(
+        None,
+        description="yes = has hidden:true listing; no = flag present, all active; unknown = listings but no hidden flag yet",
+    ),
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -1540,6 +1697,7 @@ def list_pages(
             page_groups=page_groups,
             department=department,
             inventory_scope=inventory_scope,
+            hidden_listings=hidden_listings,
             limit=limit,
             offset=offset,
             sort=sort,
@@ -1577,6 +1735,7 @@ def export_pages_csv(
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
     inventory_scope: Optional[str] = Query("all"),
+    hidden_listings: Optional[str] = None,
     sort: Optional[str] = "page_id:asc",
 ):
     with get_session() as session:
@@ -1598,6 +1757,7 @@ def export_pages_csv(
             department=department,
             page_groups=page_groups,
             inventory_scope=inventory_scope,
+            hidden_listings=hidden_listings,
             limit=100000,
             offset=0,
             sort=sort,
@@ -1678,6 +1838,7 @@ def export_pages_full_csv(
     page_groups: Optional[List[str]] = Query(default=None),
     department: Optional[str] = None,
     inventory_scope: Optional[str] = Query("all"),
+    hidden_listings: Optional[str] = None,
     sort: Optional[str] = "page_id:asc",
 ):
     """Export filtered pages + their per-listing detail as CSV.
@@ -1705,6 +1866,7 @@ def export_pages_full_csv(
             department=department,
             page_groups=page_groups,
             inventory_scope=inventory_scope,
+            hidden_listings=hidden_listings,
             limit=100000,
             offset=0,
             sort=sort,

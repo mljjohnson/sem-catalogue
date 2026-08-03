@@ -197,6 +197,8 @@ def query_pages(
     page_groups: Optional[List[str]] = None,  # New: filter by page groups
     department: Optional[str] = None,
     inventory_scope: Optional[str] = "all",
+    # yes | no | unknown — see filter block below. None/"all" = no filter.
+    hidden_listings: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
     sort: Optional[str] = "page_id:asc",
@@ -460,6 +462,73 @@ def query_pages(
                 .distinct()
             )
             q = q.where(PageSEMInventory.page_id.in_(item_id_subq))
+
+    # Filter by hideProduct / listings[].hidden on the latest extract.
+    #   yes     — at least one listing with hidden:true
+    #   no      — extract has the hidden field, and none are true (all active)
+    #   unknown — has listings but no hidden field yet (pre mid-June 2026 extracts)
+    # This filters which *pages* appear. It does not rewrite brand/product facets
+    # to only the non-active products on those pages.
+    hl = (hidden_listings or "").strip().lower()
+    if hl in ("yes", "no", "unknown"):
+        latest_extract_subq = (
+            select(
+                PageAIExtract.page_id,
+                func.max(PageAIExtract.id).label("max_id"),
+            )
+            .group_by(PageAIExtract.page_id)
+            .subquery()
+        )
+        base_latest = (
+            select(PageAIExtract.page_id)
+            .join(
+                latest_extract_subq,
+                and_(
+                    PageAIExtract.page_id == latest_extract_subq.c.page_id,
+                    PageAIExtract.id == latest_extract_subq.c.max_id,
+                ),
+            )
+        )
+
+        if dialect == "sqlite":
+            data_txt = sa.cast(PageAIExtract.data, sa.String)
+            has_true = or_(
+                data_txt.like('%"hidden": true%'),
+                data_txt.like('%"hidden":true%'),
+            )
+            has_field = data_txt.like('%"hidden"%')
+            has_listings = or_(
+                data_txt.like('%"listings": [{%'),
+                data_txt.like('%"listings":[{%'),
+            )
+            if hl == "yes":
+                page_ids_q = base_latest.where(has_true).distinct()
+            elif hl == "no":
+                page_ids_q = base_latest.where(and_(has_field, ~has_true)).distinct()
+            else:  # unknown
+                page_ids_q = base_latest.where(and_(has_listings, ~has_field)).distinct()
+        else:
+            listings_json = func.json_extract(PageAIExtract.data, "$.listings")
+            n_listings = func.coalesce(func.json_length(listings_json), 0)
+            has_true_n = func.coalesce(
+                func.json_contains(listings_json, '{"hidden": true}'), 0
+            )
+            has_field_n = func.coalesce(
+                func.json_contains_path(PageAIExtract.data, "one", "$.listings[0].hidden"),
+                0,
+            )
+            if hl == "yes":
+                page_ids_q = base_latest.where(has_true_n == 1).distinct()
+            elif hl == "no":
+                page_ids_q = base_latest.where(
+                    and_(n_listings > 0, has_field_n == 1, has_true_n == 0)
+                ).distinct()
+            else:  # unknown
+                page_ids_q = base_latest.where(
+                    and_(n_listings > 0, has_field_n == 0)
+                ).distinct()
+
+        q = q.where(PageSEMInventory.page_id.in_(page_ids_q))
     
     # Filter by page groups (if specified)
     if page_groups:
@@ -648,6 +717,7 @@ def save_ai_extract(
     html_bytes: int,
     screenshot_bytes: int,
     data: Dict[str, Any],
+    fetch_source: Optional[str] = None,
 ) -> None:
     record = PageAIExtract(
         page_id=page_id,
@@ -656,6 +726,7 @@ def save_ai_extract(
         html_bytes=html_bytes,
         screenshot_bytes=screenshot_bytes,
         data=data,
+        fetch_source=fetch_source,
     )
     session.add(record)
 

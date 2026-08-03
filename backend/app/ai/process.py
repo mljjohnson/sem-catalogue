@@ -19,6 +19,22 @@ from app.models.db import get_session
 import sqlalchemy as sa
 from app.models.tables import PageSEMInventory
 from app.services.pages import upsert_page, save_ai_extract
+from app.utils.s3_utils import ARCHIVE_ERROR, ARCHIVE_HIT, ARCHIVE_MISS
+
+
+def _fetch_source_label(meta: dict) -> str:
+    """Name the fetcher that produced the HTML, for page_ai_extracts.fetch_source.
+
+    Reads the `archive_status` fetch_html writes into its `meta` dict: "skipped"
+    when S3 was bypassed entirely, "hit" when the archive served the bytes,
+    "miss"/"error" when it couldn't and ScrapingBee covered for it.
+    """
+    status = (meta or {}).get("archive_status")
+    if status == ARCHIVE_HIT:
+        return "s3"
+    if status in (ARCHIVE_MISS, ARCHIVE_ERROR):
+        return "scrapingbee_fallback"
+    return "scrapingbee"
 
 
 def find_existing_page_by_url(session, url: str) -> Optional[PageSEMInventory]:
@@ -130,7 +146,14 @@ async def process_url(
             logger.info("Skipping existing page {}", url)
             return {"url": url, "skipped": True}
     logger.info("Getting HTML for {}", url)
-    html_status, html, resolved_url = await fetch_html(url, render_js=True)
+    # SEM catalogues from the live page, not the S3 archive. The archive is
+    # refreshed by a separate crawl and ran months behind on some URLs, so it
+    # catalogued products that had since been retired or hidden.
+    live_only = bool(settings.sem_fetch_live_only)
+    fetch_meta: dict = {}
+    html_status, html, resolved_url = await fetch_html(
+        url, render_js=True, force_live=live_only, meta=fetch_meta
+    )
     
     logger.info(f"🔍 DEBUG: First fetch returned html_status={html_status} (type={type(html_status).__name__}), html_len={len(html or '')}")
     
@@ -140,7 +163,10 @@ async def process_url(
         raise RuntimeError(f"Failed to fetch HTML for {url}: Network/ScrapingBee error (status 599)")
     
     if html_status >= 400 or len(html or "") < 1000:
-        html_status2, html2, resolved_url2 = await fetch_html(url, render_js=False)
+        fetch_meta2: dict = {}
+        html_status2, html2, resolved_url2 = await fetch_html(
+            url, render_js=False, force_live=live_only, meta=fetch_meta2
+        )
         logger.info(f"🔍 DEBUG: Second fetch returned html_status2={html_status2} (type={type(html_status2).__name__}), html2_len={len(html2 or '')}")
         if html_status2 == 599:
             logger.error("❌ FETCH FAILED for {} - Network/ScrapingBee error on retry, cannot proceed", url)
@@ -148,6 +174,7 @@ async def process_url(
         if html_status2 < 400 and len(html2 or "") > len(html or ""):
             logger.info(f"🔍 DEBUG: Using second fetch results (html_status2={html_status2} < 400 and len > first fetch)")
             html_status, html, resolved_url = html_status2, html2, resolved_url2
+            fetch_meta = fetch_meta2
         else:
             logger.info(f"🔍 DEBUG: Keeping first fetch results (html_status2={html_status2}, condition not met)")
     
@@ -156,7 +183,11 @@ async def process_url(
         logger.error("❌ BOTH FETCH ATTEMPTS FAILED for {} - Network/ScrapingBee error (status 599), cannot proceed", url)
         raise RuntimeError(f"Failed to fetch HTML for {url}: All fetch attempts returned 599 (network error)")
     
-    logger.info("HTML fetched for {} status={} resolved={} bytes={}", url, html_status, resolved_url or url, len(html or ""))
+    fetch_source = _fetch_source_label(fetch_meta)
+    logger.info(
+        "HTML fetched for {} status={} resolved={} bytes={} source={}",
+        url, html_status, resolved_url or url, len(html or ""), fetch_source,
+    )
 
     # If 301/302 redirect, check if resolved URL normalizes to the same as requested
     if int(html_status or 0) in [301, 302, 303, 307, 308]:
@@ -325,6 +356,7 @@ async def process_url(
             html_bytes=len(html or ""),
             screenshot_bytes=len(screenshot or b""),
             data=data if isinstance(data, dict) else {"raw": str(data)},
+            fetch_source=fetch_source,
         )
 
         # IMPORTANT: Category/vertical are ONLY set by Airtable sync

@@ -260,8 +260,8 @@ def _extract_products_from_raw_json_snippets(html_content: str) -> list[dict]:
     return out
 
 
-def extract_hidden_item_ids(html_content: str) -> set[str]:
-    """Return the set of product item_ids the page has flagged as hidden.
+def parse_product_lookup(html_content: str) -> list[dict]:
+    """Parse the embedded productLookup payload into one row per product.
 
     Forbes "sniper widget" / Builder.io pages (e.g. /health/l/...) render their
     product table client-side from an embedded JSON payload. Each product object
@@ -270,27 +270,53 @@ def extract_hidden_item_ids(html_content: str) -> set[str]:
     but NOT shown on the page; absent/false means visible.
 
     The payload is JSON embedded in a Next.js RSC stream, so quotes are
-    backslash-escaped (\\"). We normalise that, then read the productIdentifier
-    of every product whose object contains "hideProduct": true.
+    backslash-escaped (\\"). We normalise that, then split on the productLookup
+    key so each chunk is bounded to a single product object: it runs from this
+    product's productLookup up to the next one, so the hideProduct sibling we
+    find belongs to THIS product.
 
-    Pages without this payload (e.g. classic data-ecom-product pages) simply
-    yield an empty set, making this a safe no-op there.
+    Returns one dict per UNIQUE productIdentifier with keys `item_id`, `name`
+    and `hidden`. When the same identifier appears more than once (Forbes
+    re-renders the same product for mobile + desktop), `hideProduct: true` on
+    any occurrence wins.
+
+    Pages without this payload (e.g. classic data-ecom-product pages) yield an
+    empty list, making this a safe no-op there.
     """
     if not html_content:
-        return set()
+        return []
     work = html_content.replace('\\"', '"')
-    hidden: set[str] = set()
-    # Splitting on the productLookup key bounds each chunk to a single product
-    # object: it runs from this product's productLookup up to the next one, so
-    # the hideProduct sibling we find belongs to THIS product.
+    by_id: dict[str, dict] = {}
     chunks = re.split(r'"productLookup"\s*:', work)
     for chunk in chunks[1:]:
         pid = re.search(r'"productIdentifier"\s*:\s*"([^"]+)"', chunk)
         if not pid:
             continue
-        if re.search(r'"hideProduct"\s*:\s*true', chunk):
-            hidden.add(pid.group(1).strip())
-    return hidden
+        item_id = pid.group(1).strip()
+        if not item_id:
+            continue
+        hidden = bool(re.search(r'"hideProduct"\s*:\s*true', chunk))
+        # Names live close to the identifier; a bounded window keeps us from
+        # picking up the NEXT product's name when a field is absent.
+        name_m = re.search(r'"productName"\s*:\s*"([^"]+)"', chunk[:900])
+        name = name_m.group(1).strip() if name_m else ""
+        row = by_id.get(item_id)
+        if row is None:
+            by_id[item_id] = {"item_id": item_id, "name": name, "hidden": hidden}
+        else:
+            row["hidden"] = row["hidden"] or hidden
+            if not row["name"] and name:
+                row["name"] = name
+    return [by_id[k] for k in sorted(by_id)]
+
+
+def extract_hidden_item_ids(html_content: str) -> set[str]:
+    """Return the set of product item_ids the page has flagged as hidden.
+
+    Thin wrapper over :func:`parse_product_lookup` — see there for the payload
+    shape and why duplicate identifiers union to hidden.
+    """
+    return {p["item_id"] for p in parse_product_lookup(html_content) if p["hidden"]}
 
 
 def extract_all_products_from_html(html_content: str) -> list[dict]:

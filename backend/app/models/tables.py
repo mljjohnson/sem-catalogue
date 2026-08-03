@@ -85,6 +85,10 @@ class PageAIExtract(Base):
     html_bytes = Column(Integer, nullable=False, default=0)
     screenshot_bytes = Column(Integer, nullable=False, default=0)
     data = Column(JSON, nullable=False, default=dict)
+    # Which fetcher produced the HTML this extract was built from:
+    # "scrapingbee" (live), "s3" (archive hit), "scrapingbee_fallback"
+    # (archive missed or errored). NULL on rows written before this shipped.
+    fetch_source = Column(String(32), nullable=True)
 
 
 class SemEngineTrial(Base):
