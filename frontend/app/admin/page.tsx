@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  Alert,
   Card,
   ConfigProvider,
   Typography,
@@ -13,8 +14,12 @@ import {
   Tag,
   Modal,
   List,
+  Upload,
+  message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import type { UploadFile } from "antd/es/upload/interface";
+import { InboxOutlined, UploadOutlined } from "@ant-design/icons";
 import axios from "axios";
 import { getApiBase } from "@/src/lib/api";
 
@@ -33,6 +38,18 @@ type AdminQueryResponse = {
   total: number;
   limit: number;
   offset: number;
+};
+
+type IndexabilityImportResult = {
+  dry_run?: boolean;
+  apply?: boolean;
+  rows_in_file?: number;
+  matched_urls?: number;
+  updated_pages?: number;
+  unmatched_urls?: number;
+  unmatched_sample?: string[];
+  invalid_rows?: number;
+  file?: string;
 };
 
 const ALLOWED_FIELDS = [
@@ -88,6 +105,48 @@ export default function AdminPage() {
     title: string;
     items: string[];
   }>({ open: false, title: "", items: [] });
+
+  const [idxFileList, setIdxFileList] = React.useState<UploadFile[]>([]);
+  const [idxLoading, setIdxLoading] = React.useState(false);
+  const [idxResult, setIdxResult] = React.useState<IndexabilityImportResult | null>(null);
+  const [idxError, setIdxError] = React.useState<string | null>(null);
+
+  const runIndexabilityImport = async (apply: boolean) => {
+    const f = idxFileList[0]?.originFileObj;
+    if (!f) {
+      message.warning("Choose an Excel or CSV file first");
+      return;
+    }
+    setIdxLoading(true);
+    setIdxError(null);
+    setIdxResult(null);
+    try {
+      const form = new FormData();
+      form.append("file", f);
+      const token =
+        typeof window !== "undefined" ? localStorage.getItem("auth_token") || "" : "";
+      const { data: res } = await axios.post<IndexabilityImportResult>(
+        `${getApiBase()}/content-api/admin/import-indexability?apply=${apply ? "true" : "false"}`,
+        form,
+        {
+          headers: { ...(token ? { Authorization: token } : {}) },
+          withCredentials: true,
+        },
+      );
+      setIdxResult(res);
+      message.success(apply ? "Import applied" : "Dry-run complete");
+    } catch (e: unknown) {
+      const msg =
+        axios.isAxiosError(e)
+          ? (e.response?.data?.detail as string) || e.message
+          : e instanceof Error
+            ? e.message
+            : "Request failed";
+      setIdxError(String(msg));
+    } finally {
+      setIdxLoading(false);
+    }
+  };
 
   const runQuery = async () => {
     setLoading(true);
@@ -263,7 +322,7 @@ export default function AdminPage() {
           </Space>
         </Card>
 
-        <Card size="small">
+        <Card size="small" style={{ marginBottom: 16 }}>
           <Table
             rowKey={(_, idx) => String(idx)}
             columns={tableColumns}
@@ -279,6 +338,80 @@ export default function AdminPage() {
               {data.limit})
             </div>
           )}
+        </Card>
+
+        <Card
+          id="import-indexability"
+          title="Import Google indexability (content catalogue)"
+          size="small"
+          style={{ marginBottom: 16 }}
+        >
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
+            One-time Excel/CSV fill of <code>content_pages.is_indexable</code>.
+            Needs a URL column and a 0/1 (or Yes/No) indexability column.
+          </Typography.Paragraph>
+          <Upload.Dragger
+            accept=".xlsx,.xls,.csv"
+            maxCount={1}
+            fileList={idxFileList}
+            beforeUpload={() => false}
+            onChange={({ fileList }) => setIdxFileList(fileList)}
+            style={{ marginBottom: 12 }}
+          >
+            <p className="ant-upload-drag-icon">
+              <InboxOutlined />
+            </p>
+            <p className="ant-upload-text">Drop Excel/CSV here, or click to browse</p>
+            <p className="ant-upload-hint">Columns: URL + Is Indexable to Google / 0|1</p>
+          </Upload.Dragger>
+          <Space wrap>
+            <Button
+              loading={idxLoading}
+              icon={<UploadOutlined />}
+              onClick={() => runIndexabilityImport(false)}
+            >
+              Dry-run match
+            </Button>
+            <Button
+              type="primary"
+              loading={idxLoading}
+              icon={<UploadOutlined />}
+              onClick={() => runIndexabilityImport(true)}
+            >
+              Apply to database
+            </Button>
+          </Space>
+          {idxError ? (
+            <Alert type="error" showIcon style={{ marginTop: 12 }} message={idxError} />
+          ) : null}
+          {idxResult ? (
+            <Alert
+              type="success"
+              showIcon
+              style={{ marginTop: 12 }}
+              message={idxResult.apply ? "Applied" : "Dry-run"}
+              description={
+                <div style={{ fontSize: 13 }}>
+                  <div>Rows in file: {idxResult.rows_in_file ?? "—"}</div>
+                  <div>Matched URLs: {idxResult.matched_urls ?? "—"}</div>
+                  <div>Updated pages: {idxResult.updated_pages ?? "—"}</div>
+                  <div>Unmatched URLs: {idxResult.unmatched_urls ?? "—"}</div>
+                  {idxResult.unmatched_sample?.length ? (
+                    <div style={{ marginTop: 8 }}>
+                      Sample unmatched:
+                      <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                        {idxResult.unmatched_sample.slice(0, 8).map((u) => (
+                          <li key={u} style={{ wordBreak: "break-all" }}>
+                            {u}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              }
+            />
+          ) : null}
         </Card>
 
         <Modal

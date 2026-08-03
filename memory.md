@@ -18,38 +18,9 @@ Entry format:
 
 ---
 
-## 2026-08-03 - SEM fetches live only; batch marker became an API
-- What: `POST /sem-api/admin/mark-sem-recatalogue-batch?limit=1000&apply=false` queues the next batch for daily B1. Logic lives in `app/services/sem_recatalogue_batch.py`; `scripts/mark_sem_recatalogue_batch.py` is now a thin CLI over the same function (keep it for `--out` files and for when the API is down). Optional JSON body `{"exclude_urls": [...]}` skips URLs you already know are dead.
-- What: dropped the `--marked-log` file the earlier script kept. Redundant: a marked URL stays `catalogued=0` until B1 finishes it (so the pending check skips it), and once B1 does finish it the new extract is dated today, which sorts it last under staleness ordering. One less piece of local state to keep in sync between the CLI and the API.
-- What: SEM cataloguing no longer reads the S3 archive. `process.py` passes `force_live=True` to `fetch_html` (gated by `settings.sem_fetch_live_only`, default true, `SEM_FETCH_LIVE_ONLY=false` to revert). `/ai/extract` preview does the same so a preview can't disagree with what the daily run will see.
-- Why: the archive is refreshed by a separate crawl and ran months behind on some URLs, so it catalogued retired products and missed hideProduct changes — the exact bug the whole hidden-status thread was chasing. Re-cataloguing 2,975 URLs off stale HTML would have baked the staleness back in.
-- What: new column `page_ai_extracts.fetch_source` — "scrapingbee" | "s3" | "scrapingbee_fallback", derived from the `archive_status` that `fetch_html` writes into its `meta` dict. Alembic `0031`, plus `ensure_page_ai_extract_columns()` in `main.py` for the live DBs (create_all never alters existing tables). Returned by `GET /ai/extracts/{page_id}`, not surfaced in the UI yet.
-- Gotcha: cost/rate-limit shape changed. Every SEM catalogue is now 1-2 ScrapingBee credits with no archive cushion, and the docstring on `fetch_html` is explicit that the S3 path is what was protecting us from Forbes anti-bot blocks. A 1,000-URL batch at B1's concurrency 10 is ~1,000+ credits in one run; watch the first batch for 403/429 before queueing the next.
-
-## 2026-08-03 - Pilot said re-catalogue, not patch. Batch marker added.
-- What: `scripts/mark_sem_recatalogue_batch.py` queues N Airtable URLs for daily B1 by INSERTing a new `pages_sem_inventory` version row with `catalogued=0, status_code=0`. Skips URLs already pending, known dead from a scan file, or dead per the newest inventory row. Orders oldest-extract-first. Dry run by default. (Later the same day: moved into a service and exposed as an API — see the entry above.)
-- Why: two 100-URL pilots showed the hidden-status patch only fixes a minority of pages, and drifted pages need a re-catalogue anyway (it fixes stale item_ids AND `hidden` in one pass via `enrich_extract_data`). User chose one-time full re-catalogue in 1,000-URL batches.
-- Gotcha: B1 (`process_uncatalogued`) selects `catalogued=0 AND status_code IN (0,200)`. Insert `status_code=0` — carrying a 404/301 forward makes the row permanently invisible to B1. The existing `mark-urls-for-recatalogue` endpoint does exactly that (`row["status_code"] or 0`), and separately drops any URL without `/l/` (~2% of inventory: the `/m/` and `/journey/sp/` pages). Both are why this script exists.
-- Gotcha: B1 has NO url cap (`count=None`), unlike content C1's 10k. It drains the entire pending queue every run at concurrency 10, so batch size is controlled only by how many rows you insert.
-- Gotcha: nothing in the on-demand recatalogue paths dedupes against an existing pending row (`/utils/recataloguer-ondemand-list` says so outright). Duplicate `catalogued=0` rows mean duplicate LLM spend.
-- Sampling lesson: batch 1 walked Airtable alphabetically and landed 65/100 on expertise.com, which is only 103 of 2,975 URLs (3.5%). Its 96% drift rate was an artifact. forbes.com is 2,827 URLs (95%) and drifts at 56%, with 44% patchable. ALWAYS random-sample this inventory.
-- Finding: 31% of sampled Forbes URLs are 404 and 5% redirect, projecting to ~1,020 dead landing pages still carried in Airtable. Separate inventory-hygiene problem.
-
-## 2026-08-03 - Hidden-status backfill: Airtable -> ScrapingBee -> admin import
-- What: `parse_product_lookup(html)` in `app/utils/item_id_extract.py` is now the single deterministic reader of the embedded productLookup payload (item_id + name + hideProduct); `extract_hidden_item_ids` is a thin wrapper over it. No LLM anywhere in this path — hideProduct is stated outright in the page JSON.
-- What: `scripts/scan_product_lookup_live.py` pulls every Airtable URL (landing_page + New CMS URL when new_cms_variant), fetches live via ScrapingBee at concurrency 10, writes `tmp/hidden_status_live.json`. Checkpoints every 10 pages and resumes from the existing file by default.
-- What: `app/services/hidden_status_import.py` + `POST /sem-api/admin/import-hidden-status?apply=` diff that file against the latest `page_ai_extracts` per URL. Verdicts: clean / missing_in_db / extra_in_db / variant_redirect / no_payload / fetch_error / no_extract. Only `clean` is written; the rest come back in `needs_recatalogue_urls` for a separate re-catalogue.
-- Why: ~2,975 SEM URLs already catalogued before the `hidden` flag existed, and re-running the full cataloguer on ECS for all of them is too expensive. S3 archives were rejected as the source because they can be months stale — exactly the staleness that hides hideProduct churn.
-- Gotcha: The scan JSON is deliberately DB-free (URL + products only), so one file applies to staging AND production. Comparison happens per environment inside the API.
-- Gotcha: A live fetch can land on an A/B variant (`...-v1/`, `?ecom_experiment=`) whose product set legitimately differs. Those are `variant_redirect`, never drift, or we'd queue re-catalogues for pages that never changed.
-- Gotcha: This is MySQL. `_load_latest_extract_index` selects metadata only (no `data`) — pulling every extract blob for a 100-URL file would drag tens of MB over the VPN; blobs are fetched for matched ids only.
-
-## 2026-07-31 - SEM non-active (hidden) listings filter + page detail split
-- What: SEM dashboard filter Non-active Segmented (All/Yes/Active/Missing -> API hidden_listings all/yes/no/unknown) via has_hidden_listings on GET /pages (+ CSV exports). Backed by latest extract JSON listings[].hidden (hideProduct:true).
-- What: Page report (/page/[page_id]) splits Active vs Non-active listings into separate sections; non-active section always shown. Hero stats show both counts. Same split for other promotions when any are hidden.
-- What: Toggle row CSS is repeat(6, ...) (was 5); short Segmented labels + nowrap so the 4th option stays inside the grey track.
-- Why: Slack/Health meal pages catalogue all configured products; users need to find pages with hidden listings and see them without mixing into the active table.
-- Gotcha: Only extracts after ~2026-06-16 carry the flag; Yes/Missing depend on re-catalogue for older snapshots. Long labels (Active only / No data) plus a 5-column grid made Missing render as a separate orange pill outside the track.
+## 2026-07-31 — Indexability import on Admin query page
+- What: Import Google indexability UI is a card on `/admin` (with the DB query builder). Removed from Content tools and from the gear submenu. Old `/admin/import-indexability` and `/content/utils/import-indexability` redirect there.
+- Why: Admin maintenance belongs with the Admin console, not Content tools.
 
 ## 2026-07-30 — Google indexability on content catalogue
 - What: `content_pages.is_indexable` (+ checked_at/source). Filter dropdown Yes/No/Unknown on `/content`; value shown in page preview (not a table column). Admin Excel/CSV import. During content catalogue/re-catalogue, same fetched HTML (S3→ScrapingBee) updates the flag — no separate daily S3 crawl.
