@@ -236,6 +236,28 @@ def ensure_page_views_columns():
         logger.error(f"Failed to ensure page_views columns: {e}", exc_info=True)
 
 
+def ensure_page_ai_extract_columns():
+    """Add columns introduced after page_ai_extracts first shipped."""
+    try:
+        inspector = inspect(engine)
+        if "page_ai_extracts" not in set(inspector.get_table_names()):
+            return
+        existing = {c["name"] for c in inspector.get_columns("page_ai_extracts")}
+        wanted = {
+            # "scrapingbee" | "s3" | "scrapingbee_fallback" — see process.py
+            "fetch_source": "VARCHAR(32) NULL",
+        }
+        to_add = {c: ddl for c, ddl in wanted.items() if c not in existing}
+        if not to_add:
+            return
+        with engine.begin() as conn:
+            for col, ddl in to_add.items():
+                conn.execute(text(f"ALTER TABLE page_ai_extracts ADD COLUMN {col} {ddl}"))
+                logger.info(f"Added page_ai_extracts.{col}")
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Failed to ensure page_ai_extracts columns: {e}", exc_info=True)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="ACE-SEM API",
@@ -285,6 +307,7 @@ def create_app() -> FastAPI:
         ensure_content_page_columns()
         ensure_content_beta_columns()
         ensure_page_views_columns()
+        ensure_page_ai_extract_columns()
 
     return app
 
