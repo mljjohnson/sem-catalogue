@@ -7,7 +7,7 @@ Uses the existing batch processor logic but queries the database instead of read
 import asyncio
 import sys
 import os
-from typing import List, Optional
+from typing import Callable, List, Optional
 from pathlib import Path
 import tempfile
 
@@ -46,6 +46,7 @@ async def process_uncatalogued(
     concurrency: int = 2,
     enable_logging: bool = False,
     engine: Optional[str] = None,
+    stop_check: Optional[Callable[[], bool]] = None,
 ):
     """Process uncatalogued URLs using the existing batch processor
 
@@ -55,18 +56,23 @@ async def process_uncatalogued(
         enable_logging: If True, log to task_logs table
         engine: Extraction engine: "llm" | "deterministic" | "auto"
                 (None = SEM_EXTRACT_ENGINE env default, "llm")
+        stop_check: Polled before each URL; return True to drain the queue
+                without processing. The daily orchestrator relies on the
+                daily_tasks_control commit hook instead and leaves this None;
+                it's here for callers outside that kill context, e.g. the
+                admin catalogue-pending endpoint.
     """
 
     if enable_logging:
         # Use task logging
         with log_task_execution("llm_cataloguing") as task_log:
             return await _process_uncatalogued_inner(
-                count, concurrency, task_log, engine
+                count, concurrency, task_log, engine, stop_check
             )
     else:
         # No logging (for manual runs)
         return await _process_uncatalogued_inner(
-            count, concurrency, None, engine
+            count, concurrency, None, engine, stop_check
         )
 
 
@@ -75,6 +81,7 @@ async def _process_uncatalogued_inner(
     concurrency: int,
     task_log=None,
     engine: Optional[str] = None,
+    stop_check: Optional[Callable[[], bool]] = None,
 ):
     """Inner function that does the actual processing"""
     from datetime import date
@@ -241,6 +248,7 @@ async def _process_uncatalogued_inner(
             out_csv=out_file,
             quiet=False,  # Show INFO logs (AI timing, etc.) when running via daily task
             force=True,  # Reprocess even if exists
+            stop_check=stop_check,
             engine=engine,
         )
         # Don't show CSV save message - internal detail
