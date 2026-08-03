@@ -1498,6 +1498,111 @@ async def mark_sem_recatalogue_batch(
     return result
 
 
+@router.post("/admin/catalogue-pending")
+async def catalogue_pending_start(
+    count: Optional[int] = Query(
+        None, ge=1, description="Cap the number of URLs. Omit to drain the whole queue."
+    ),
+    concurrency: int = Query(
+        5, ge=1, le=10, description="Concurrent workers. The daily job uses 10."
+    ),
+    engine: Optional[str] = Query(
+        None,
+        pattern="^(llm|deterministic|auto)$",
+        description="Extraction engine. Omit for the SEM_EXTRACT_ENGINE default (llm).",
+    ),
+    force: bool = Query(
+        False,
+        description=(
+            "Start even though a llm_cataloguing task is already running. Only "
+            "use this if you know the other run is dead — two runs catalogue "
+            "the same rows twice."
+        ),
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Catalogue the pending SEM queue now, in this process.
+
+    Same work as daily phase B1: every `pages_sem_inventory` row with
+    `catalogued=0 AND status_code IN (0, 200)`, which is what
+    `mark-sem-recatalogue-batch` inserts. Returns as soon as the run is
+    scheduled — poll `GET /admin/catalogue-pending` for progress.
+
+    Note this runs inside the API container, competing with user requests for
+    CPU and DB connections, which is why concurrency defaults below the daily
+    job's 10.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    from app.services.sem_catalogue_pending import (  # noqa: PLC0415
+        CatalogueRunConflict,
+        start,
+    )
+
+    try:
+        return start(count=count, concurrency=concurrency, engine=engine, force=force)
+    except CatalogueRunConflict as e:
+        return JSONResponse(
+            status_code=409, content={"error": str(e), "conflict": e.detail}
+        )
+    except Exception as e:  # noqa: BLE001
+        logging.exception("catalogue-pending start failed")
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.get("/admin/catalogue-pending")
+async def catalogue_pending_status(
+    user_info: dict = Depends(extract_user_info),
+):
+    """Queue depth and the state of an API-triggered cataloguing run.
+
+    `pending` is live, so it doubles as progress while a run is in flight. Only
+    reports runs started by this process — a daily run shows up as `pending`
+    falling with `running: false`.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    import asyncio  # noqa: PLC0415
+
+    from app.services.sem_catalogue_pending import running_elsewhere, status  # noqa: PLC0415
+
+    try:
+        out = await asyncio.to_thread(status)
+        out["daily_run_active"] = await asyncio.to_thread(running_elsewhere)
+        return out
+    except Exception as e:  # noqa: BLE001
+        logging.exception("catalogue-pending status failed")
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
+@router.post("/admin/catalogue-pending/stop")
+async def catalogue_pending_stop(
+    user_info: dict = Depends(extract_user_info),
+):
+    """Stop an API-triggered run. URLs in flight finish; the rest stay pending.
+
+    Nothing is lost — unprocessed rows keep `catalogued=0`, so a later run or
+    the nightly job picks them up.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    from app.services.sem_catalogue_pending import request_stop  # noqa: PLC0415
+
+    return request_stop()
+
+
 @router.get("/admin/missing-airtable-summary")
 async def missing_airtable_summary(
     user_info: dict = Depends(extract_user_info),

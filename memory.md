@@ -18,6 +18,13 @@ Entry format:
 
 ---
 
+## 2026-08-03 - Catalogue the pending SEM queue from an API
+- What: `POST /sem-api/admin/catalogue-pending` runs daily phase B1 (`process_uncatalogued`) inside the API process so a marked batch can be drained without waiting for the nightly run. `GET` for status, `POST .../stop` to interrupt. Logic in `app/services/sem_catalogue_pending.py`.
+- Why: `mark-sem-recatalogue-batch` only fills the queue; draining it previously meant a CLI run or waiting for the cron.
+- What: added an optional `stop_check` passthrough to `process_uncatalogued` -> `run_batch_main`, which already supported the hook. The `daily_tasks_control` kill switch does NOT cover an API-triggered run — that one is armed by the orchestrator's commit hook, which isn't active in the API process.
+- Gotcha: double-cataloguing the same rows means paying OpenAI twice, so there are two guards. In-process flag (one run per API process), and a cross-process check that refuses to start while a `llm_cataloguing` row in `task_logs` is still `running` — that's how the daily container announces itself. A crashed process would leave that row `running` forever, so rows older than 6h are ignored and `force=true` overrides.
+- Gotcha: this burns the API container's CPU and DB connections, so concurrency defaults to 5 against the daily job's 10, capped at 10. Progress is the pending count falling (`GET` returns it live); `run_batch` also prints per-URL lines to the container log.
+
 ## 2026-08-03 - SEM fetches live only; batch marker became an API
 - What: `POST /sem-api/admin/mark-sem-recatalogue-batch?limit=1000&apply=false` queues the next batch for daily B1. Logic lives in `app/services/sem_recatalogue_batch.py`; `scripts/mark_sem_recatalogue_batch.py` is now a thin CLI over the same function (keep it for `--out` files and for when the API is down). Optional JSON body `{"exclude_urls": [...]}` skips URLs you already know are dead.
 - What: dropped the `--marked-log` file the earlier script kept. Redundant: a marked URL stays `catalogued=0` until B1 finishes it (so the pending check skips it), and once B1 does finish it the new extract is dated today, which sorts it last under staleness ordering. One less piece of local state to keep in sync between the CLI and the API.
