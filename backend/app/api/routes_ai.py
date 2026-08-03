@@ -36,12 +36,12 @@ async def ai_extract(
     engine: "llm" (default) or "deterministic" (pure-DOM, no OpenAI call,
     no screenshot — useful for previewing the deterministic categoriser).
     """
+    # Live-only like the SEM cataloguer, so a preview can't disagree with
+    # what the daily run will see because the archive is stale.
+    live_only = bool(settings.sem_fetch_live_only)
     if not html:
         if not url:
             return {"error": "Provide url or html"}
-        # Live-only like the SEM cataloguer, so a preview can't disagree with
-        # what the daily run will see because the archive is stale.
-        live_only = bool(settings.sem_fetch_live_only)
         html_status, html, _ = await fetch_html(url, render_js=True, force_live=live_only)
         if html_status >= 400 or not html:
             html_status, html2, _ = await fetch_html(url, render_js=False, force_live=live_only)
@@ -64,7 +64,7 @@ async def ai_extract(
     screenshot = None
     if url:
         try:
-            screenshot = await fetch_screenshot(url, render_js=True)
+            screenshot = await fetch_screenshot(url, render_js=True, force_live=live_only)
         except Exception:
             screenshot = None
     data = await extract_with_openai(url or "", html or "", screenshot)

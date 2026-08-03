@@ -4730,3 +4730,34 @@ migration.
 
 Reading order lesson: when a strong check (content hash over every field) passes
 and a weak check (a COUNT) fails, suspect the weak check.
+
+## 2026-08-03 — `SEM_FETCH_LIVE_ONLY` missed the screenshot fetcher
+
+Prod logs during a `/admin/catalogue-pending` run still showed
+`[S3] Checking s3://prod-fa-crawler/...` per URL even though `fetch_html` logged
+`force_live=True, skipping S3` for the same URL a second earlier. Two fetchers,
+one flag: `fetch_screenshot` has its own `force_live` (it pulls archived HTML and
+renders it locally with Playwright to avoid paying for a ScrapingBee screenshot),
+and `process_url` wasn't passing it. Now passes the same `live_only`.
+Same fix in `routes_ai.py` `/ai/extract`, where `live_only` also had to be
+hoisted out of the `if not html:` branch — it was referenced in the screenshot
+call, so a caller supplying both `html` and `url` would have hit a `NameError`.
+
+Two things that run surfaced, neither caused by the live-only work:
+
+- **The API container has no S3 credentials at all** — `NoCredentialsError`, not
+  AccessDenied, so the task role supplies nothing (and it built the client for
+  `region=eu-west-2`). Only visible now because cataloguing moved into
+  `sem-catalogue-be` via `catalogue-pending`; the daily-tasks container may
+  differ.
+- **SEM screenshots fail on every URL and always have in ECS.** Both paths are
+  broken: no Dockerfile runs `playwright install`, so the S3+local-render path
+  can't work even with credentials, and the ScrapingBee fallback returns 4xx with
+  a PNG body after an 8-11s render. Leading suspect for the 4xx is that
+  `fetch_screenshot`'s params omit `forward_headers` + the `Spb-User-Agent:
+  FORBES_INTERNAL_UA` header that `_fetch_html_scrapingbee` sends — that UA is
+  Forbes-whitelisted, and the HTML fetch for the same URL in the same second
+  returns 200. Unproven: needs `tmp/probe_screenshot.py` run with live
+  credentials. Cost of the status quo is ~10s of wall clock per URL for nothing;
+  extraction proceeds HTML-only, which weakens the banner/sidebar promo cues the
+  prompt asks the model to read off the screenshot.

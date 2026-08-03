@@ -297,7 +297,10 @@ async def process_url(
     if data is None:
         logger.info("Getting screenshot for {}", url)
         try:
-            screenshot = await fetch_screenshot(url, render_js=True)
+            # Same live-only rule as the HTML fetch above: the screenshot path
+            # would otherwise read the archive to render locally, which both
+            # reintroduces stale HTML and costs an S3 round trip per URL.
+            screenshot = await fetch_screenshot(url, render_js=True, force_live=live_only)
         except Exception:
             screenshot = b""
         logger.info("Screenshot {} for {} bytes={}", "succeeded" if screenshot else "failed", url, len(screenshot or b""))
