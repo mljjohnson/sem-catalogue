@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Version 4.0.2 (redeploy staging daily-tasks ECS — 2026-07-31)
+Version 4.0.3 (redeploy staging daily-tasks ECS — 2026-07-31)
 
 Master orchestrator for daily tasks — phased SEM / Content / Brand Coverage.
 
