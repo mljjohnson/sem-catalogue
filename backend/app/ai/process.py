@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from loguru import logger
 from app.core.config import settings
 from app.crawler.scrape import fetch_html, fetch_screenshot
-from app.ai.extract import extract_with_openai
+from app.ai.extract import extract_with_openai, extract_wui_product_list
 from app.ai.extract_sem_deterministic import extract_sem_deterministic
 from app.ai.reconcile import reconcile_one
 from app.utils.item_id_extract import enrich_extract_data
@@ -295,20 +295,32 @@ async def process_url(
                 data = None
 
     if data is None:
-        logger.info("Getting screenshot for {}", url)
-        try:
-            # Same live-only rule as the HTML fetch above: the screenshot path
-            # would otherwise read the archive to render locally, which both
-            # reintroduces stale HTML and costs an S3 round trip per URL.
-            screenshot = await fetch_screenshot(url, render_js=True, force_live=live_only)
-        except Exception:
-            screenshot = b""
-        logger.info("Screenshot {} for {} bytes={}", "succeeded" if screenshot else "failed", url, len(screenshot or b""))
+        # SEM landing pages render their products from a <wui-product-list-N>
+        # widget whose `list=` attribute holds the exact, ranked product list
+        # (item_id, brand, affiliate URL, hideProduct). When present we feed that
+        # straight to the LLM as the authoritative source and skip the screenshot
+        # entirely — the structured list is complete and the screenshot only added
+        # mobile/render noise. Pages without the widget fall back to the original
+        # screenshot + HTML extraction.
+        wui_list = extract_wui_product_list(html or "")
+        screenshot = b""
+        if wui_list:
+            logger.info("wui-product-list found for {} ({} slots) — LLM from structured list, no screenshot", url, len(wui_list))
+        else:
+            logger.info("No wui-product-list for {} — getting screenshot for LLM fallback", url)
+            try:
+                # Same live-only rule as the HTML fetch above: the screenshot path
+                # would otherwise read the archive to render locally, which both
+                # reintroduces stale HTML and costs an S3 round trip per URL.
+                screenshot = await fetch_screenshot(url, render_js=True, force_live=live_only)
+            except Exception:
+                screenshot = b""
+            logger.info("Screenshot {} for {} bytes={}", "succeeded" if screenshot else "failed", url, len(screenshot or b""))
 
         logger.info("Sending {} to OpenAI", url)
         t_ai_start = time.perf_counter()
         try:
-            data = await extract_with_openai(url, html or "", screenshot or None)
+            data = await extract_with_openai(url, html or "", screenshot or None, product_list=wui_list)
         except Exception as e:
             t_ai_end = time.perf_counter()
             logger.error("OpenAI extraction failed for {} after {:.2f}s: {}", url, (t_ai_end - t_ai_start), e)
@@ -321,6 +333,13 @@ async def process_url(
         # (Deterministic extracts already carry exact item_ids from the DOM.)
         if isinstance(data, dict):
             data = enrich_extract_data(html or "", data)
+            # The LLM owns active/hidden on these pages. enrich_extract_data
+            # re-tags `hidden` deterministically from the hideProduct payload;
+            # for any listing the LLM classified (has `active`), the LLM's call
+            # is the final word so re-assert it after enrichment.
+            for listing in data.get("listings") or []:
+                if isinstance(listing, dict) and "active" in listing:
+                    listing["hidden"] = not bool(listing.get("active", True))
 
     merged = reconcile_one(data if isinstance(data, dict) else {})
     logger.info("Merged signals for {} has_promotions={} brands={} products={}", url, merged.get("has_promotions"), len(merged.get("brand_list", [])), len(merged.get("product_list", [])))

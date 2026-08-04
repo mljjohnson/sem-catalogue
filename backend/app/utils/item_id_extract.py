@@ -276,9 +276,12 @@ def parse_product_lookup(html_content: str) -> list[dict]:
     find belongs to THIS product.
 
     Returns one dict per UNIQUE productIdentifier with keys `item_id`, `name`
-    and `hidden`. When the same identifier appears more than once (Forbes
-    re-renders the same product for mobile + desktop), `hideProduct: true` on
-    any occurrence wins.
+    and `hidden`. A product is hidden only when EVERY occurrence sets
+    `hideProduct: true`; if any slot is visible (hideProduct false or absent)
+    the product is active. This matters because the same identifier can appear
+    both shown and in a suppressed slot (e.g. a "Best Overall" card plus a
+    hidden bundle offer) — a single hidden slot must NOT hide a product the page
+    actually shows. Absent `hideProduct` always counts as visible.
 
     Pages without this payload (e.g. classic data-ecom-product pages) yield an
     empty list, making this a safe no-op there.
@@ -304,7 +307,9 @@ def parse_product_lookup(html_content: str) -> list[dict]:
         if row is None:
             by_id[item_id] = {"item_id": item_id, "name": name, "hidden": hidden}
         else:
-            row["hidden"] = row["hidden"] or hidden
+            # Hidden only if EVERY occurrence is hidden; a single visible slot
+            # keeps the product active.
+            row["hidden"] = row["hidden"] and hidden
             if not row["name"] and name:
                 row["name"] = name
     return [by_id[k] for k in sorted(by_id)]
