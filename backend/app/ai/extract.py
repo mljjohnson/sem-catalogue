@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from html import unescape as html_unescape
 from typing import Any, Dict
 
 from bs4 import BeautifulSoup
+from loguru import logger
 from openai import AsyncOpenAI
 import base64
 
@@ -64,6 +66,7 @@ def build_schema() -> Dict[str, Any]:
                         "container_type": {"type": "string", "enum": ["main_list", "sidebar", "banner", "inline", "other"]},
                         "container_selector": {"type": "string"},
                         "has_promotion": {"type": "boolean"},
+                        "active": {"type": "boolean"},
                         "item_id": {"type": "string"}
                     },
                     "required": [
@@ -79,6 +82,7 @@ def build_schema() -> Dict[str, Any]:
                         "container_type",
                         "container_selector",
                         "has_promotion",
+                        "active",
                         "item_id"
                     ]
                 }
@@ -135,6 +139,7 @@ def build_prompt(url: str) -> str:
         "  • container_type: main_list | sidebar | banner | inline | other based on the surrounding area (aside=sidebar, hero=banner).\n"
         "  • container_selector: CSS selector for the section containing the listing (list wrapper, sidebar block, hero). Prefer stable ids/classes.\n"
         "  • has_promotion: true if description has discount/offer language OR code != ''; else false.\n"
+        "  • active: set true for every listing (this page type carries no hidden-product signal).\n"
         "  • item_id: If you clearly see a stable product id on the listing card (data-ecom-product JSON, data-product-id, or visible id text), copy it exactly; else ''. Do NOT invent. "
         "A second pass matches ids from the full HTML to your rows using brand_name, product_name, and affiliate_link—those fields must be accurate so matching succeeds.\n"
         "\n"
@@ -163,7 +168,118 @@ def build_prompt(url: str) -> str:
     )
 
 
-async def extract_with_openai(url: str, html: str, screenshot_bytes: bytes | None = None) -> Dict[str, Any]:
+# ── wui landing-page product list ────────────────────────────────────────────
+#
+# Forbes SEM landing pages (/advisor/l/...) render their product comparison from
+# a `<wui-product-list-N>` custom element whose `list="..."` attribute holds the
+# full product list as HTML-entity-encoded JSON (the same shape as the browser's
+# resolved product_list). Everything we need — item_id, brand, affiliate URL,
+# hideProduct, ranked order — is in there, exact. We hand that straight to the
+# LLM as the authoritative source instead of making it read the raw page.
+#
+# The number varies by layout (usually -3; credit-card pages use -2), and the
+# page renders both a desktop (showranking) and a secondary/mobile instance —
+# we take the ranked desktop one and drop any mobileAndTabletOnly product.
+
+def extract_wui_product_list(html: str) -> list[dict] | None:
+    """Return the desktop ranked wui-product-list slots (all of them, in order),
+    or None if the page has no such widget."""
+    if not html:
+        return None
+    candidates: list[tuple[bool, int, list]] = []
+    for m in re.finditer(r'<wui-product-list-\d+\b([^>]*?)\blist="', html):
+        showranking = "showranking" in m.group(1)
+        start = m.end()
+        end = html.find('"', start)  # value is entity-encoded, so first real " closes it
+        if end == -1:
+            continue
+        try:
+            cards = json.loads(html_unescape(html[start:end]))
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(cards, list) and cards:
+            candidates.append((showranking, len(cards), cards))
+    if not candidates:
+        return None
+    # Prefer the ranked (desktop) element, then the one carrying the most cards.
+    candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    cards = candidates[0][2]
+    # Desktop view only: drop products flagged mobile/tablet-only.
+    cards = [c for c in cards if not (c.get("product") or {}).get("mobileAndTabletOnly")]
+    return cards or None
+
+
+def _wui_slots_for_llm(cards: list[dict]) -> list[dict]:
+    """Trim each raw wui slot to the fields the LLM needs, order preserved.
+
+    hideProduct is passed through verbatim (True / False / None-when-absent) so
+    the model can apply the 'absent => active' rule itself.
+    """
+    slots: list[dict] = []
+    for i, c in enumerate(cards, start=1):
+        p = c.get("product") or {}
+        sup = c.get("superlative") or {}
+        slots.append({
+            "order": i,
+            "item_id": (p.get("tracking") or {}).get("itemId") or p.get("productIdentifier") or "",
+            "brand_name": p.get("brandName") or p.get("name") or "",
+            "product_name": p.get("name") or p.get("displayTitle") or "",
+            "product_title": p.get("productTitle") or "",
+            "affiliate_link": p.get("affiliateUrl") or "",
+            "hideProduct": c.get("hideProduct", None),
+            "cta_label": c.get("ctaLabel") or "",
+            "cta_subtext": c.get("ctaSubtext") or "",
+            "superlative": (sup.get("superlativeText") if isinstance(sup, dict) else "") or "",
+            "bullet_points": [b.get("text", "") for b in (c.get("bulletPoints") or []) if isinstance(b, dict)],
+            "promotions": p.get("productPromotions") or c.get("promotions") or [],
+        })
+    return slots
+
+
+def build_wui_prompt(url: str) -> str:
+    return (
+        "You are cataloguing an SEM landing page. You are given the page's DESKTOP\n"
+        "product list as a JSON array called 'wui_slots' (each entry is one rendered\n"
+        "slot, in visual order). This array is the AUTHORITATIVE and ONLY source of\n"
+        "products — do not invent products or pull them from anywhere else.\n"
+        "Output must strictly match the provided JSON Schema. Set page_type='listing'.\n"
+        "\n"
+        "Build 'listings' from wui_slots with these rules:\n"
+        "- DEDUPE by item_id: the same product can appear in several slots; output it\n"
+        "  exactly ONCE (one listing per unique item_id).\n"
+        "- active: a product is active=true UNLESS every slot for that item_id has\n"
+        "  hideProduct=true. If any slot has hideProduct=false, null, or missing, it is\n"
+        "  active. (A missing/absent hideProduct always means active.)\n"
+        "- position: number the ACTIVE products P1, P2, P3 … in ascending 'order' of\n"
+        "  their first active slot, with NO gaps. Non-active products get position=''.\n"
+        "- location='main_list' and container_type='main_list' for every product.\n"
+        "- item_id: copy the slot's item_id exactly.\n"
+        "- brand_name: the slot's brand_name. product_name: the slot's product_name\n"
+        "  (the plan/provider name only — never offer words like 'free' or '% off').\n"
+        "- affiliate_link: copy the slot's affiliate_link exactly (do not alter tracking\n"
+        "  params or placeholders such as PARTNER_TID_VALUE).\n"
+        "- description: ONE concise sentence describing ONLY a deal/offer (%/currency off,\n"
+        "  free months, bonus/credit, intro pricing) drawn from superlative/promotions/\n"
+        "  bullet_points. If there is no genuine promotion, set ''. Never treat plain\n"
+        "  features/specs as promotions.\n"
+        "- code: coupon/promo code if explicitly present, else ''. Never invent.\n"
+        "- has_promotion: true iff description != '' or code != ''.\n"
+        "- product_offer_name: '' unless a distinct offer name is clearly present.\n"
+        "- selector/container_selector: '' (not needed for this page type).\n"
+        "\n"
+        "other_promotions: leave as an empty array (products all come from wui_slots).\n"
+        "has_promotions: true iff any listing has has_promotion=true.\n"
+        "Do not hallucinate. Use '' for missing strings. No HTML/Markdown.\n"
+        f"Page URL: {url}\n"
+    )
+
+
+async def extract_with_openai(
+    url: str,
+    html: str,
+    screenshot_bytes: bytes | None = None,
+    product_list: list[dict] | None = None,
+) -> Dict[str, Any]:
     if not settings.openai_api_key:
         raise RuntimeError("OPENAI_API_KEY not configured")
     client = AsyncOpenAI(api_key=settings.openai_api_key)
@@ -196,23 +312,35 @@ async def extract_with_openai(url: str, html: str, screenshot_bytes: bytes | Non
                 hints.append(f"brand_candidate_anchor: {txt}")
         return "\n".join(hints[:200])
 
-    # Build multimodal input for Responses API
-    content_parts: list[dict] = [
-        {"type": "input_text", "text": "Schema (JSON Schema):\n" + json.dumps(schema)},
-        {"type": "input_text", "text": user_msg},
-        {"type": "input_text", "text": content_clean},
-        {"type": "input_text", "text": "Hints (containers and brand candidates):\n" + build_hints(html)},
-    ]
-    if screenshot_bytes:
-        b64 = base64.b64encode(screenshot_bytes).decode("ascii")
-        content_parts.append({
-            "type": "input_image",
-            "image_url": f"data:image/png;base64,{b64}",
-            "detail": "high",
-        })
+    # Build multimodal input for Responses API.
+    if product_list:
+        # wui landing page: feed ONLY the authoritative desktop slots. No raw HTML,
+        # no hints, no screenshot — the structured list is exact and complete, and
+        # extra context is what confused the model before.
+        slots = _wui_slots_for_llm(product_list)
+        user_msg = build_wui_prompt(url)
+        content_parts: list[dict] = [
+            {"type": "input_text", "text": "Schema (JSON Schema):\n" + json.dumps(schema)},
+            {"type": "input_text", "text": user_msg},
+            {"type": "input_text", "text": "wui_slots (authoritative desktop product list):\n"
+                + json.dumps(slots, ensure_ascii=False)},
+        ]
+    else:
+        content_parts = [
+            {"type": "input_text", "text": "Schema (JSON Schema):\n" + json.dumps(schema)},
+            {"type": "input_text", "text": user_msg},
+            {"type": "input_text", "text": content_clean},
+            {"type": "input_text", "text": "Hints (containers and brand candidates):\n" + build_hints(html)},
+        ]
+        if screenshot_bytes:
+            b64 = base64.b64encode(screenshot_bytes).decode("ascii")
+            content_parts.append({
+                "type": "input_image",
+                "image_url": f"data:image/png;base64,{b64}",
+                "detail": "high",
+            })
 
-    resp = None
-    try:
+    async def _call_once() -> Dict[str, Any]:
         resp = await client.responses.create(
             model=settings.openai_model,
             input=[
@@ -227,19 +355,61 @@ async def extract_with_openai(url: str, html: str, screenshot_bytes: bytes | Non
                 }
             },
         )
-    except Exception as e:
-        # Re-raise with original error details from OpenAI
-        raise
-    
-    if resp is None:
-        raise RuntimeError("OpenAI API call failed: no response received")
-    
-    # recent SDKs expose output_text
-    text = getattr(resp, "output_text", None) or (resp.output[0].content[0].text if getattr(resp, "output", None) else "{}")
-    try:
-        data = json.loads(text)
-    except Exception:
-        data = {"raw": text}
+        if resp is None:
+            raise RuntimeError("OpenAI API call failed: no response received")
+        # recent SDKs expose output_text
+        out = getattr(resp, "output_text", None) or (resp.output[0].content[0].text if getattr(resp, "output", None) else "{}")
+        try:
+            return json.loads(out)
+        except Exception:
+            return {"raw": out}
+
+    # Completeness guard for the wui path: the slots tell us exactly which unique
+    # item_ids must appear, so if the model drops one (it occasionally does when
+    # deduping), retry and keep the most complete response. No-op off the wui path.
+    expected_ids: set[str] = set()
+    if product_list:
+        for card in product_list:
+            prod = card.get("product") or {}
+            iid = ((prod.get("tracking") or {}).get("itemId") or prod.get("productIdentifier") or "").strip()
+            if iid:
+                expected_ids.add(iid)
+
+    def _missing(d: Dict[str, Any]) -> set[str]:
+        got = {(l.get("item_id") or "").strip() for l in (d.get("listings") or []) if isinstance(l, dict)}
+        return expected_ids - got
+
+    max_attempts = 3 if expected_ids else 1
+    data: Dict[str, Any] = {}
+    best: Dict[str, Any] | None = None
+    best_missing = None
+    for attempt in range(1, max_attempts + 1):
+        data = await _call_once()
+        if not expected_ids:
+            best = data
+            break
+        miss = _missing(data)
+        if best_missing is None or len(miss) < len(best_missing):
+            best, best_missing = data, miss
+        if not miss:
+            break
+        logger.warning(
+            "wui extract for {} missing {}/{} products (attempt {}/{}): {} — retrying",
+            url, len(miss), len(expected_ids), attempt, max_attempts, sorted(miss),
+        )
+    data = best if best is not None else data
+    if expected_ids and best_missing:
+        logger.error(
+            "wui extract for {} still missing {} product(s) after {} attempts: {}",
+            url, len(best_missing), max_attempts, sorted(best_missing),
+        )
+
+    # Mirror the LLM's `active` flag onto `hidden` (the field the store/UI split on).
+    # Absent/true active => visible; only active=false is hidden.
+    if isinstance(data, dict):
+        for listing in data.get("listings") or []:
+            if isinstance(listing, dict):
+                listing["hidden"] = not bool(listing.get("active", True))
     return data
 
 

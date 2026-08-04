@@ -1343,89 +1343,14 @@ async def backfill_item_ids_from_excel_endpoint(
     }
 
 
-@router.post("/admin/import-hidden-status")
-async def import_hidden_status(
-    background_tasks: BackgroundTasks,
-    file: UploadFile = File(
-        ...,
-        description=(
-            "JSON produced by scripts/scan_product_lookup_live.py — per-URL "
-            "productLookup products with their hideProduct flags."
-        ),
-    ),
-    apply: bool = Query(
-        False,
-        description=(
-            "If false (default), dry-run: report verdicts and the re-catalogue "
-            "list without writing. If true, update listings[].hidden on the "
-            "latest extract for URLs whose products match exactly."
-        ),
-    ),
-    wait: bool = Query(
-        False,
-        description=(
-            "Only meaningful with apply=true. Run the write inline and return "
-            "the full report instead of backgrounding it. Use locally or for "
-            "small files — a big apply can outlast the proxy timeout."
-        ),
-    ),
-    user_info: dict = Depends(extract_user_info),
-):
-    """Apply live productLookup state onto SEM extracts.
-
-    The uploaded file contains only what the page HTML says, so the same file
-    can be applied to staging and production. URLs whose product set differs
-    from the stored extract are never written — they come back in
-    ``needs_recatalogue_urls`` for a separate re-catalogue.
-    """
-    if not user_info.get("is_admin"):
-        return JSONResponse(
-            status_code=403,
-            content={"error": "Unauthorized. Admin access required."},
-        )
-
-    if not file or not file.filename:
-        return JSONResponse(status_code=400, content={"error": "JSON file is required"})
-
-    try:
-        backend_root = Path(__file__).resolve().parents[2]
-        uploads_dir = backend_root / "data" / "uploads"
-        uploads_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
-        dest_path = uploads_dir / f"hidden_status_{ts}.json"
-        dest_path.write_bytes(await file.read())
-    except Exception as e:  # noqa: BLE001
-        logging.exception("Failed to save uploaded hidden-status JSON")
-        return JSONResponse(
-            status_code=500, content={"error": f"Failed to save uploaded file: {e}"}
-        )
-
-    import asyncio  # noqa: PLC0415
-
-    from app.services.hidden_status_import import apply_hidden_status_file  # noqa: PLC0415
-
-    # Dry runs are read-only and quick enough to answer inline. Applies rewrite
-    # extract blobs in batches, which can outlast the ALB timeout, so they go to
-    # a background task the same way the other bulk admin jobs do — unless the
-    # caller asks to wait (local runs, where seeing the result beats the logs).
-    if not apply or wait:
-        try:
-            return await asyncio.to_thread(
-                apply_hidden_status_file, dest_path, dry_run=not apply
-            )
-        except Exception as e:  # noqa: BLE001
-            logging.exception("hidden-status %s failed", "apply" if apply else "dry run")
-            return JSONResponse(status_code=400, content={"error": str(e)})
-
-    def _apply_bg() -> None:
-        try:
-            result = apply_hidden_status_file(dest_path, dry_run=False)
-            logging.info("[hidden-status] apply complete: %s", result)
-        except Exception:  # noqa: BLE001
-            logging.exception("[hidden-status] apply failed")
-
-    background_tasks.add_task(_apply_bg)
-    return {"accepted": True, "apply": True, "file": dest_path.name}
+# NOTE: POST /admin/import-hidden-status was retired 2026-08-04. SEM landing
+# pages now catalogue active/hidden inline: extract_wui_product_list feeds the
+# <wui-product-list-N> product list to the LLM, which emits `active` per product
+# (see app/ai/extract.py). The old overlay scanned productLookup separately and
+# wrote listings[].hidden via an exact item_id-set match that succeeded on only
+# ~3-22% of pages — redundant and error-prone now. Removed with its service
+# (app/services/hidden_status_import.py) and scripts (scan_product_lookup_live.py,
+# apply_hidden_status.py).
 
 
 @router.post("/admin/mark-sem-recatalogue-batch")

@@ -4730,3 +4730,111 @@ migration.
 
 Reading order lesson: when a strong check (content hash over every field) passes
 and a weak check (a COUNT) fails, suspect the weak check.
+
+## 2026-08-03 — `SEM_FETCH_LIVE_ONLY` missed the screenshot fetcher
+
+Prod logs during a `/admin/catalogue-pending` run still showed
+`[S3] Checking s3://prod-fa-crawler/...` per URL even though `fetch_html` logged
+`force_live=True, skipping S3` for the same URL a second earlier. Two fetchers,
+one flag: `fetch_screenshot` has its own `force_live` (it pulls archived HTML and
+renders it locally with Playwright to avoid paying for a ScrapingBee screenshot),
+and `process_url` wasn't passing it. Now passes the same `live_only`.
+Same fix in `routes_ai.py` `/ai/extract`, where `live_only` also had to be
+hoisted out of the `if not html:` branch — it was referenced in the screenshot
+call, so a caller supplying both `html` and `url` would have hit a `NameError`.
+
+Two things that run surfaced, neither caused by the live-only work:
+
+- **The API container has no S3 credentials at all** — `NoCredentialsError`, not
+  AccessDenied, so the task role supplies nothing (and it built the client for
+  `region=eu-west-2`). Only visible now because cataloguing moved into
+  `sem-catalogue-be` via `catalogue-pending`; the daily-tasks container may
+  differ.
+- **SEM screenshots fail on every URL and always have in ECS.** Both paths are
+  broken: no Dockerfile runs `playwright install`, so the S3+local-render path
+  can't work even with credentials, and the ScrapingBee fallback returns 4xx with
+  a PNG body after an 8-11s render. Leading suspect for the 4xx is that
+  `fetch_screenshot`'s params omit `forward_headers` + the `Spb-User-Agent:
+  FORBES_INTERNAL_UA` header that `_fetch_html_scrapingbee` sends — that UA is
+  Forbes-whitelisted, and the HTML fetch for the same URL in the same second
+  returns 200. Unproven: needs `tmp/probe_screenshot.py` run with live
+  credentials. Cost of the status quo is ~10s of wall clock per URL for nothing;
+  extraction proceeds HTML-only, which weakens the banner/sidebar promo cues the
+  prompt asks the model to read off the screenshot.
+
+---
+
+## 2026-08-04 — SEM landing pages: catalogue from the wui-product-list widget (fixes Lemonade non-active + gappy positions)
+
+**Pain point.** On `/advisor/l/...` SEM landing pages the catalogue was wrong:
+Lemonade (the visible #1 "Best Overall" card) showed under **Non-active**, and
+positions had gaps (Quote Wizard at P4, not P3). Root causes, both proven by
+re-running today's code:
+
+- These pages have **zero `data-ecom-product` nodes**. Products live in a
+  `<wui-product-list-N>` custom element's `list=` attribute as HTML-entity-encoded
+  JSON (`&quot;`). `-3` on most pages, `-2` on credit-card pages. The page renders
+  a ranked desktop instance (`showranking`) plus a secondary/mobile one.
+- The SEM **LLM** path (`extract_with_openai`, default engine) read the raw messy
+  HTML and assigned `position` itself — **unstable across identical runs** (P1→P8,
+  dropped Geico, tripled Lemonade). SEM never renumbered (unlike the beta path).
+- `parse_product_lookup` (`item_id_extract.py`) collapsed duplicate slots of one
+  `item_id` with **OR** — a single `hideProduct:true` slot hid a product that was
+  visible in its other 5 slots (Lemonade). This feeds `enrich_extract_data`'s
+  `hidden` re-tag AND the standalone `/admin/import-hidden-status` overlay (which
+  also only ever matched ~3–22% of pages via an exact item_id-set gate).
+
+**What changed.**
+- `extract.py`: `extract_wui_product_list(html)` finds the ranked desktop
+  `<wui-product-list-N>`, entity-decodes its `list=` attr, drops
+  `mobileAndTabletOnly` products, returns all slots in order. `_wui_slots_for_llm`
+  trims each slot to the fields the LLM needs (item_id, brand, product, affiliate
+  URL, hideProduct passed through verbatim). New `build_wui_prompt` tells the LLM
+  to dedupe by item_id, mark `active=false` only when EVERY slot is
+  `hideProduct:true` (absent => active), and number active products P1..Pn with no
+  gaps. Added `active` to `build_schema`; when present it's mirrored to `hidden`.
+- `process.py`: when a wui list is found, feed it to the LLM as the authoritative
+  source (no screenshot, no raw HTML — that noise was the problem); else fall back
+  to the old screenshot+HTML path. After `enrich_extract_data`, re-assert the
+  LLM's `active`→`hidden` so the deterministic re-tag can't clobber it.
+- `item_id_extract.py`: `parse_product_lookup` union `or` → `and` (hidden only if
+  ALL slots hidden). Fixes the report/overlay paths too.
+
+**Result (renters page, 3 identical runs — stable):** P1 Lemonade, P2 Liberty
+Mutual, P3 Quote Wizard, P4 Geico, P5 Farmers all active; Insure.com + American
+Family non-active. Credit-card page (`small-business-credit-cards`, list-2)
+returns P1..P9 all active with exact affiliate URLs.
+
+**Surprised me / for next time.** The resolved product data (affiliate URLs, brand,
+mobileAndTabletOnly) is in the SSR HTML but **HTML-entity-encoded** inside the
+`list=` attribute — decode entities, not just RSC `\"`, or you'll wrongly conclude
+it's only fetched client-side. `has_promotion` still varies run-to-run (soft
+promo-text judgment; not positions/active). Follow-ups: the standalone
+`hidden_status_import` overlay is now redundant/harmful for wui pages (buggy set
+gate + it predates this) — consider retiring it; re-catalogue `unified_000623` to
+flip Lemonade back to active in the stored data.
+
+### 2026-08-04 (follow-up) — retired hidden overlay, completeness guard, staging re-catalogue
+
+- **Retired the hidden-status overlay.** Removed `POST /admin/import-hidden-status`
+  (routes.py) and deleted `app/services/hidden_status_import.py`,
+  `scripts/scan_product_lookup_live.py`, `scripts/apply_hidden_status.py`. SEM
+  landing pages now carry active/hidden inline from the LLM, so the separate
+  scan+import (which matched only ~3-22% of pages via an exact item_id-set gate)
+  is redundant. `item_id_extract.extract_hidden_item_ids` stays — still used by
+  `enrich_extract_data`.
+- **Completeness guard** in `extract_with_openai` (wui path): the user chose
+  "LLM dedupes/decides", and on a live renters run the model DROPPED Liberty
+  Mutual (returned 6 of 7 unique item_ids). Guard computes expected unique
+  item_ids from the slots and retries (max 3, keeps most-complete); logs an error
+  if still short. After adding it, renters returns all 5 active + 2 hidden every
+  time.
+- **Re-catalogued 4 landing URLs to STAGING** (`sem-catalogue-dailytask-staging-secrets`,
+  host `marketplaceinnovate-staging-ace...rds.amazonaws.com` — needs VPN; RDS is
+  private, Secrets Manager is public so it loads without VPN): renters
+  (unified_000623, 5 active + Insure.com/American Family hidden), top-email-marketing-tools
+  (7 active + 4 hidden), small-business-credit-cards (unified_000664, 9 active),
+  best-0-apr-credit-cards-m-v3 (unified_002246, 10 active). All upserted; read
+  back correct. Positions contiguous, affiliate URLs exact.
+- Not committed. New code is local only — the DEPLOYED staging backend still runs
+  the old extractor until this is shipped.
