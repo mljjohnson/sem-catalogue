@@ -7,6 +7,7 @@ from tenacity import AsyncRetrying, stop_after_attempt, wait_exponential, retry_
 
 from app.core.config import settings
 from app.utils.canonical import url_has_check_b
+from app.utils.forbes_consent import is_consent_gate_for
 from app.utils.s3_utils import (
     ARCHIVE_ERROR,
     fetch_html_from_s3,
@@ -15,6 +16,11 @@ from app.utils.s3_utils import (
 
 
 SCRAPINGBEE_ENDPOINT = "https://app.scrapingbee.com/api/v1/"
+
+# Proxy country used to retry a fetch that Forbes' consent gate intercepted.
+# The gate fires on non-US proxies; these are US pages, so this is also the
+# geography we want the HTML from.
+CONSENT_RETRY_COUNTRY = "us"
 
 # Forbes whitelists this UA at their CDN — plain httpx requests with this UA
 # bypass Cloudflare bot protection and return real HTTP status codes (301, 404,
@@ -86,8 +92,13 @@ async def _fetch_html_scrapingbee(
     render_js: bool = True,
     country_code: Optional[str] = None,
     timeout_s: int = DEFAULT_HTML_READ_TIMEOUT_S,
+    _consent_retry: bool = False,
 ) -> tuple[int, str, Optional[str]]:
-    """Live fetch via ScrapingBee (standard proxy, then premium on 4xx/5xx)."""
+    """Live fetch via ScrapingBee (standard proxy, then premium on 4xx/5xx).
+
+    `_consent_retry` is set on the internal retry through a US proxy after
+    Forbes' consent gate intercepted the first attempt; it stops us recursing.
+    """
     if not settings.scrapingbee_api_key:
         raise RuntimeError("SCRAPINGBEE_API_KEY not configured")
 
@@ -149,6 +160,27 @@ async def _fetch_html_scrapingbee(
                     # in headers. That's a redirect, not an actual block — retrying
                     # with premium proxy won't help and we'd waste an API call.
                     if origin_code is not None and 300 <= origin_code < 400:
+                        # A consent gate pointing back at this same page is not a
+                        # redirect — the page is live, our proxy just looked
+                        # non-US. Reporting it as 3xx makes callers write a dead
+                        # status onto a live page, so retry via a US proxy first.
+                        if is_consent_gate_for(resolved_url or "", url):
+                            if not _consent_retry:
+                                logger.info(
+                                    "Consent gate for url={} mode={} (proxy looked non-US) — retrying via US proxy",
+                                    url, mode,
+                                )
+                                return await _fetch_html_scrapingbee(
+                                    url,
+                                    render_js,
+                                    CONSENT_RETRY_COUNTRY,
+                                    timeout_s,
+                                    _consent_retry=True,
+                                )
+                            logger.warning(
+                                "Consent gate persisted for url={} mode={} even via {} proxy",
+                                url, mode, CONSENT_RETRY_COUNTRY,
+                            )
                         logger.info(
                             "Origin redirect detected url={} mode={} origin={} resolved={} — skipping retry",
                             url,
