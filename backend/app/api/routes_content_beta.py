@@ -40,6 +40,13 @@ from app.utils.user_auth import extract_user_info
 router = APIRouter(prefix="/content-api")
 
 
+# Proxy country for cataloguing fetches. Forbes bounces non-US proxies to its
+# cookie-consent gate, and this path writes the resulting 302 onto
+# content_pages.status_code — which auto-excludes a live page from every future
+# run. The content catalogue covers US pages, so pin the geography.
+CONTENT_FETCH_COUNTRY = "us"
+
+
 # Mobile + desktop renders of the same Forbes table produce two cards per
 # product row (one with card_type=table_widget_mob, one with table_widget_desk).
 # Visually they're the same thing, and the runs UI already collapses them in
@@ -2129,6 +2136,10 @@ async def _run_extraction_background(
             # S3-hit redirect guard doesn't repeat the request. 0 (inconclusive,
             # e.g. rate-limited) makes the guard re-check inside fetch_html.
             precheck_status=pre_status,
+            # These are US pages, and a non-US proxy gets bounced to Forbes'
+            # consent gate — which this code path would record as a 302 on the
+            # inventory row, auto-excluding a live page.
+            country_code=CONTENT_FETCH_COUNTRY,
         )
         arch_dbg: dict[str, Any] = {}
         if fetch_meta.get("archive_status") == "error":

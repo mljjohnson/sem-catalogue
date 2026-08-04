@@ -21,7 +21,7 @@ import threading
 import uuid
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import urljoin
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse
@@ -39,6 +39,7 @@ from app.models.mentions import Mention, MentionRun, MentionRunSnapshot
 from app.models.tables import ContentPage
 from app.services.exclusions import apply_not_excluded
 from app.utils.canonical import normalize_url, page_id_from_canonical
+from app.utils.forbes_consent import consent_gate_target
 
 router = APIRouter(prefix="/mentions-api", tags=["mentions"])
 
@@ -268,16 +269,7 @@ def _consent_target(u: str) -> Optional[str]:
     itself returns 200 — checking it naively would mistake the gate for the
     page. If ``u`` is a consent-gate URL, return the wrapped ``toURL`` (the real
     destination); else None."""
-    try:
-        p = urlparse(u)
-        if "forbes.com" in p.netloc and p.path.startswith("/consent"):
-            qs = parse_qs(p.query)
-            to = qs.get("toURL") or qs.get("tourl")
-            if to:
-                return unquote(to[0])
-    except Exception:  # noqa: BLE001
-        pass
-    return None
+    return consent_gate_target(u)
 
 
 def _is_dead_target(u: str) -> bool:

@@ -4731,6 +4731,36 @@ migration.
 Reading order lesson: when a strong check (content hash over every field) passes
 and a weak check (a COUNT) fails, suspect the weak check.
 
+## 2026-08-04 — Forbes consent gate was silently killing live pages
+
+Adding the `/financial-services/` URLs surfaced a latent data-corruption bug.
+Forbes bounces non-US proxies to `/consent/ketch/?toURL=<same page>`;
+`_fetch_html_scrapingbee` treated that as an origin redirect and returned 3xx,
+and `routes_content_beta._persist_page_http_status` then wrote `status_code=302`
+plus a `canonical_url` of the consent-gate URL onto the `content_pages` row.
+302 is in `AUTO_EXCLUDED_STATUS_CODES`, so the page became auto-excluded: C1
+skips it forever and A3's enqueue filters it out. A live page, permanently
+sidelined by which proxy ScrapingBee happened to pick. Observed directly —
+`best-credit-cards-2` returned 200 while `best-checking-accounts` was gated,
+same code, same minute.
+
+Fix in two parts:
+
+- `app/utils/forbes_consent.py` (new) — `consent_gate_target` /
+  `is_consent_gate_for`. Deliberately strict: only a gate wrapping the very URL
+  we requested counts, so genuine redirects stay visible. `routes_mentions.py`
+  now delegates its `_consent_target` here instead of keeping a second copy.
+- `_fetch_html_scrapingbee` retries once through a US proxy when it sees a
+  self-referential consent gate (`_consent_retry` guards the recursion), and
+  the content extract path pins `country_code="us"` so the common case never
+  gates. Verified by forcing `country_code="de"`: gate detected, US retry, 200.
+
+Worth knowing for the /financial-services/ work generally: Forbes is migrating
+sections in both directions. Six of the requested URLs 301 to `/advisor/`
+equivalents while `/advisor/pet-insurance/best-pet-insurance/` now 301s the
+other way. Always run the free `forbes_status_check` over a URL list before
+adding it — 6 of 24 would have become dead rows.
+
 ## 2026-08-03 — `SEM_FETCH_LIVE_ONLY` missed the screenshot fetcher
 
 Prod logs during a `/admin/catalogue-pending` run still showed
