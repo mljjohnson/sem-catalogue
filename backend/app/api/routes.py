@@ -2066,119 +2066,20 @@ _SYNC_METADATA_STATE: dict = {"running": False, "result": None}
 
 
 def _run_sync_airtable_metadata_job(fix: bool) -> None:
-    """
-    Bulk-update channel / team / brand / department / vertical / primary_category /
-    page_status on pages_sem_inventory rows from latest Airtable data.
+    """Run the metadata reconciliation and park the result for the status endpoint.
 
-    Strategy:
-      1) Fetch all Airtable records (one network burst).
-      2) Bulk SELECT all DB rows with airtable_id IS NOT NULL.
-      3) Compare in memory; group rows that need the same change set.
-      4) Batch UPDATE by id IN (...).
+    The work itself lives in ``app.services.airtable_metadata_sync`` so the
+    daily-tasks runner can call it without importing the API layer.
     """
-    fields_we_write = ["channel", "team", "brand", "department", "vertical", "primary_category", "page_status"]
-    # Department in Airtable is a linked record (returns rec... IDs). Translate
-    # known IDs to human names so the dropdown shows "SEM" instead of "recTV...".
-    DEPARTMENT_ID_TO_NAME = {
-        "recNKvTfYOsDyN8s8": "Native",
-        "recTVSs3oAYQNgaI6": "SEM",
-        "recMINfuQEUmvAAuG": "Social",
-    }
+    from app.services.airtable_metadata_sync import run_airtable_metadata_sync
 
     _SYNC_METADATA_STATE["running"] = True
     _SYNC_METADATA_STATE["result"] = None
-    print(f"[sync_airtable_metadata] start fix={fix}")
     try:
-        records = airtable_service.fetch_all_records()
-        print(f"[sync_airtable_metadata] fetched {len(records)} Airtable records")
-        for rec in records:
-            dept = rec.get("department")
-            if isinstance(dept, str) and dept.startswith("rec"):
-                rec["department"] = DEPARTMENT_ID_TO_NAME.get(dept, dept)
-
-        airtable_by_id: dict = {}
-        skipped_no_id = 0
-        for rec in records:
-            at_id = rec.get("airtable_record_id")
-            if not at_id:
-                skipped_no_id += 1
-                continue
-            airtable_by_id[at_id] = {f: rec.get(f) for f in fields_we_write}
-
-        with get_session() as session:
-            db_rows = session.execute(
-                sa.text(
-                    "SELECT id, airtable_id, channel, team, brand, department, vertical, primary_category, page_status "
-                    "FROM pages_sem_inventory WHERE airtable_id IS NOT NULL"
-                )
-            ).fetchall()
-            print(f"[sync_airtable_metadata] scanned {len(db_rows)} DB rows with airtable_id")
-
-            rows_changed_per_field = {f: 0 for f in fields_we_write}
-            rows_with_changes = 0
-            updates_applied = 0
-
-            BATCH = 500
-            buffer: dict[tuple, list[int]] = {}
-
-            def flush_buffer():
-                nonlocal updates_applied
-                if not buffer:
-                    return
-                for change_tuple, ids in buffer.items():
-                    if not ids:
-                        continue
-                    changes = dict(change_tuple)
-                    set_clause = ", ".join(f"{f} = :{f}" for f in changes)
-                    in_placeholders = ", ".join(f":id_{i}" for i in range(len(ids)))
-                    params = {**changes, **{f"id_{i}": v for i, v in enumerate(ids)}}
-                    sql = f"UPDATE pages_sem_inventory SET {set_clause} WHERE id IN ({in_placeholders})"
-                    res = session.execute(sa.text(sql), params)
-                    updates_applied += res.rowcount or 0
-                session.commit()
-                buffer.clear()
-
-            for row in db_rows:
-                row_id = row[0]
-                at_id = row[1]
-                meta = airtable_by_id.get(at_id)
-                if not meta:
-                    continue
-
-                changes = {}
-                for idx, f in enumerate(fields_we_write, start=2):  # offset matches SELECT order
-                    new_v = meta.get(f)
-                    old_v = row[idx]
-                    if new_v is not None and (old_v or "") != (new_v or ""):
-                        changes[f] = new_v
-
-                if not changes:
-                    continue
-
-                rows_with_changes += 1
-                for f in changes:
-                    rows_changed_per_field[f] += 1
-
-                if fix:
-                    key = tuple(sorted(changes.items()))
-                    buffer.setdefault(key, []).append(row_id)
-                    if sum(len(v) for v in buffer.values()) >= BATCH:
-                        flush_buffer()
-
-            if fix:
-                flush_buffer()
-
-            result = {
-                "status": "applied" if fix else "dry_run",
-                "airtable_records": len(records),
-                "skipped_no_airtable_id": skipped_no_id,
-                "db_rows_scanned": len(db_rows),
-                "rows_with_changes": rows_with_changes,
-                "rows_actually_updated": updates_applied,
-                "rows_changed_per_field": rows_changed_per_field,
-            }
-            print(f"[sync_airtable_metadata] done: {result}")
-            _SYNC_METADATA_STATE["result"] = result
+        _SYNC_METADATA_STATE["result"] = run_airtable_metadata_sync(
+            fix=fix,
+            log=lambda m: print(f"[sync_airtable_metadata] {m}"),
+        )
     except Exception as e:
         print(f"[sync_airtable_metadata] ERROR: {e}")
         _SYNC_METADATA_STATE["result"] = {"status": "error", "error": str(e)}

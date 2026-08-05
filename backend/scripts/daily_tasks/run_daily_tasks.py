@@ -10,6 +10,7 @@ Phases
 ------
 A0  Product Catalogue refresh (prodcat_lookup + products)
 A1  Airtable sync (SEM) → pages_sem_inventory
+A1b Airtable metadata reconcile (SEM) → existing rows' vertical/category/etc
 A2  Airtable sync (Content) → content_pages
 A3  Crawler + Partner Hubs update check (SEM mark + Content enqueue)
 A4  ONE BigQuery sessions pull (all paths) → SEM + Content matchers
@@ -358,6 +359,24 @@ async def main(args: Optional[argparse.Namespace] = None) -> Dict[str, Any]:
                 # ============================================================
                 _phase_banner("A1: AIRTABLE SYNC (SEM)")
                 _run_step("airtable", all_stats, task_log, sync_airtable_data)
+
+                if _killed():
+                    _on_kill_print()
+                    task_log.update_stats({"aborted": True, "stopped_by": "daily_tasks_control"})
+                    raise DailyTasksKilled(
+                        "Daily tasks stopped via daily_tasks_control.stop_requested (id=1)"
+                    )
+
+                # A1 only inserts new URLs; without this, Airtable-owned fields
+                # stay frozen at whatever they were the day a URL first appeared.
+                _phase_banner("A1b: AIRTABLE METADATA RECONCILE (SEM)")
+                def _a1b():
+                    from app.services.airtable_metadata_sync import (
+                        DAILY_FIELDS,
+                        run_airtable_metadata_sync,
+                    )
+                    return run_airtable_metadata_sync(fix=True, fields=DAILY_FIELDS)
+                _run_step("airtable_metadata", all_stats, task_log, _a1b)
 
                 if _killed():
                     _on_kill_print()
