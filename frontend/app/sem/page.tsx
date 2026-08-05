@@ -783,15 +783,15 @@ export default function HomePage() {
                 />
               </div>
               <div className="filter-toggle">
-                <Tooltip title="Filters which pages appear (not product dropdown options). Yes = has hideProduct/hidden listings. Active = flag present, none hidden. Missing = older extracts without the hidden flag yet.">
-                  <span className="filter-toggle-label">Non-active</span>
+                <Tooltip title="Filters which pages appear (not product dropdown options). Active = flag present, none hidden. Non-active = has hideProduct/hidden listings. Missing = older extracts without the hidden flag yet.">
+                  <span className="filter-toggle-label">Product status</span>
                 </Tooltip>
                 <Select
-                  style={{ width: 112 }}
+                  style={{ width: 128 }}
                   options={[
                     { label: "All", value: "all" },
-                    { label: "Yes", value: "yes" },
                     { label: "Active", value: "no" },
+                    { label: "Non-active", value: "yes" },
                     { label: "Missing", value: "unknown" },
                   ]}
                   value={filters.hidden_listings || "all"}
