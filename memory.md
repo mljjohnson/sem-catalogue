@@ -4969,3 +4969,21 @@ flip Lemonade back to active in the stored data.
 
 - Replaced the crowded Non-active Segmented control on `/sem` with a Select
   dropdown (All / Yes / Active / Missing) so the filter row stays readable.
+
+### 2026-08-05 — SQL comments silently swallowed whole migrations
+
+- The FS 24 migration returned 200 on prod and changed nothing. Cause:
+  `_execute_one_statement` in `db_migration.py` did
+  `if stmt.startswith("--"): return`. Our artifact opens with a banner comment
+  and every statement carries a `-- page: <url>` marker, so `execute_sql` threw
+  the entire 2.5 MB file away and still reported `statements_run: 1`.
+  `execute_sql_file` had the same blind spot in its chunk loop and tail.
+- Fixed with `strip_leading_comments()`: leading `--` lines are peeled off and
+  only a genuinely empty remainder is skipped. Any bundled `.sql` with header
+  comments was affected, not just this migration.
+- `run_migration` now calls `execute_sql_file(SQL_PATH)` so the artifact runs
+  statement-by-statement with per-statement commits instead of one giant blob.
+- The tests missed this because all of them monkeypatched the executor. Added
+  `test_every_artifact_statement_survives_the_executor_splitter`, which runs the
+  real splitter over the real artifact and counts 24/18/18. Mock the DB, not the
+  code path you are trying to prove.

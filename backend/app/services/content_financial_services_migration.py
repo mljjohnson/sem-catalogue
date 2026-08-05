@@ -14,7 +14,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from app.models.db import get_session
-from app.services.db_migration import execute_sql
+from app.services.db_migration import execute_sql_file
 
 MIGRATION_ID = "20260805_financial_services_24"
 
@@ -305,8 +305,7 @@ def run_migration(*, apply: bool = False) -> dict[str, Any]:
             "message": "Migration already complete; no SQL executed.",
         }
 
-    sql = SQL_PATH.read_text(encoding="utf-8")
-    execution = execute_sql(sql)
+    execution = execute_sql_file(SQL_PATH)
     after = migration_report()
     return {
         "apply": True,
