@@ -4970,6 +4970,11 @@ flip Lemonade back to active in the stored data.
 - Replaced the crowded Non-active Segmented control on `/sem` with a Select
   dropdown (All / Yes / Active / Missing) so the filter row stays readable.
 
+### 2026-08-05 — Reword SEM product-status filter
+
+- Label is now **Product status**; options are All / Active / Non-active /
+  Missing. API values unchanged (`hidden_listings` yes/no/unknown).
+
 ### 2026-08-05 — SQL comments silently swallowed whole migrations
 
 - The FS 24 migration returned 200 on prod and changed nothing. Cause:
