@@ -687,9 +687,25 @@ def _pymysql_connect():
     )
 
 
+def strip_leading_comments(stmt: str) -> str:
+    """Drop leading ``--`` lines so a commented statement still executes.
+
+    Statement chunks routinely arrive with a header comment attached (file
+    banners, ``-- page: <url>`` markers). Treating those as comment-only text
+    silently discards the SQL that follows them.
+    """
+    stmt = stmt.lstrip()
+    while stmt.startswith("--"):
+        newline = stmt.find("\n")
+        if newline == -1:
+            return ""
+        stmt = stmt[newline + 1:].lstrip()
+    return stmt
+
+
 def _execute_one_statement(cur, stmt: str, *, log: LogFn) -> None:
-    stmt = stmt.strip()
-    if not stmt or stmt.startswith("--"):
+    stmt = strip_leading_comments(stmt)
+    if not stmt:
         return
     cur.execute(stmt)
     while cur.nextset():
@@ -732,8 +748,7 @@ def execute_sql_file(path: Path, *, log: Optional[LogFn] = None) -> dict:
                 return
             stmt = buf[: sep + 1]
             buf = buf[sep + 2 :]
-            stripped = stmt.strip()
-            if not stripped or stripped.startswith("--"):
+            if not strip_leading_comments(stmt):
                 continue
             with conn.cursor() as cur:
                 _execute_one_statement(cur, stmt, log=_log)
@@ -757,8 +772,8 @@ def execute_sql_file(path: Path, *, log: Optional[LogFn] = None) -> dict:
                     if not chunk:
                         break
                     feed(chunk)
-        tail = buf.strip()
-        if tail and not tail.startswith("--"):
+        tail = strip_leading_comments(buf).strip()
+        if tail:
             with conn.cursor() as cur:
                 _execute_one_statement(cur, tail if tail.endswith(";") else tail + ";", log=_log)
                 statements_run += 1
