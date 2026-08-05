@@ -18,6 +18,35 @@ Entry format:
 
 ---
 
+## 2026-08-05 — Financial Services 24-page production migration
+- What: bundled `backend/migration/catalogue_gap/20260805_financial_services_24.sql`
+  plus guarded `POST /admin/migration/content-financial-services-24`. The SQL
+  represents all 24 pages, imports full page + latest deterministic run data
+  (including contexts/debug/validation) for 18 `/financial-services/` URLs, and
+  preserves the six existing usable `/advisor/` prod runs.
+- Why: on-demand prod extraction marked the 18 live pages as redirected because
+  the free pre-check saw Forbes' same-page Ketch consent gate. They became
+  `catalogued=1`, `status_code=302`, and auto-excluded with no cards.
+- Gotcha: apply is rejected unless all six preserved Advisor URLs have exactly
+  one page row and a usable prod deterministic run. Migration id
+  `20260805_financial_services_24` makes run inserts idempotent. The 18 repaired
+  rows are status 200, canonical-normalized, and direct-add compatible: A3, C1,
+  and content BigQuery session sync do not require `airtable_id`.
+- What: Content extraction now treats a Ketch gate wrapping the requested URL as
+  inconclusive and falls through to the US-proxy fetch. If that retry is still
+  gated, the run fails retryably without persisting a false redirect.
+
+## 2026-08-05 — SEM HTTP "All" shows 301/302/404, still hides 410
+- What: `query_pages` (SEM list + CSV export) when `status is None` now only
+  excludes `RETIRED_CHECK_B_STATUS` (410). Previously it hid the whole
+  `AUTO_EXCLUDED_STATUS_CODES` set (301/302/303/307/308/404/410).
+- Why: the UI HTTP toggle's "All" was sending no status param, so 404/302
+  Airtable pages never appeared even with "All" selected — user expected
+  everything except retired `?check=b` (410).
+- Gotcha: Content Catalogue exclusion rules are unchanged — they still treat
+  all dead/redirect codes as excluded for C1. This change is SEM list/export
+  only.
+
 ## 2026-08-03 - Catalogue the pending SEM queue from an API
 - What: `POST /sem-api/admin/catalogue-pending` runs daily phase B1 (`process_uncatalogued`) inside the API process so a marked batch can be drained without waiting for the nightly run. `GET` for status, `POST .../stop` to interrupt. Logic in `app/services/sem_catalogue_pending.py`.
 - Why: `mark-sem-recatalogue-batch` only fills the queue; draining it previously meant a CLI run or waiting for the cron.

@@ -209,7 +209,7 @@ def query_pages(
     if scope not in ("all", "airtable", "manual"):
         scope = "all"
 
-    from app.services.exclusions import AUTO_EXCLUDED_STATUS_CODES
+    from app.services.exclusions import RETIRED_CHECK_B_STATUS
 
     latest_q = (
         select(
@@ -218,13 +218,14 @@ def query_pages(
         )
         .where(PageSEMInventory.catalogued == 1)
     )
-    # Hide redirect/dead (incl. retired ?check=b at 410) from list + export
-    # unless the caller explicitly asks for a status_code filter.
+    # HTTP "All" (status=None) shows every live/redirect/404 row, but still
+    # hides retired ?check=b pages stamped 410. Explicit status=200|301|404|…
+    # bypasses this so a caller can inspect a single code, including 410.
     if status is None:
         latest_q = latest_q.where(
             or_(
                 PageSEMInventory.status_code.is_(None),
-                PageSEMInventory.status_code.notin_(tuple(AUTO_EXCLUDED_STATUS_CODES)),
+                PageSEMInventory.status_code != RETIRED_CHECK_B_STATUS,
             )
         )
     if scope == "airtable":

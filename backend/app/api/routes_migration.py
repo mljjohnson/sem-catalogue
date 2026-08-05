@@ -388,6 +388,42 @@ class ContentCatalogueApplyPackageBody(BaseModel):
     sample_limit: int = 30
 
 
+class FinancialServices24MigrationBody(BaseModel):
+    """Dry-run/apply the fixed, bundled Financial Services migration."""
+
+    apply: bool = False
+
+
+@router.post("/admin/migration/content-financial-services-24")
+async def migration_content_financial_services_24(
+    body: FinancialServices24MigrationBody = FinancialServices24MigrationBody(),
+    user_info: dict = Depends(extract_user_info),
+    x_admin_token: str | None = Header(None, alias="X-Admin-Token"),
+):
+    """Apply 18 full staging runs while preserving six usable prod runs."""
+    if resp := _migration_auth(x_admin_token):
+        return resp
+
+    from app.services.content_financial_services_migration import (
+        MigrationPreconditionError,
+        run_migration,
+    )
+
+    try:
+        return await asyncio.to_thread(run_migration, apply=bool(body.apply))
+    except MigrationPreconditionError as e:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": str(e),
+                "apply": bool(body.apply),
+                **e.report,
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 @router.get("/admin/migration/content-catalogue-gap")
 async def migration_content_catalogue_gap_help(
     user_info: dict = Depends(extract_user_info),

@@ -4,7 +4,7 @@ New ``check=b`` inserts keep the normal catalogue / sync path. This only
 backfills rows already in the DB so they:
 
   * are auto-excluded from Content Catalogue / workspace (``AUTO_EXCLUDED``)
-  * drop out of SEM dashboard + CSV export (``query_pages`` skips dead status)
+  * drop out of SEM dashboard + CSV export (``query_pages`` hides status 410)
   * are skipped by BQ session sync, check=b session copy, and low-sessions
     page_status flips
 
