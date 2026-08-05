@@ -4909,3 +4909,34 @@ flip Lemonade back to active in the stored data.
   `Meal Delivery`→`Meat Delivery` (27), `Sermorelin`/`B12`→`Anti-aging` (51),
   `DNA Testing`→`Probiotic Supplements` (12), `Mattresses`→`Sheets` (8). Once
   A1b is live Airtable wins nightly, so these have to be corrected in Airtable.
+
+### 2026-08-05 — API to re-catalogue SEM pages with non-active products
+
+- Added `POST /admin/mark-non-active-sem-recatalogue` (routes.py), backed by
+  `mark_hidden_recatalogue_batch` in `sem_recatalogue_batch.py`. It selects
+  page IDs whose **latest** `page_ai_extracts.data.listings` contains
+  `hidden=true` (same definition as dashboard Non-active=Yes), then inserts new
+  `catalogued=0,status_code=0` inventory versions for normal daily B1.
+- Dry-run by default (`apply=false`); skips already-pending and latest inventory
+  rows with dead/redirect status. Calling it again after B1 will re-select pages
+  that still contain hidden products, so it is a one-shot campaign trigger, not
+  a persistent “processed” marker.
+- Staging dry run: 553 latest extracts with hidden products; 252 live/eligible,
+  301 dead per latest inventory status, 0 pending, 0 missing from inventory.
+
+### 2026-08-05 — Force-align the remaining SEM Finserv labels
+
+- Added `POST /admin/normalise-sem-finserv-vertical?apply=false|true`. It updates
+  every matching version row in `pages_sem_inventory` from `Finserv` to
+  `Financial Services` and reports rows, distinct URLs, Airtable-linked rows,
+  updated rows and remaining rows. `content_pages` is deliberately untouched
+  because Content Catalogue's source vocabulary is still `Finserv`.
+- The existing CLI now calls the same service function, avoiding a second copy
+  of the UPDATE logic. Staging dry run after the Airtable metadata apply found
+  only 41 remaining physical rows across 28 URLs (down from the earlier 1,369
+  latest-row count), all Airtable-linked.
+
+### 2026-08-05 — SEM Non-active filter becomes a dropdown
+
+- Replaced the crowded Non-active Segmented control on `/sem` with a Select
+  dropdown (All / Yes / Active / Missing) so the filter row stays readable.

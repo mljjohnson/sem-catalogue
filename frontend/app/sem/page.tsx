@@ -786,8 +786,8 @@ export default function HomePage() {
                 <Tooltip title="Filters which pages appear (not product dropdown options). Yes = has hideProduct/hidden listings. Active = flag present, none hidden. Missing = older extracts without the hidden flag yet.">
                   <span className="filter-toggle-label">Non-active</span>
                 </Tooltip>
-                <Segmented
-                  className="segmented-gradient"
+                <Select
+                  style={{ width: 112 }}
                   options={[
                     { label: "All", value: "all" },
                     { label: "Yes", value: "yes" },
@@ -796,10 +796,9 @@ export default function HomePage() {
                   ]}
                   value={filters.hidden_listings || "all"}
                   onChange={(v) => {
-                    const val = v as string;
                     setFilters((f) => ({
                       ...f,
-                      hidden_listings: val === "all" ? undefined : (val as Filters["hidden_listings"]),
+                      hidden_listings: v === "all" ? undefined : (v as Filters["hidden_listings"]),
                       offset: 0,
                     }));
                   }}

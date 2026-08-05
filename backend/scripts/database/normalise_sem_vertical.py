@@ -19,11 +19,8 @@ Usage (from backend/):
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
-
-import sqlalchemy as sa
 
 backend_dir = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(backend_dir))
@@ -32,7 +29,7 @@ from app.core.secrets_loader import bootstrap_secrets  # noqa: E402
 
 bootstrap_secrets()
 
-from app.models.db import get_session  # noqa: E402
+from app.services.airtable_metadata_sync import normalise_sem_vertical  # noqa: E402
 
 
 def main() -> int:
@@ -42,48 +39,19 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="Write. Default is a dry run.")
     args = ap.parse_args()
 
-    with get_session() as session:
-        stats = session.execute(
-            sa.text(
-                """
-                SELECT COUNT(*) AS rows_total,
-                       COUNT(DISTINCT url) AS urls,
-                       SUM(CASE WHEN airtable_id IS NOT NULL THEN 1 ELSE 0 END) AS at_linked
-                  FROM pages_sem_inventory
-                 WHERE vertical = :src
-                """
-            ),
-            {"src": args.src},
-        ).mappings().first()
-
-        print(f"pages_sem_inventory rows with vertical={args.src!r}:")
-        print(f"  rows            : {stats['rows_total']}")
-        print(f"  distinct URLs   : {stats['urls']}")
-        print(f"  with airtable_id: {stats['at_linked']}")
-        print(f"\nwould set vertical={args.dst!r}")
-
-        if not stats["rows_total"]:
-            print("\nNothing to do.")
-            return 0
-
-        if not args.apply:
-            print("\nDry run. Re-run with --apply to write.")
-            return 0
-
-        res = session.execute(
-            sa.text(
-                "UPDATE pages_sem_inventory SET vertical = :dst WHERE vertical = :src"
-            ),
-            {"src": args.src, "dst": args.dst},
-        )
-        session.commit()
-        print(f"\nUpdated {res.rowcount or 0} row(s).")
-
-        remaining = session.execute(
-            sa.text("SELECT COUNT(*) FROM pages_sem_inventory WHERE vertical = :src"),
-            {"src": args.src},
-        ).scalar()
-        print(f"Rows still on {args.src!r}: {remaining}")
+    result = normalise_sem_vertical(
+        source=args.src,
+        target=args.dst,
+        apply=args.apply,
+    )
+    print(f"pages_sem_inventory rows with vertical={args.src!r}:")
+    print(f"  rows            : {result['rows_matching']}")
+    print(f"  distinct URLs   : {result['distinct_urls']}")
+    print(f"  with airtable_id: {result['airtable_linked_rows']}")
+    print(f"\ntarget vertical={args.dst!r}")
+    print(f"updated          : {result['rows_updated']}")
+    print(f"remaining source : {result['remaining_source_rows']}")
+    print(result["note"])
     return 0
 
 
