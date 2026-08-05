@@ -154,6 +154,47 @@ def load_extract_dates() -> dict[str, str]:
     return out
 
 
+def load_hidden_page_ids() -> set[str]:
+    """Page IDs whose latest SEM extract contains a non-active listing.
+
+    The dashboard's ``hidden_listings=yes`` filter uses this same definition:
+    at least one object in ``data.listings`` has ``hidden=true``. Only the
+    newest extract per page_id is considered so a historical hidden product
+    does not keep a currently all-active page in the queue.
+    """
+    with get_session() as session:
+        dialect = session.bind.dialect.name
+        if dialect == "sqlite":
+            hidden_predicate = (
+                "CAST(e.data AS TEXT) LIKE '%\"hidden\": true%' "
+                "OR CAST(e.data AS TEXT) LIKE '%\"hidden\":true%'"
+            )
+        else:
+            hidden_predicate = (
+                "COALESCE(JSON_CONTAINS("
+                "JSON_EXTRACT(e.data, '$.listings'), '{\"hidden\": true}'"
+                "), 0) = 1"
+            )
+        rows = session.execute(
+            text(
+                f"""
+                SELECT DISTINCT e.page_id
+                FROM page_ai_extracts e
+                JOIN (
+                    SELECT page_id, MAX(id) AS max_id
+                    FROM page_ai_extracts
+                    GROUP BY page_id
+                ) latest
+                  ON latest.page_id = e.page_id
+                 AND latest.max_id = e.id
+                WHERE e.page_id IS NOT NULL
+                  AND {hidden_predicate}
+                """
+            )
+        )
+        return {str(row[0]) for row in rows if row[0]}
+
+
 def _insert_batch(batch: list[str], latest: dict[str, dict[str, Any]]) -> int:
     today = date.today()
     inserted = 0
@@ -199,6 +240,78 @@ def _insert_batch(batch: list[str], latest: dict[str, dict[str, Any]]) -> int:
             session.commit()
             inserted += len(chunk)
     return inserted
+
+
+def mark_hidden_recatalogue_batch(
+    *,
+    limit: int = 5000,
+    apply: bool = False,
+    include_urls: bool = True,
+) -> dict[str, Any]:
+    """Queue SEM pages whose latest extract has ``listings[].hidden=true``.
+
+    This is intentionally a one-shot selector, not a persistent rule. Once B1
+    finishes, calling it again will select pages that still have hidden
+    products and queue them again.
+    """
+    limit = max(0, min(int(limit), MAX_LIMIT))
+    hidden_page_ids = load_hidden_page_ids()
+    pending, dead_in_db, latest = load_inventory_state()
+
+    skipped = {
+        "already_pending": 0,
+        "dead_per_db": 0,
+        "not_in_inventory": 0,
+    }
+    candidates: list[tuple[str, int]] = []
+    inventory_page_ids: set[str] = set()
+
+    for key, row in latest.items():
+        page_id = str(row.get("page_id") or "")
+        if page_id:
+            inventory_page_ids.add(page_id)
+        if page_id not in hidden_page_ids:
+            continue
+        if key in pending:
+            skipped["already_pending"] += 1
+        elif key in dead_in_db:
+            skipped["dead_per_db"] += 1
+        else:
+            candidates.append((row["url"], int(row["id"])))
+
+    # Keep deterministic newest-inventory order; the limit only matters if the
+    # population exceeds the API's 5,000-row safety cap.
+    candidates.sort(key=lambda item: item[1], reverse=True)
+    batch = [url for url, _row_id in candidates[:limit]]
+    skipped["not_in_inventory"] = len(hidden_page_ids - inventory_page_ids)
+
+    result: dict[str, Any] = {
+        "apply": apply,
+        "definition": "latest page_ai_extracts.data.listings contains hidden=true",
+        "hidden_pages": len(hidden_page_ids),
+        "eligible": len(candidates),
+        "limit": limit,
+        "batch_size": len(batch),
+        "remaining_after_batch": max(0, len(candidates) - len(batch)),
+        "skipped": skipped,
+        "marked": 0,
+    }
+    if include_urls:
+        result["urls"] = batch
+
+    if not apply:
+        result["note"] = (
+            "Dry run. Re-send with apply=true to insert catalogued=0 rows. "
+            "The next daily run drains them in phase B1."
+        )
+        return result
+
+    result["marked"] = _insert_batch(batch, latest) if batch else 0
+    result["note"] = (
+        "Queued with catalogued=0, status_code=0. The next daily run (phase B1) "
+        "will re-catalogue this hidden-listing population."
+    )
+    return result
 
 
 def mark_recatalogue_batch(

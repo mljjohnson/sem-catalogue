@@ -1423,6 +1423,55 @@ async def mark_sem_recatalogue_batch(
     return result
 
 
+@router.post("/admin/mark-non-active-sem-recatalogue")
+async def mark_non_active_sem_recatalogue(
+    limit: int = Query(
+        5000,
+        ge=0,
+        le=5000,
+        description="Maximum number of hidden-listing pages to queue.",
+    ),
+    apply: bool = Query(
+        False,
+        description="False = dry run; true = insert catalogued=0 rows for B1.",
+    ),
+    include_urls: bool = Query(
+        True,
+        description="Include the selected URL list in the response.",
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Queue every SEM page whose latest extract has a non-active product.
+
+    Uses the same definition as the dashboard's Non-active=Yes filter:
+    ``page_ai_extracts.data.listings`` contains at least one ``hidden=true``.
+    Existing pending rows and dead/redirect pages are skipped. The endpoint only
+    marks rows; normal daily phase B1 performs the re-cataloguing.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    import asyncio  # noqa: PLC0415
+
+    from app.services.sem_recatalogue_batch import (  # noqa: PLC0415
+        mark_hidden_recatalogue_batch,
+    )
+
+    try:
+        return await asyncio.to_thread(
+            mark_hidden_recatalogue_batch,
+            limit=limit,
+            apply=apply,
+            include_urls=include_urls,
+        )
+    except Exception as e:  # noqa: BLE001
+        logging.exception("mark-non-active-sem-recatalogue failed")
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
 @router.post("/admin/catalogue-pending")
 async def catalogue_pending_start(
     count: Optional[int] = Query(
@@ -2114,6 +2163,45 @@ def sync_airtable_metadata(
 @router.get("/admin/sync-airtable-metadata/status")
 def sync_airtable_metadata_status():
     return {"running": _SYNC_METADATA_STATE.get("running", False), "result": _SYNC_METADATA_STATE.get("result")}
+
+
+@router.post("/admin/normalise-sem-finserv-vertical")
+async def normalise_sem_finserv_vertical(
+    apply: bool = Query(
+        False,
+        description=(
+            "False = report affected rows; true = update every SEM inventory "
+            "version from Finserv to Financial Services."
+        ),
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Force SEM ``Finserv`` rows onto Airtable's ``Financial Services`` label.
+
+    This updates every matching version row in ``pages_sem_inventory`` so the
+    SEM filter has one consistent value. It intentionally does not touch
+    ``content_pages`` — Content Catalogue's Airtable vocabulary is ``Finserv``.
+    """
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    import asyncio  # noqa: PLC0415
+
+    from app.services.airtable_metadata_sync import normalise_sem_vertical  # noqa: PLC0415
+
+    try:
+        return await asyncio.to_thread(
+            normalise_sem_vertical,
+            source="Finserv",
+            target="Financial Services",
+            apply=apply,
+        )
+    except Exception as e:  # noqa: BLE001
+        logging.exception("normalise-sem-finserv-vertical failed")
+        return JSONResponse(status_code=400, content={"error": str(e)})
 
 
 @router.get("/admin/airtable-field-sample")

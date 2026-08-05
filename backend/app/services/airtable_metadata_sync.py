@@ -60,6 +60,86 @@ DEPARTMENT_ID_TO_NAME = {
 _BATCH = 500
 
 
+def normalise_sem_vertical(
+    *,
+    source: str = "Finserv",
+    target: str = "Financial Services",
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Rename one SEM inventory vertical across every version row.
+
+    This deliberately updates ``pages_sem_inventory`` only. Content Catalogue
+    uses a different Airtable base where ``Finserv`` is the correct vocabulary,
+    so ``content_pages`` must not be included.
+    """
+    source = (source or "").strip()
+    target = (target or "").strip()
+    if not source or not target:
+        raise ValueError("source and target vertical values are required")
+    if source == target:
+        raise ValueError("source and target vertical values must differ")
+
+    with get_session() as session:
+        before = session.execute(
+            sa.text(
+                """
+                SELECT COUNT(*) AS rows_total,
+                       COUNT(DISTINCT url) AS urls,
+                       SUM(CASE WHEN airtable_id IS NOT NULL THEN 1 ELSE 0 END)
+                           AS airtable_linked_rows
+                  FROM pages_sem_inventory
+                 WHERE vertical = :source
+                """
+            ),
+            {"source": source},
+        ).mappings().first()
+
+        rows_total = int((before or {}).get("rows_total") or 0)
+        result: dict[str, Any] = {
+            "apply": bool(apply),
+            "table": "pages_sem_inventory",
+            "source": source,
+            "target": target,
+            "rows_matching": rows_total,
+            "distinct_urls": int((before or {}).get("urls") or 0),
+            "airtable_linked_rows": int(
+                (before or {}).get("airtable_linked_rows") or 0
+            ),
+            "rows_updated": 0,
+        }
+        if not apply:
+            result["remaining_source_rows"] = rows_total
+            result["note"] = "Dry run. Re-send with apply=true to update SEM rows."
+            return result
+
+        update = session.execute(
+            sa.text(
+                """
+                UPDATE pages_sem_inventory
+                   SET vertical = :target
+                 WHERE vertical = :source
+                """
+            ),
+            {"source": source, "target": target},
+        )
+        session.commit()
+        result["rows_updated"] = int(update.rowcount or 0)
+        result["remaining_source_rows"] = int(
+            session.execute(
+                sa.text(
+                    "SELECT COUNT(*) FROM pages_sem_inventory "
+                    "WHERE vertical = :source"
+                ),
+                {"source": source},
+            ).scalar()
+            or 0
+        )
+        result["note"] = (
+            "Updated SEM inventory only; content_pages was intentionally untouched."
+        )
+        return result
+
+
 def run_airtable_metadata_sync(
     *,
     fix: bool = False,
