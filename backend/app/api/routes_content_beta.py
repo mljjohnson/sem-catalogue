@@ -35,16 +35,37 @@ from app.models.db import get_session, get_bg_session
 from app.models.tables import ContentBetaRun, ContentBetaReviewPool, ContentPage
 from app.services.exclusions import apply_not_excluded, load_rules
 from app.utils.canonical import normalize_url
+from app.utils.forbes_consent import is_consent_gate_for
 from app.utils.user_auth import extract_user_info
 
 router = APIRouter(prefix="/content-api")
 
 
 # Proxy country for cataloguing fetches. Forbes bounces non-US proxies to its
-# cookie-consent gate, and this path writes the resulting 302 onto
-# content_pages.status_code — which auto-excludes a live page from every future
-# run. The content catalogue covers US pages, so pin the geography.
+# cookie-consent gate. The content catalogue covers US pages, so pin the
+# geography; the extraction redirect guards below also distinguish this gate
+# from a real redirect.
 CONTENT_FETCH_COUNTRY = "us"
+
+
+def _redirect_disposition(
+    url: str,
+    status_code: int | None,
+    location: str | None,
+) -> str | None:
+    """Classify a redirect as a same-page consent gate or a real redirect."""
+    if not status_code or not (300 <= status_code < 400):
+        return None
+    return "consent_gate" if is_consent_gate_for(location or "", url) else "redirect"
+
+
+def _consent_gate_failure() -> dict[str, Any]:
+    """Terminal run fields when the US-proxy retry is still consent-gated."""
+    return {
+        "status": "failed",
+        "error": "Forbes consent gate blocked the fetch (US-proxy retry also gated)",
+        "consent_gated": True,
+    }
 
 
 # Mobile + desktop renders of the same Forbes table produce two cards per
@@ -2113,15 +2134,29 @@ async def _run_extraction_background(
                     "finished_at": datetime.utcnow().isoformat(),
                 })
                 return
-            if 300 <= pre_status < 400:
-                await asyncio.to_thread(_persist_page_http_status,url, pre_status, pre_location)
-                await _finish({
-                    "status": "redirected",
-                    "redirect_status": pre_status,
-                    "redirect_location": pre_location,
-                    "finished_at": datetime.utcnow().isoformat(),
-                })
-                return
+            pre_redirect = _redirect_disposition(url, pre_status, pre_location)
+            if pre_redirect:
+                # A consent gate pointing back at this same page is not a
+                # redirect: the page is live behind Forbes' cookie gateway, which
+                # fires on cookieless/non-US requests. fetch_html already retries
+                # through a US proxy, so treat the bounce as inconclusive (0) and
+                # fall through. Recording it would stamp 302 + the gate URL onto a
+                # live inventory row and auto-exclude it from future cataloguing.
+                if pre_redirect == "consent_gate":
+                    logger.info(
+                        f"[extract] Pre-check hit consent gate — not a redirect | "
+                        f"run_id={run_id} url={url}"
+                    )
+                    pre_status = 0
+                else:
+                    await asyncio.to_thread(_persist_page_http_status,url, pre_status, pre_location)
+                    await _finish({
+                        "status": "redirected",
+                        "redirect_status": pre_status,
+                        "redirect_location": pre_location,
+                        "finished_at": datetime.utcnow().isoformat(),
+                    })
+                    return
             # pre_status == 0 (network failure) → fall through and try anyway.
             # pre_status == 200 → fall through to full fetch.
 
@@ -2156,7 +2191,21 @@ async def _run_extraction_background(
             f"http_status={status_code} resolved={resolved_url or '—'} html_bytes={len(html) if html else 0} "
             f"archive_status={fetch_meta.get('archive_status')}"
         )
-        if 300 <= (status_code or 0) < 400:
+        fetch_redirect = _redirect_disposition(url, status_code, resolved_url)
+        if fetch_redirect:
+            # Same guard as the pre-check: fetch_html retries consent-gated URLs
+            # through a US proxy, so a gate still wrapping this page means the
+            # fetch failed, not that the page moved. Fail the run (catalogued=2)
+            # without writing a dead status, leaving the page retryable.
+            if fetch_redirect == "consent_gate":
+                logger.warning(
+                    f"[extract] Consent gate survived US-proxy retry | "
+                    f"run_id={run_id} url={url} gate={resolved_url}"
+                )
+                failure = _consent_gate_failure()
+                failure["finished_at"] = datetime.utcnow().isoformat()
+                await _finish(failure)
+                return
             await asyncio.to_thread(_persist_page_http_status,url, status_code, resolved_url)
             await _finish({
                 "status": "redirected",

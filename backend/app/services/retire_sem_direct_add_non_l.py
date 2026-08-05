@@ -7,7 +7,7 @@ not stay live in SEM.
 
 Setting ``status_code=410`` (same as retired ``?check=b``) drops them from:
 
-  * SEM dashboard + CSV export (``query_pages`` skips dead status)
+  * SEM dashboard + CSV export (``query_pages`` hides status 410)
   * A3 crawler / Partner Hub recatalogue fan-out
   * B1 ``process_uncatalogued`` (only status 0/200)
   * BQ session sync / low-sessions (already Airtable-only; dead is belt+braces)
