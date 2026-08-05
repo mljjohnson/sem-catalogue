@@ -232,15 +232,43 @@ def load_missing_product_status_page_ids() -> set[str]:
         return {str(row[0]) for row in rows if row[0]}
 
 
-def _insert_batch(batch: list[str], latest: dict[str, dict[str, Any]]) -> int:
+def load_latest_airtable_live_rows() -> list[dict[str, Any]]:
+    """Latest catalogued Airtable row per page_id, HTTP 200 — mirrors the UI.
+
+    ``query_pages`` lists ONE row per ``page_id`` (newest ``catalogued=1`` row,
+    scoped to Airtable inside the subquery). Grouping by URL instead collapses
+    duplicate identities that share a path, so a URL with several ``page_id``s
+    contributes one candidate and the rest look absent from the inventory.
+    """
+    with get_session() as session:
+        rows = session.execute(
+            text(
+                """
+                SELECT t.id, t.page_id, t.url, t.canonical_url, t.status_code,
+                       t.vertical, t.primary_category, t.brand, t.channel,
+                       t.team, t.department, t.page_status, t.airtable_id
+                FROM pages_sem_inventory t
+                INNER JOIN (
+                    SELECT page_id, MAX(id) AS max_id
+                    FROM pages_sem_inventory
+                    WHERE catalogued = 1 AND airtable_id IS NOT NULL
+                    GROUP BY page_id
+                ) x ON t.id = x.max_id
+                WHERE t.status_code = 200
+                """
+            )
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+def _insert_rows(rows: list[dict[str, Any]]) -> int:
     today = date.today()
     inserted = 0
     with get_session() as session:
-        for i in range(0, len(batch), _INSERT_CHUNK):
-            chunk = batch[i : i + _INSERT_CHUNK]
-            for url in chunk:
-                row = latest[url_key(url)]
-                store_url = row["url"] or url
+        for i in range(0, len(rows), _INSERT_CHUNK):
+            chunk = rows[i : i + _INSERT_CHUNK]
+            for row in chunk:
+                store_url = row["url"]
                 store_canonical = row["canonical_url"] or store_url
                 store_nrm = normalize_sem_url(store_url) or store_url
                 session.execute(
@@ -277,6 +305,16 @@ def _insert_batch(batch: list[str], latest: dict[str, dict[str, Any]]) -> int:
             session.commit()
             inserted += len(chunk)
     return inserted
+
+
+def _insert_batch(batch: list[str], latest: dict[str, dict[str, Any]]) -> int:
+    """URL-keyed entry point kept for the Airtable / hidden-listing selectors."""
+    rows: list[dict[str, Any]] = []
+    for url in batch:
+        row = dict(latest[url_key(url)])
+        row["url"] = row.get("url") or url
+        rows.append(row)
+    return _insert_rows(rows)
 
 
 def mark_hidden_recatalogue_batch(
@@ -364,46 +402,41 @@ def mark_missing_product_status_recatalogue_batch(
     """
     limit = max(0, min(int(limit), MAX_LIMIT))
     missing_page_ids = load_missing_product_status_page_ids()
-    pending, dead_in_db, latest = load_inventory_state()
+    pending, _dead_in_db, _latest = load_inventory_state()
+    live_rows = load_latest_airtable_live_rows()
 
     skipped = {
         "already_pending": 0,
-        "dead_per_db": 0,
-        "not_airtable": 0,
-        "not_http_200": 0,
-        "not_in_inventory": 0,
+        "not_missing_status": 0,
+        "duplicate_page_ids": 0,
     }
-    candidates: list[tuple[str, int]] = []
-    inventory_page_ids: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
 
-    for key, row in latest.items():
-        page_id = str(row.get("page_id") or "")
-        if page_id:
-            inventory_page_ids.add(page_id)
-        if page_id not in missing_page_ids:
+    for row in sorted(live_rows, key=lambda r: int(r["id"]), reverse=True):
+        if str(row.get("page_id") or "") not in missing_page_ids:
+            skipped["not_missing_status"] += 1
             continue
+        key = url_key(row["url"] or "")
         if key in pending:
             skipped["already_pending"] += 1
-        elif key in dead_in_db:
-            skipped["dead_per_db"] += 1
-        elif not row.get("airtable_id"):
-            skipped["not_airtable"] += 1
-        elif row.get("status_code") != 200:
-            skipped["not_http_200"] += 1
+        elif key in seen_urls:
+            # Duplicate identities share a path; recatalogue the URL once.
+            skipped["duplicate_page_ids"] += 1
         else:
-            candidates.append((row["url"], int(row["id"])))
+            seen_urls.add(key)
+            candidates.append(row)
 
-    candidates.sort(key=lambda item: item[1], reverse=True)
-    batch = [url for url, _row_id in candidates[:limit]]
-    skipped["not_in_inventory"] = len(missing_page_ids - inventory_page_ids)
+    batch = candidates[:limit]
 
     result: dict[str, Any] = {
         "apply": apply,
         "definition": (
-            "latest extract has listings but no listings[0].hidden; "
-            "latest inventory is Airtable-linked and HTTP 200"
+            "latest extract has listings but no listings[0].hidden; latest "
+            "catalogued inventory row per page_id is Airtable-linked and HTTP 200"
         ),
         "missing_pages": len(missing_page_ids),
+        "airtable_live_page_ids": len(live_rows),
         "eligible": len(candidates),
         "limit": limit,
         "batch_size": len(batch),
@@ -412,7 +445,7 @@ def mark_missing_product_status_recatalogue_batch(
         "marked": 0,
     }
     if include_urls:
-        result["urls"] = batch
+        result["urls"] = [row["url"] for row in batch]
 
     if not apply:
         result["note"] = (
@@ -421,7 +454,7 @@ def mark_missing_product_status_recatalogue_batch(
         )
         return result
 
-    result["marked"] = _insert_batch(batch, latest) if batch else 0
+    result["marked"] = _insert_rows(batch) if batch else 0
     result["note"] = (
         "Queued with catalogued=0, status_code=0. POST /admin/catalogue-pending "
         "to re-catalogue this Product status=Missing population now."
