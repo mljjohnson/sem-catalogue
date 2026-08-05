@@ -4868,3 +4868,44 @@ flip Lemonade back to active in the stored data.
   back correct. Positions contiguous, affiliate URLs exact.
 - Not committed. New code is local only — the DEPLOYED staging backend still runs
   the old extractor until this is shipped.
+
+### 2026-08-05 — SEM Airtable metadata drift (Finserv vs Financial Services)
+
+- **Why:** the SEM vertical dropdown showed both `Finserv` and `Financial
+  Services`. Airtable has only `Financial Services` (703 of 3,086 records); the
+  split is entirely DB-side.
+- **Root cause:** A1 (`scheduled_airtable_sync_optimized.sync_airtable_data`)
+  **only inserts new URLs** — its own docstring says so. Existing rows never get
+  Airtable-owned fields rewritten, so `vertical` / `primary_category` are frozen
+  at whatever Airtable said the day the URL first appeared. A wholesale rename in
+  Airtable therefore shows on every pre-existing row at once (646 latest-per-URL
+  verticals), while category only drifts where a single record was
+  recategorised (30). Category being nearly clean is the control that proves the
+  join and the sync are otherwise fine.
+- **Measured (staging, latest row per URL):** 677 vertical + 30 category
+  mismatches over 693 distinct URLs. `Finserv` 1,369 rows vs `Financial Services`
+  57. Also 488 rows with no `airtable_id` (460 `Money`, 17 null, 11 `Health`) —
+  all of them also have no category, and Airtable can't speak for them.
+  Cross-check scripts + JSON in `tmp/` (`vertical_crosscheck`, `category_crosscheck`).
+- **Fixed by:** extracting the existing `_run_sync_airtable_metadata_job` body
+  (routes.py) into `app/services/airtable_metadata_sync.py`, parameterised by
+  field list, then adding daily phase **A1b** right after A1 which runs it with
+  `DAILY_FIELDS` = channel, team, department, vertical, primary_category.
+  `brand` excluded (curated downstream) and `page_status` excluded (the
+  low-sessions check owns Active/Paused — running both would have them fight).
+  The admin endpoint keeps its full 7-field behaviour.
+- **Gotcha:** the reconciler matches on `airtable_id` and only sees records in
+  the configured **view**, so rows whose record left the view are never fixed —
+  that's ~723 of the `Finserv` rows. `scripts/database/normalise_sem_vertical.py`
+  (dry-run by default) mops those up. Run it *after* the reconcile.
+  `content_pages` is deliberately untouched: the content/SEO Airtable base
+  genuinely uses `Finserv` for 11.9k rows.
+- **Dry run on staging (daily field set):** 20,659 rows have an `airtable_id`
+  (all versions, not latest — hence much larger than 693); 10,628 would change.
+  Mostly harmless backfill: channel 7,635 and team 7,544 are almost entirely
+  blank→value. Real edits are vertical 4,602 (`Finserv`→`Financial Services`
+  4,500) and primary_category 167. `department` needed 0 changes.
+- **Watch:** a few category flips look like Airtable being wrong, not the DB —
+  `Meal Delivery`→`Meat Delivery` (27), `Sermorelin`/`B12`→`Anti-aging` (51),
+  `DNA Testing`→`Probiotic Supplements` (12), `Mattresses`→`Sheets` (8). Once
+  A1b is live Airtable wins nightly, so these have to be corrected in Airtable.
