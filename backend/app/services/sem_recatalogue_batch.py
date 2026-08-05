@@ -195,6 +195,43 @@ def load_hidden_page_ids() -> set[str]:
         return {str(row[0]) for row in rows if row[0]}
 
 
+def load_missing_product_status_page_ids() -> set[str]:
+    """Page IDs whose latest extract has listings but no ``hidden`` field."""
+    with get_session() as session:
+        dialect = session.bind.dialect.name
+        if dialect == "sqlite":
+            predicate = (
+                "(CAST(e.data AS TEXT) LIKE '%\"listings\": [{%' "
+                "OR CAST(e.data AS TEXT) LIKE '%\"listings\":[{%') "
+                "AND CAST(e.data AS TEXT) NOT LIKE '%\"hidden\"%'"
+            )
+        else:
+            predicate = (
+                "COALESCE(JSON_LENGTH(JSON_EXTRACT(e.data, '$.listings')), 0) > 0 "
+                "AND COALESCE(JSON_CONTAINS_PATH("
+                "e.data, 'one', '$.listings[0].hidden'"
+                "), 0) = 0"
+            )
+        rows = session.execute(
+            text(
+                f"""
+                SELECT DISTINCT e.page_id
+                FROM page_ai_extracts e
+                JOIN (
+                    SELECT page_id, MAX(id) AS max_id
+                    FROM page_ai_extracts
+                    GROUP BY page_id
+                ) latest
+                  ON latest.page_id = e.page_id
+                 AND latest.max_id = e.id
+                WHERE e.page_id IS NOT NULL
+                  AND {predicate}
+                """
+            )
+        )
+        return {str(row[0]) for row in rows if row[0]}
+
+
 def _insert_batch(batch: list[str], latest: dict[str, dict[str, Any]]) -> int:
     today = date.today()
     inserted = 0
@@ -310,6 +347,84 @@ def mark_hidden_recatalogue_batch(
     result["note"] = (
         "Queued with catalogued=0, status_code=0. The next daily run (phase B1) "
         "will re-catalogue this hidden-listing population."
+    )
+    return result
+
+
+def mark_missing_product_status_recatalogue_batch(
+    *,
+    limit: int = 5000,
+    apply: bool = False,
+    include_urls: bool = True,
+) -> dict[str, Any]:
+    """Queue Airtable, HTTP-200 SEM pages whose latest extract lacks ``hidden``.
+
+    This matches the dashboard filters Source=Airtable, HTTP=200 and Product
+    status=Missing. Page status is intentionally unrestricted (dashboard All).
+    """
+    limit = max(0, min(int(limit), MAX_LIMIT))
+    missing_page_ids = load_missing_product_status_page_ids()
+    pending, dead_in_db, latest = load_inventory_state()
+
+    skipped = {
+        "already_pending": 0,
+        "dead_per_db": 0,
+        "not_airtable": 0,
+        "not_http_200": 0,
+        "not_in_inventory": 0,
+    }
+    candidates: list[tuple[str, int]] = []
+    inventory_page_ids: set[str] = set()
+
+    for key, row in latest.items():
+        page_id = str(row.get("page_id") or "")
+        if page_id:
+            inventory_page_ids.add(page_id)
+        if page_id not in missing_page_ids:
+            continue
+        if key in pending:
+            skipped["already_pending"] += 1
+        elif key in dead_in_db:
+            skipped["dead_per_db"] += 1
+        elif not row.get("airtable_id"):
+            skipped["not_airtable"] += 1
+        elif row.get("status_code") != 200:
+            skipped["not_http_200"] += 1
+        else:
+            candidates.append((row["url"], int(row["id"])))
+
+    candidates.sort(key=lambda item: item[1], reverse=True)
+    batch = [url for url, _row_id in candidates[:limit]]
+    skipped["not_in_inventory"] = len(missing_page_ids - inventory_page_ids)
+
+    result: dict[str, Any] = {
+        "apply": apply,
+        "definition": (
+            "latest extract has listings but no listings[0].hidden; "
+            "latest inventory is Airtable-linked and HTTP 200"
+        ),
+        "missing_pages": len(missing_page_ids),
+        "eligible": len(candidates),
+        "limit": limit,
+        "batch_size": len(batch),
+        "remaining_after_batch": max(0, len(candidates) - len(batch)),
+        "skipped": skipped,
+        "marked": 0,
+    }
+    if include_urls:
+        result["urls"] = batch
+
+    if not apply:
+        result["note"] = (
+            "Dry run. Re-send with apply=true to insert catalogued=0 rows, then "
+            "POST /admin/catalogue-pending to run them in the backend."
+        )
+        return result
+
+    result["marked"] = _insert_batch(batch, latest) if batch else 0
+    result["note"] = (
+        "Queued with catalogued=0, status_code=0. POST /admin/catalogue-pending "
+        "to re-catalogue this Product status=Missing population now."
     )
     return result
 

@@ -1472,6 +1472,49 @@ async def mark_non_active_sem_recatalogue(
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
+@router.post("/admin/mark-missing-product-status-recatalogue")
+async def mark_missing_product_status_recatalogue(
+    limit: int = Query(
+        5000,
+        ge=0,
+        le=5000,
+        description="Maximum number of Product status=Missing pages to queue.",
+    ),
+    apply: bool = Query(
+        False,
+        description="False = dry run; true = insert catalogued=0 rows for B1.",
+    ),
+    include_urls: bool = Query(
+        True,
+        description="Include the selected URL list in the response.",
+    ),
+    user_info: dict = Depends(extract_user_info),
+):
+    """Queue the SEM dashboard's Airtable / HTTP-200 / Missing population."""
+    if not user_info.get("is_admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Unauthorized. Admin access required."},
+        )
+
+    import asyncio  # noqa: PLC0415
+
+    from app.services.sem_recatalogue_batch import (  # noqa: PLC0415
+        mark_missing_product_status_recatalogue_batch,
+    )
+
+    try:
+        return await asyncio.to_thread(
+            mark_missing_product_status_recatalogue_batch,
+            limit=limit,
+            apply=apply,
+            include_urls=include_urls,
+        )
+    except Exception as e:  # noqa: BLE001
+        logging.exception("mark-missing-product-status-recatalogue failed")
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+
 @router.post("/admin/catalogue-pending")
 async def catalogue_pending_start(
     count: Optional[int] = Query(

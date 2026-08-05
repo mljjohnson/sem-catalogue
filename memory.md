@@ -4975,6 +4975,16 @@ flip Lemonade back to active in the stored data.
 - Label is now **Product status**; options are All / Active / Non-active /
   Missing. API values unchanged (`hidden_listings` yes/no/unknown).
 
+### 2026-08-05 — Queue Product status=Missing entirely in prod
+
+- Added `POST /admin/mark-missing-product-status-recatalogue`. It selects the
+  same population as SEM Source=Airtable, HTTP=200, Product status=Missing
+  directly from the prod DB, then inserts pending `catalogued=0,status_code=0`
+  inventory rows. This avoids exporting the inaccessible prod URL list locally.
+- Dry-run by default; after `apply=true`, start the existing
+  `/admin/catalogue-pending` endpoint to recatalogue immediately in the API
+  container.
+
 ### 2026-08-05 — SQL comments silently swallowed whole migrations
 
 - The FS 24 migration returned 200 on prod and changed nothing. Cause:
